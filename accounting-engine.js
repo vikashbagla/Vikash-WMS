@@ -686,9 +686,15 @@
             return String(a.txn_date).localeCompare(String(b.txn_date)) || String(a.id).localeCompare(String(b.id));
         });
         // Pseudo-transactions for the shared FIFO (BUY adds a lot, SELL matches by date).
+        // The shared engine groups lots by short_symbol || symbol and SKIPS a row with
+        // neither — so each row MUST carry a per-scheme key, or every lot is dropped and a
+        // redemption finds no cost basis (bug 2026-12-02: AJ MIRAELMDIR 03-Nov redemption
+        // never posted; the key was missing since the MF source went live 2026-08-17).
+        // Keyed by security_id: unique per scheme and never empty.
         var pt = rows.map(function (r) {
             var tt = (r.txn_type === 'REDEMPTION') ? 'SELL' : 'BUY';   // PURCHASE / DIV_REINVEST add units
-            return { id: r.id, security_id: r.security_id, security_type: secOf(r, ctx).security_type,
+            var fk = 'MF:' + String(r.security_id);
+            return { id: r.id, security_id: r.security_id, symbol: fk, short_symbol: fk, security_type: secOf(r, ctx).security_type,
                      transaction_type: tt, quantity: absN(r.units), net_amount: absN(r.amount),
                      transaction_date: r.txn_date, stt: 0 };
         });
