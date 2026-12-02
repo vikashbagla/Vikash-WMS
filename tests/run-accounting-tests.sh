@@ -4,6 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 echo "— cg-classify —";        node cg-classify.test.mjs
+echo "— MF redemption: FIFO cost + gain (real AJ Mirae data) —"; node check-mf-redemption.test.mjs
 echo "— client income net of TDS —"; node check-client-income-tds.test.mjs
 echo "— equity short: open on SELL, gain on cover —"; node check-equity-short.test.mjs
 echo "— demerger: own holding only —"; node check-demerger-client.test.mjs
