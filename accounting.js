@@ -3981,12 +3981,14 @@ async function acctRebuildOne(bookId) {
     if (resp.status === 401) throw new Error('Session expired — refresh the page and sign in again.');
     if (!resp.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + resp.status));
     var rep = (j.reports && j.reports[0]) || {};
-    // Fold the EF's trade + statement counters into the report-card fields.
+    // Fold the EF's trade + statement + mutual-fund counters into the report-card
+    // fields. (MF counters were left out until 2026-12-02 — an MF redemption that
+    // posted showed as "Posted –". The nightly email already counted them.)
     return {
         bookId: bookId, book: rep.book || acctInvName(bookId),
-        posted: (rep.posted || 0) + (rep.stmtPosted || 0),
-        replaced: (rep.replaced || 0) + (rep.stmtReplaced || 0),
-        unchanged: (rep.unchanged || 0) + (rep.stmtUnchanged || 0),
+        posted: (rep.posted || 0) + (rep.stmtPosted || 0) + (rep.mfPosted || 0),
+        replaced: (rep.replaced || 0) + (rep.stmtReplaced || 0) + (rep.mfReplaced || 0),
+        unchanged: (rep.unchanged || 0) + (rep.stmtUnchanged || 0) + (rep.mfUnchanged || 0),
         skipped: (rep.skipped || 0) + (rep.stmtSkipped || 0),
         closedPeriod: rep.skippedClosed || 0,
         failed: rep.failed || 0,
