@@ -639,7 +639,8 @@ function acctFinNodeHtml(node, depth) {
     // Suspense/difference rows are an alert — always red (the BS plug is isDiff;
     // the "Difference in Opening Balance" ledger and any Suspense group match by name).
     var suspicious = /^\s*difference\b|suspense/i.test(node.label || '');
-    var cls = node.isDiff ? 'acct-fin-row acct-fin-diff'
+    // Net Profit shares the result-row layout but is plain bold black — red is only for Net Loss / alerts (owner 03-Dec-2026).
+    var cls = node.isDiff ? ('acct-fin-row acct-fin-diff' + (node.isProfit ? ' acct-fin-profit' : ''))
         : ('acct-fin-row ' + (isGroup ? 'acct-fin-group' : 'acct-fin-ledger acct-clickable') + (suspicious ? ' acct-fin-susp' : ''));
     var attr = node.isDiff ? '' : (isGroup ? ('data-node="' + node.key + '"') : ('data-ledger="' + node.ledgerId + '"'));
     // Which amount column the figure belongs in: ledger detail innermost,
@@ -835,7 +836,7 @@ function acctRenderPL() {
     var netProfit = inc.total - exp.total;
     var leftNodes = exp.nodes.slice(), leftTotal = exp.total;
     var rightNodes = inc.nodes.slice(), rightTotal = inc.total;
-    if (netProfit >= 0) { leftNodes.push({ label: 'Net Profit', amount: netProfit, isDiff: true }); leftTotal += netProfit; }
+    if (netProfit >= 0) { leftNodes.push({ label: 'Net Profit', amount: netProfit, isDiff: true, isProfit: true }); leftTotal += netProfit; }
     else { rightNodes.push({ label: 'Net Loss', amount: -netProfit, isDiff: true }); rightTotal += -netProfit; }
 
     acctSetCmdFilters(acctExpandCtrlHtml('acctPL'));
