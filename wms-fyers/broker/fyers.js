@@ -60,6 +60,7 @@ class FyersBroker {
   modify(account, body)     { return this._call(account, 'PATCH', '/api/v3/orders/sync', body); }
   cancel(account, id)       { return this._call(account, 'DELETE', '/api/v3/orders/sync', { id: String(id) }); }
   placeGtt(account, body)   { return this._call(account, 'POST', '/api/v3/gtt/orders/sync', body); }
+  modifyGtt(account, body)  { return this._call(account, 'PATCH', '/api/v3/gtt/orders/sync', body); }
   cancelGtt(account, id)    { return this._call(account, 'DELETE', '/api/v3/gtt/orders/sync', { id: String(id) }); }
 
   async orderBook(account) {

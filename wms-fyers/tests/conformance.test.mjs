@@ -695,3 +695,16 @@ test('C14 same lots on MCX and NSE contracts → lots on MCX, units on NSE', asy
   assert.equal(T.productOf({ broker_symbol: 'NSE:IDEA-EQ', payload: {} }), 'CNC');
   assert.equal(T.productOf({ broker_symbol: 'NSE:IDEA-EQ', payload: { productType: 'INTRADAY' } }), 'INTRADAY');
 });
+
+test('C34 modify of a resting CARRY (GTT) MARKET + trigger → trigger and limit moved in one GTT change; fires at the new trigger', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  const row = sellStop({ validity: 'CARRY' }); h.engine.handle(row); await h.advance(300);
+  h.engine.handle({ id: 'mg', action: 'modify', parent_command_id: row.id, root_command_id: row.id, order_kind: 'MARKET', payload: { trigger: 200300 } });
+  await h.advance(1500);
+  const m = h.calls('modifyGtt');
+  assert.equal(m.length, 1); assert.equal(m[0].body.orderInfo.leg1.triggerPrice, 200300); assert.equal(m[0].body.orderInfo.leg1.price, 200284);
+  h.broker.b.noFills = true;
+  h.quote(SYM, { bid: 200250, ask: 200260, last: 200255 }); await h.advance(500);
+  assert.equal(h.fired.length, 1, 'fired at the new trigger, not the old one');
+});

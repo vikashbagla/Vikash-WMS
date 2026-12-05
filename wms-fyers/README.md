@@ -19,7 +19,7 @@ There is no live mode yet — going live is Build Plan phase 4 (real gates, real
 - `service.js` — wiring, health page on `127.0.0.1:3010`, heartbeat log, graceful stop, restart on its own code change (never mid-chase).
 
 ## Tests
-`npm test` — 61 conformance scenarios (Rulebook §6, service side) against the fake Fyers + 5 adapter checks.
+`npm test` — 62 conformance scenarios (Rulebook §6, service side) against the fake Fyers + 5 adapter checks.
 Gate-side scenarios and database checks run in the database: `select * from osr_test.run_gate_checks();` and `select * from osr_test.run_db_checks();`.
 
 ## Install (once, on the Droplet)

@@ -111,6 +111,14 @@ function gttBody(row, exec) {
   return body;
 }
 
+/** GTT modify body (Fyers: PATCH /gtt/orders/sync with id + orderInfo). */
+function gttModifyBody(gttId, row, exec) {
+  checkPrice(exec.limit, row.contract, 'limit');
+  checkPrice(exec.trigger, row.contract, 'trigger');
+  const qty = fyersQty(Number(exec.lots), row.contract);
+  return { id: String(gttId), orderInfo: { leg1: { price: exec.limit, triggerPrice: exec.trigger, qty } } };
+}
+
 /** Modify body: price, trigger or quantity — never the kind (R6.1). */
 function modifyBody(brokerOrderId, change, contract) {
   if (change.limit != null) checkPrice(change.limit, contract, 'limit');
@@ -136,4 +144,4 @@ function statusOf(code, filledQty, qty) {
   }
 }
 
-module.exports = { productOf, TYPE, RefuseBeforeSend, sideOf, fyersQty, checkPrice, clean, placeBody, gttBody, modifyBody, statusOf };
+module.exports = { gttModifyBody, productOf, TYPE, RefuseBeforeSend, sideOf, fyersQty, checkPrice, clean, placeBody, gttBody, modifyBody, statusOf };

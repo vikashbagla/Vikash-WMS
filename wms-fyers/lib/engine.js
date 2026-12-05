@@ -284,8 +284,18 @@ class Engine {
       o.start = ch.trigger;                                   // the stage-1 limit follows the new trigger (C34)
       ch.limit = C.stage1Limit({ side: o.side }, o.rs, ch.trigger, o.tick, o.band).price;
     }
-    if (o.phase === 'gtt') {
-      return this._report(row, { status: 'error', error: 'GTT modify not built yet — cancel and re-place (Fyers test F3)' });
+    if (o.phase === 'gtt') {                                 // a resting GTT: trigger and limit moved in one change (C34)
+      const trig = ch.trigger ?? o.trigger; const lim = ch.limit ?? o.limit;
+      const body = T.gttModifyBody(o.gttId, o.row, { limit: lim, trigger: trig, lots: ch.qty != null ? Number(p.lots) : o.lots });
+      await this.pacer.acquire(o.account, false);
+      const r = await this._call(() => this.broker.modifyGtt(o.account, body));
+      if (r.ok || r.code === 'NO_CHANGE') {
+        o.trigger = trig; o.limit = lim; if (o.kind === 'MARKET') o.start = trig;
+        if (ch.qty != null) o.lots = Number(p.lots);
+        return this._report(row, { status: 'DONE', broker_order_id: o.gttId, note: 'GTT modified', broker_response: r.raw });
+      }
+      if (r.unclear) return this._report(row, { status: 'error', error: 'GTT modify unclear — check the GTT book', broker_response: r.raw });
+      return this._report(row, { status: 'REJECTED', error: r.message, broker_response: r.raw });
     }
     await this._waitChangeGap(o);                            // R6.3, C75
     const body = T.modifyBody(o.brokerId, ch, o.row.contract);

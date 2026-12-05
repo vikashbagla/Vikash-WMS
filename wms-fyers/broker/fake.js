@@ -55,6 +55,14 @@ class FakeFyers {
     return { ok: true, id: g.id, raw: { s: 'ok', id: g.id } };
   }
 
+  async modifyGtt(account, body) {
+    this._rec('modifyGtt', account, body);
+    const g = this.gtts.get(body.id);
+    if (!g || !g.active) return { ok: false, definite: true, code: 'REFUSED', message: 'no active GTT', raw: {} };
+    g.body = { ...g.body, orderInfo: { ...g.body.orderInfo, leg1: body.orderInfo.leg1 } };
+    return { ok: true, raw: { s: 'ok' } };
+  }
+
   async cancelGtt(account, id) {
     this._rec('cancelGtt', account, { id });
     const g = this.gtts.get(id); if (g) g.active = false;
