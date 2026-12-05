@@ -49,6 +49,14 @@ function checkPrice(price, contract, what) {
   }
 }
 
+/** Product type: the row's own, else MARGIN for futures / options / MCX, CNC (delivery) for listed securities. */
+function productOf(row) {
+  const p = row.payload || {};
+  if (p.productType) return p.productType;
+  const sym = String(row.broker_symbol || '');
+  return /^MCX:/.test(sym) || /(FUT|CE|PE)$/.test(sym) ? 'MARGIN' : 'CNC';
+}
+
 /** Strip every key starting with "_" (R3.1). */
 function clean(obj) {
   return Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !k.startsWith('_')));
@@ -73,7 +81,7 @@ function placeBody(row, exec) {
     type: trigger != null ? TYPE.STOP_LIMIT : TYPE.LIMIT,   // never 2 or 3 (R4.2, R4.4)
     limitPrice: exec.limit,
     stopPrice: trigger != null ? trigger : 0,
-    productType: p.productType || row.productType || 'MARGIN',
+    productType: productOf(row),
     validity: 'DAY',
     disclosedQty: 0,
     offlineOrder: false,
@@ -92,7 +100,7 @@ function gttBody(row, exec) {
   const body = {
     side: side === 'BUY' ? 1 : -1,
     symbol: row.broker_symbol,
-    productType: p.productType || 'MARGIN',
+    productType: productOf(row),
     orderTag: row.broker_tag,
     orderInfo: { leg1: { price: exec.limit, triggerPrice: exec.trigger, qty } },
   };
@@ -128,4 +136,4 @@ function statusOf(code, filledQty, qty) {
   }
 }
 
-module.exports = { TYPE, RefuseBeforeSend, sideOf, fyersQty, checkPrice, clean, placeBody, gttBody, modifyBody, statusOf };
+module.exports = { productOf, TYPE, RefuseBeforeSend, sideOf, fyersQty, checkPrice, clean, placeBody, gttBody, modifyBody, statusOf };

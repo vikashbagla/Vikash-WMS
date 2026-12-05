@@ -691,4 +691,7 @@ test('C14 same lots on MCX and NSE contracts → lots on MCX, units on NSE', asy
   h.engine.handle(makeRow({ order_kind: 'LIMIT', rule_set: null, broker_symbol: 'NSE:INDIANB26FEBFUT', contract: INDIANB, payload: { side: 'BUY', lots: 3, price: 612.35 } }));
   await h.advance(500);
   assert.deepEqual(h.calls('place').map((c) => c.body.qty), [3, 3000]);
+  assert.deepEqual(h.calls('place').map((c) => c.body.productType), ['MARGIN', 'MARGIN']);
+  assert.equal(T.productOf({ broker_symbol: 'NSE:IDEA-EQ', payload: {} }), 'CNC');
+  assert.equal(T.productOf({ broker_symbol: 'NSE:IDEA-EQ', payload: { productType: 'INTRADAY' } }), 'INTRADAY');
 });
