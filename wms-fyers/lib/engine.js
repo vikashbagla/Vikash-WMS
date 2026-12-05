@@ -1,0 +1,695 @@
+// wms-fyers/lib/engine.js — the order engine of wms-fyers (Order Service Rulebook v2).
+//
+// Carries out each claimed queue row exactly as written and reports the result. Everything it
+// touches is injected, so the same code runs against the real Fyers adapter, the fake broker in
+// the tests, or in shadow mode (watch and log only, R4.10):
+//   clock    { now(), sleep(ms) }
+//   broker   { place, placeGtt, modify, cancel, cancelGtt, orderBook }      (broker/*.js)
+//   reporter { result(row, fields), alert(evt), snapshot(row, log), fired(row, gttRow, brokerId),
+//              replace(row, lots) → newRow, nudgeImport(account) }        (the report gate)
+//   prices   { subscribe(symbol), unsubscribe(symbol) }                       (the price feed)
+//   sessions { openAt(exchange, nowMs) → ms of today's opening time }         (market_hours)
+//
+// Words used: "order" = one live broker order we manage, keyed by the row that placed it.
+
+'use strict';
+
+const C = require('./chase');
+const T = require('./translate-fyers');
+
+const RANK = { PENDING: 0, OPEN: 1, PARTIAL: 2, FILLED: 9, CANCELLED: 9, REJECTED: 9, EXPIRED: 9 };
+const FINAL = new Set(['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED']);
+const BACKOFF = [2000, 5000, 10000, 20000];   // R7.10
+
+class Engine {
+  constructor(deps) {
+    Object.assign(this, deps);                 // clock, broker, reporter, prices, sessions, pacer, log
+    this.log = deps.log || (() => {});
+    this.orders = new Map();                   // row id → order state
+    this.byTag = new Map();                    // broker tag → order
+    this.byBrokerId = new Map();               // broker order id → order
+    this.quotes = new Map();                   // symbol → { bid, ask, last, at }
+    this.watchers = new Map();                 // symbol → number of managed orders on it
+    this.chains = new Map();                   // root id → promise (rows of one order run in order, R1.4.2)
+    this.alerted = new Set();                  // once per event (R9.8.4)
+    this.feedCount = new Map();                // account → order-feed events (R7.2)
+    this.restFillCount = new Map();
+    this.unknown = new Map();                  // broker id → first seen (R7.13)
+    this.stopping = false;
+  }
+
+  // ───────────────────────────── taking rows in ─────────────────────────────
+
+  /** A row handed over by the pre-send gate (already claimed). Rows of one order run in order. */
+  handle(row) {
+    const root = row.root_command_id || row.id;
+    const prev = this.chains.get(root) || Promise.resolve();
+    const next = prev.then(() => this._handle(row)).catch((e) => this._fail(row, e));
+    this.chains.set(root, next);
+    return next;
+  }
+
+  async _handle(row) {
+    if (row.action === 'place') return this._place(row);
+    if (row.action === 'modify') return this._modify(row);
+    if (row.action === 'cancel') return this._cancel(row);
+    throw new T.RefuseBeforeSend('BAD_ACTION', `unknown action ${row.action}`);
+  }
+
+  async _fail(row, e) {
+    if (e instanceof T.RefuseBeforeSend) {
+      await this._report(row, { status: 'REJECTED', error: `${e.code}: ${e.message}`, refused_before_send: true });
+      return;
+    }
+    this.log('error', { row: row.id, err: String(e && e.message) });
+    await this._report(row, { status: 'error', error: String(e && e.message) });
+  }
+
+  // ───────────────────────────── place ─────────────────────────────
+
+  async _place(row) {
+    const p = row.payload || {};
+    const side = T.sideOf(p);
+    const lots = Number(p.lots ?? p.qty);
+    T.fyersQty(lots, row.contract);            // refuses non-whole lots before anything else (C14)
+    const o = this._newOrder(row, side, lots);
+
+    if (p.second_leg) return this._placeTwoLeg(o);
+    if (row.validity === 'CARRY') return this._placeCarry(o);
+
+    if (o.kind === 'LIMIT') {
+      o.limit = Number(p.price ?? p.limitPrice);
+      return this._send(o, { limit: o.limit, trigger: o.trigger });
+    }
+    // MARKET — managed by the service (R4.2–R4.4)
+    this._watch(o);
+    if (o.trigger != null) {
+      o.start = o.trigger;
+      o.limit = this._stage1(o).price;
+      o.phase = 'resting';
+      const r = await this._send(o, { limit: o.limit, trigger: o.trigger });
+      if (r && !r.ok && r.code === 'TRIGGER_PASSED') {          // C72 / R4.6.5
+        this._logMove(o, 'trigger-passed', o.limit, 'stop-limit refused → plain limit');
+        o.phase = 'stage1';
+        o.stage1Until = this.clock.now() + o.rs.wait_s * 1000;
+        o.triggered = true;
+        return this._send(o, { limit: o.limit, trigger: null });
+      }
+      return r;
+    }
+    const q = await this._quoteFor(o);
+    o.start = C.startPrice(o, q);
+    o.limit = this._stage1(o).price;
+    o.phase = 'stage1';
+    o.triggered = true;
+    const r = await this._send(o, { limit: o.limit, trigger: null });
+    if (r && r.ok) o.stage1Until = this.clock.now() + o.rs.wait_s * 1000;   // clock_start = accepted (C68)
+    return r;
+  }
+
+  _newOrder(row, side, lots) {
+    const p = row.payload || {};
+    const o = {
+      row, id: row.id, account: row.account_id || row.iba_id, side, lots,
+      kind: row.order_kind, validity: row.validity, rs: row.rule_set || null,
+      trigger: p.trigger ?? (p.stopPrice ? Number(p.stopPrice) : null),
+      tick: row.contract.tick, band: row.contract.band, symbol: row.broker_symbol,
+      status: 'PENDING', filled: 0, avg: null, brokerId: null, phase: 'sent',
+      moves: 0, log: [], lastChangeAt: 0, lastSnapAt: this.clock.now(), changes: [],
+    };
+    if (o.trigger != null) o.trigger = Number(o.trigger);
+    this.orders.set(o.id, o);
+    this.byTag.set(row.broker_tag, o);
+    return o;
+  }
+
+  _stage1(o) { return C.stage1Limit(o, o.rs, o.start, o.tick, o.band); }
+
+  /** Send one place to the broker. Records the broker id before reporting (R7.5). */
+  async _send(o, exec) {
+    const body = T.placeBody(o.row, exec);
+    await this.pacer.acquire(o.account, false);
+    o.lastChangeAt = this.clock.now();
+    const r = await this._call(() => this.broker.place(o.account, body));
+    o.lastReply = r;
+    if (r.ok) {
+      o.brokerId = r.id; this.byBrokerId.set(r.id, o);
+      this._advance(o, 'OPEN');
+      await this._report(o.row, { status: o.status, broker_order_id: r.id, broker_response: r.raw });
+      this._applyPending(o);
+      return r;
+    }
+    if (r.unclear) return this._unclearPlace(o, r);           // R3.8, C9, C48
+    if (r.code === 'TRIGGER_PASSED') return r;                 // handled by the caller (C72)
+    return this._rejected(o, r);
+  }
+
+  async _rejected(o, r) {
+    o.status = 'REJECTED'; o.phase = 'done';
+    this._unwatch(o);
+    await this._report(o.row, { status: 'REJECTED', broker_response: r.raw, error: r.message });
+    await this._alert('REJECTED', o, `Order refused by Fyers: ${r.message}`);   // R3.9, C12
+    return r;
+  }
+
+  async _unclearPlace(o, r) {
+    o.phase = 'uncertain';
+    await this._report(o.row, { status: 'error', error: 'unclear broker reply — looking up by tag', broker_response: r.raw });
+    const found = await this._findByTag(o);
+    if (found) {
+      o.brokerId = found.id; this.byBrokerId.set(found.id, o);
+      o.phase = o.kind === 'MARKET' ? (o.triggered ? 'stage1' : 'resting') : 'sent';
+      if (o.phase === 'stage1' && !o.stage1Until) o.stage1Until = this.clock.now() + (o.rs ? o.rs.wait_s * 1000 : 0);
+      this.onOrderUpdate(o.account, { ...found, source: 'rest' });
+      await this._report(o.row, { status: o.status, broker_order_id: found.id, note: 'linked by tag after unclear reply' });
+    } else {
+      await this._alert('UNCLEAR_PLACE', o, 'Unclear reply from Fyers and no order with our tag in the book — not re-sent');
+    }
+    return r;                                                  // never re-sent (C9, C48)
+  }
+
+  async _findByTag(o) {
+    const book = await this._call(() => this.broker.orderBook(o.account));
+    if (!book.ok) return null;
+    return (book.orders || []).find((x) => x.tag === o.row.broker_tag) || null;
+  }
+
+  // ───────────────────────────── CARRY (GTT) ─────────────────────────────
+
+  async _placeCarry(o) {
+    const p = o.row.payload || {};
+    if (o.trigger == null) {
+      if (o.kind === 'MARKET') throw new T.RefuseBeforeSend('CARRY_MARKET_NEEDS_TRIGGER', 'a CARRY market order needs a trigger');
+      o.trigger = Number(p.price ?? p.limitPrice);           // LIMIT carried as a GTT that fires at its price
+    }
+    if (o.kind === 'MARKET') { o.start = o.trigger; o.limit = this._stage1(o).price; }
+    else o.limit = Number(p.price ?? p.limitPrice);
+    const body = T.gttBody(o.row, { limit: o.limit, trigger: o.trigger });
+    await this.pacer.acquire(o.account, false);
+    const r = await this._call(() => this.broker.placeGtt(o.account, body));
+    o.lastReply = r;
+    if (r.ok) {
+      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN';
+      await this._report(o.row, { status: 'OPEN', broker_order_id: r.id, broker_response: r.raw, note: 'GTT resting at Fyers' });
+      return r;
+    }
+    if (r.unclear) return this._unclearPlace(o, r);
+    return this._rejected(o, r);
+  }
+
+  /** A GTT fired: Fyers created a new order carrying our tag (C39, C49). */
+  async _gttFired(o, upd) {
+    o.brokerId = upd.id; this.byBrokerId.set(upd.id, o);
+    o.phase = 'sent';
+    await this.reporter.fired(o.row, upd.id);
+    if (o.kind !== 'MARKET') return;                         // LIMIT: watched only
+    // MARKET + trigger: the service takes it over (decision 9)
+    this._watch(o);
+    o.triggered = true;
+    const now = this.clock.now();
+    const open = this.sessions.openAt(o.row.contract.exchange, now);
+    const gapEnd = open + o.rs.gap_wait_s * 1000;
+    const q = this.quotes.get(o.symbol);
+    const pastAtOpen = now < gapEnd && o.rs.gap_wait_s > 0 && q && this._past(o, q.last);
+    if (pastAtOpen) {                                        // R4.6 — opening gap (C32)
+      o.phase = 'gap'; o.gapUntil = gapEnd;
+      this._logMove(o, 'gap-hold', o.limit, `rest until ${new Date(gapEnd).toISOString()}`);
+    } else {
+      o.phase = 'stage1'; o.stage1Until = now + o.rs.wait_s * 1000;
+    }
+  }
+
+  _past(o, price) {
+    if (price == null || o.trigger == null) return false;
+    return o.side === 'BUY' ? price >= o.trigger : price <= o.trigger;
+  }
+
+  // ───────────────────────────── two-leg (R4.7) ─────────────────────────────
+
+  async _placeTwoLeg(o) {
+    const p = o.row.payload;
+    const leg2 = p.second_leg;
+    if (o.validity === 'CARRY') {                            // one Fyers OCO GTT
+      if (o.kind === 'MARKET') { o.start = o.trigger; o.limit = this._stage1(o).price; }
+      else o.limit = Number(p.price);
+      const l2 = { trigger: Number(leg2.trigger), limit: Number(leg2.price ?? leg2.trigger) };
+      const body = T.gttBody(o.row, { limit: o.limit, trigger: o.trigger, leg2: l2 });
+      await this.pacer.acquire(o.account, false);
+      const r = await this._call(() => this.broker.placeGtt(o.account, body));
+      if (!r.ok) return r.unclear ? this._unclearPlace(o, r) : this._rejected(o, r);
+      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN';
+      await this._report(o.row, { status: 'OPEN', broker_order_id: r.id, note: 'OCO GTT resting at Fyers' });
+      return r;
+    }
+    // DAY: two separate orders; when one fills the service cancels the other
+    const rowB = { ...o.row, id: `${o.row.id}:leg2`, payload: { ...p, ...leg2, second_leg: undefined } };
+    const b = this._newOrder(rowB, o.side, o.lots);
+    this.byTag.set(o.row.broker_tag, o);                     // leg 1 keeps the tag lookup
+    o.other = b; b.other = o; b.leg = 2; o.leg = 1;
+    await this._placeSimple(o);
+    await this._placeSimple(b);
+  }
+
+  async _placeSimple(o) {
+    const p = o.row.payload;
+    if (o.kind === 'LIMIT') { o.limit = Number(p.price); return this._send(o, { limit: o.limit, trigger: o.trigger }); }
+    this._watch(o);
+    o.start = o.trigger; o.limit = this._stage1(o).price; o.phase = 'resting';
+    return this._send(o, { limit: o.limit, trigger: o.trigger });
+  }
+
+  // ───────────────────────────── modify / cancel ─────────────────────────────
+
+  _target(row) {
+    const o = this.orders.get(row.parent_command_id) || this.orders.get(row.root_command_id);
+    return o || null;
+  }
+
+  async _modify(row) {
+    const o = this._target(row);
+    if (!o) throw new T.RefuseBeforeSend('NO_ORDER', 'order to modify is not managed by this service');
+    if (row.order_kind && row.order_kind !== o.kind) {
+      throw new T.RefuseBeforeSend('KIND_CHANGE', 'a modify cannot change the order kind');   // R6.1, C74
+    }
+    if (FINAL.has(o.status)) {
+      if (o.status === 'FILLED') return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg });
+      return this._report(row, { status: o.status, note: `order already ${o.status.toLowerCase()}` });
+    }
+    const p = row.payload || {};
+    const ch = {};
+    if (p.trigger != null) ch.trigger = Number(p.trigger);
+    if (p.price != null) ch.limit = Number(p.price);
+    if (p.lots != null) ch.qty = T.fyersQty(Number(p.lots), o.row.contract);
+    if (o.kind === 'MARKET' && ch.trigger != null && ch.limit == null) {
+      o.start = ch.trigger;                                   // the stage-1 limit follows the new trigger (C34)
+      ch.limit = C.stage1Limit({ side: o.side }, o.rs, ch.trigger, o.tick, o.band).price;
+    }
+    if (o.phase === 'gtt') {
+      return this._report(row, { status: 'error', error: 'GTT modify not built yet — cancel and re-place (Fyers test F3)' });
+    }
+    await this._waitChangeGap(o);                            // R6.3, C75
+    const body = T.modifyBody(o.brokerId, ch, o.row.contract);
+    await this.pacer.acquire(o.account, false);
+    o.lastChangeAt = this.clock.now();
+    const r = await this._call(() => this.broker.modify(o.account, body));
+    if (r.ok || r.code === 'NO_CHANGE') {                    // C17, C18
+      if (ch.trigger != null) o.trigger = ch.trigger;
+      if (ch.limit != null) o.limit = ch.limit;
+      if (ch.qty != null) o.lots = Number(p.lots);
+      if (o.phase === 'stage2' || o.phase === 'held') {      // C35: chase continues from the new values
+        if (ch.trigger != null) o.start = ch.trigger;
+        if (o.phase === 'held') o.phase = 'stage2';
+      }
+      this._logMove(o, 'modify', o.limit, r.ok ? 'ok' : 'no fields changed');
+      return this._report(row, { status: 'DONE', broker_order_id: o.brokerId, note: r.ok ? 'modified' : 'no fields changed', broker_response: r.raw });
+    }
+    if (r.code === 'ALREADY_FILLED') { await this._refresh(o); return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg }); }
+    if (r.unclear) { o.phase = 'uncertain'; await this._refresh(o); return this._report(row, { status: 'error', error: 'modify unclear — order read from broker', broker_response: r.raw }); }
+    if (r.code === 'FROZEN') return this._frozen(o, row, r);
+    await this._report(row, { status: 'REJECTED', error: r.message, broker_response: r.raw });
+    return this._alert('MODIFY_REFUSED', o, `Modify refused: ${r.message}`);
+  }
+
+  async _cancel(row) {
+    const o = this._target(row);
+    if (!o) throw new T.RefuseBeforeSend('NO_ORDER', 'order to cancel is not managed by this service');
+    if (o.status === 'CANCELLED' || o.status === 'EXPIRED') {          // C76
+      return this._report(row, { status: 'DONE', note: `already ${o.status.toLowerCase()}` });
+    }
+    if (o.status === 'FILLED') return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg });
+    await this._waitChangeGap(o);
+    await this.pacer.acquire(o.account, false);
+    o.lastChangeAt = this.clock.now();
+    o.cancelRequested = true;
+    const r = o.phase === 'gtt'
+      ? await this._call(() => this.broker.cancelGtt(o.account, o.gttId))
+      : await this._call(() => this.broker.cancel(o.account, o.brokerId));
+    if (r.ok || r.code === 'ALREADY_CANCELLED') {
+      if (o.phase === 'gtt') this._advance(o, 'CANCELLED');
+      this._endChase(o, 'cancelled by caller');
+      return this._report(row, { status: 'DONE', broker_order_id: o.brokerId || o.gttId, note: 'cancel accepted', broker_response: r.raw });
+    }
+    if (r.code === 'ALREADY_FILLED') { await this._refresh(o); return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg }); }  // C22
+    if (r.code === 'FROZEN') return this._frozen(o, row, r);
+    if (r.unclear) { await this._refresh(o); return this._report(row, { status: 'error', error: 'cancel unclear — order read from broker' }); }
+    return this._report(row, { status: 'REJECTED', error: r.message, broker_response: r.raw });
+  }
+
+  async _frozen(o, row, r) {
+    o.phase = 'frozen';
+    await this._report(row, { status: 'REJECTED', error: 'order frozen at Fyers', broker_response: r.raw });
+    return this._alert('FROZEN', o, 'Order frozen at Fyers — no change or cancel accepted. Call the Fyers desk. No second order sent.');   // C20
+  }
+
+  async _waitChangeGap(o) {
+    while (this.clock.now() - o.lastChangeAt < 1000) await this.clock.sleep(1000 - (this.clock.now() - o.lastChangeAt));
+  }
+
+  // ───────────────────────────── following the order ─────────────────────────────
+
+  /** One order message from the feed or the REST check (Fyers fields already mapped). */
+  onOrderUpdate(account, u) {
+    if (u.source === 'feed') this.feedCount.set(account, (this.feedCount.get(account) || 0) + 1);
+    let o = (u.tag && this.byTag.get(u.tag)) || this.byBrokerId.get(u.id);
+    if (o && o.leg === 1 && u.id && o.brokerId && u.id !== o.brokerId && o.other && o.other.brokerId === u.id) o = o.other;
+    if (!o) return this._unknownOrder(account, u);
+    if (o.phase === 'gtt' && u.id && u.id !== o.gttId) { this._gttFired(o, u).then(() => this._apply(o, u)); return; }
+    this._apply(o, u);
+  }
+
+  _apply(o, u) {
+    if (u.id && o.brokerId && u.id !== o.brokerId) return;     // a message for an older order of this row
+    const status = T.statusOf(u.status, u.filledQty, u.qty);
+    if (!status) return;
+    const lotsFilled = this._toLots(o, u.filledQty || 0);
+    // changed outside WMS? (C26) — a working order whose price is not what we last set
+    if (!FINAL.has(status) && u.limitPrice != null && o.limit != null && o.phase !== 'gtt'
+        && Math.abs(Number(u.limitPrice) - o.limit) > 1e-9 && !o.inFlight && o.managed !== false
+        && !this._recentChange(o, u.limitPrice)) {
+      o.managed = false; o.phase = 'outside';
+      this._unwatch(o);
+      this._alert('CHANGED_OUTSIDE', o, `Order changed outside WMS (price ${u.limitPrice}, ours ${o.limit}) — no longer managed`);
+    }
+    const before = { status: o.status, filled: o.filled };
+    if (lotsFilled > o.filled) {
+      o.filled = lotsFilled; o.avg = u.avgPrice ?? o.avg;
+      if (u.source === 'rest') this.restFillCount.set(o.account, (this.restFillCount.get(o.account) || 0) + 1);
+      if (o.trigger != null && !o.triggered) this._triggered(o, 'first fill');   // R4.5
+    }
+    this._advance(o, status);
+    if (o.status !== before.status || o.filled !== before.filled) {   // only real changes (R7.9, C80)
+      this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
+      this._checkFeed(o);
+    }
+    if (o.status === 'FILLED' && o.other && !FINAL.has(o.other.status)) this._cancelOther(o);
+    if (o.status === 'FILLED' && o.other && o.other.status === 'FILLED') this._alert('BOTH_LEGS', o, 'Both legs of a two-leg order filled — no corrective order sent');  // C37
+    if (FINAL.has(o.status)) this._endChase(o, o.status.toLowerCase());
+  }
+
+  _recentChange(o, price) {
+    return o.changes.some((c) => Math.abs(c - Number(price)) < 1e-9);
+  }
+
+  _advance(o, status) {
+    if (RANK[status] >= RANK[o.status] && !(FINAL.has(o.status))) o.status = status;   // forward only (C78)
+  }
+
+  _toLots(o, brokerQty) {
+    return o.row.contract.exchange === 'MCX' ? brokerQty : brokerQty / (o.row.contract.lot_size || 1);
+  }
+
+  _checkFeed(o) {
+    const rest = this.restFillCount.get(o.account) || 0;
+    if (rest > 0 && !(this.feedCount.get(o.account) > 0)) {
+      this._alertKey(`FEED_DEAD:${o.account}`, { code: 'FEED_DEAD', account: o.account, text: 'Fills arriving only through the REST check — the order feed looks dead' });  // C77
+    }
+  }
+
+  async _cancelOther(o) {
+    const b = o.other;
+    if (b.cancelling) return;
+    b.cancelling = true;
+    await this.pacer.acquire(b.account, false);
+    const r = await this._call(() => this.broker.cancel(b.account, b.brokerId));
+    if (r.code === 'ALREADY_FILLED') return;                       // its fill message will raise C37
+    this._logMove(b, 'leg-cancel', b.limit, r.ok ? 'cancel sent' : r.message);
+    this._endChase(b, 'other leg filled');
+  }
+
+  _unknownOrder(account, u) {
+    if (!u.id || this.unknown.has(u.id)) return;
+    this.unknown.set(u.id, { at: this.clock.now(), account, u, nudged: false });       // R7.13, C25
+  }
+
+  // ───────────────────────────── prices ─────────────────────────────
+
+  onQuote(symbol, q) {
+    const now = this.clock.now();
+    this.quotes.set(symbol, { ...q, at: now });
+    for (const o of this.orders.values()) {
+      if (o.symbol !== symbol || o.managed === false) continue;
+      if (q.band) o.band = q.band;                                   // the day's band from the live feed (R3.4.2)
+      if (o.phase === 'resting' && !o.triggered && this._past(o, q.last)) this._triggered(o, 'tick touched trigger');  // R4.5, C45
+      if (o.staleAlerted) o.staleAlerted = false;
+    }
+  }
+
+  _triggered(o, why) {
+    o.triggered = true;
+    const now = this.clock.now();
+    this._logMove(o, 'triggered', o.limit, why);
+    if (o.phase !== 'resting') return;
+    const open = this.sessions.openAt(o.row.contract.exchange, now);
+    const gapEnd = open + (o.rs ? o.rs.gap_wait_s : 0) * 1000;
+    if (o.rs && o.rs.gap_wait_s > 0 && now < gapEnd) { o.phase = 'gap'; o.gapUntil = gapEnd; return; }   // R4.6 (C59-type)
+    o.phase = 'stage1'; o.stage1Until = now + o.rs.wait_s * 1000;
+  }
+
+  _watch(o) {
+    const n = this.watchers.get(o.symbol) || 0;
+    if (n === 0) this.prices.subscribe(o.symbol);                    // C82
+    this.watchers.set(o.symbol, n + 1);
+    o.watching = true;
+  }
+
+  _unwatch(o) {
+    if (!o.watching) return;
+    o.watching = false;
+    const n = (this.watchers.get(o.symbol) || 1) - 1;
+    this.watchers.set(o.symbol, n);
+    if (n === 0) this.prices.unsubscribe(o.symbol);
+  }
+
+  async _quoteFor(o) {
+    for (let i = 0; i < 50; i++) {                                   // up to ~5 s for a first tick
+      const q = this.quotes.get(o.symbol);
+      if (q && (q.bid != null || q.ask != null || q.last != null)) return q;
+      await this.clock.sleep(100);
+    }
+    throw new T.RefuseBeforeSend('NO_PRICE', 'no live price for this contract — managed market not sent');
+  }
+
+  // ───────────────────────────── the clock ─────────────────────────────
+
+  /** Called every ~100–200 ms by the service (and by the tests' fake clock). */
+  async tick() {
+    const now = this.clock.now();
+    this.pacer.pump();
+    for (const o of this.orders.values()) {
+      if (o.managed === false || FINAL.has(o.status) || o.kind !== 'MARKET' || o.busy) continue;
+      if (o.phase === 'gap' && now >= o.gapUntil) {                  // R4.6.3: straight to stage 2
+        o.phase = 'stage2'; o.nextMoveAt = now;
+        this._logMove(o, 'gap-end', o.limit, 'hold over → stage 2');
+      }
+      if (o.phase === 'stage1' && now >= o.stage1Until) {
+        if (o.rs.after_wait === 'alert_only') {                      // C69
+          o.phase = 'watch';
+          await this._alert('NOT_FILLED', o, 'Not filled after the first wait — rule set says alert only');
+          continue;
+        }
+        o.phase = 'stage2'; o.nextMoveAt = now;
+      }
+      if (o.phase === 'stage2' && now >= o.nextMoveAt) {
+        o.busy = true;
+        try { await this._move(o); } finally { o.busy = false; }
+        o.nextMoveAt = now + o.rs.chase_every_s * 1000;
+      }
+      if ((o.phase === 'stage2' || o.phase === 'held') && now - o.lastSnapAt >= 60000) {   // C81
+        o.lastSnapAt = now;
+        this.reporter.snapshot(o.row, o.log.slice());
+      }
+    }
+    for (const [id, x] of this.unknown) {                            // R7.13: 20 s, then nudge import
+      if (!x.nudged && now - x.at >= 20000) {
+        x.nudged = true;
+        if (!this.byBrokerId.has(id)) this.reporter.nudgeImport(x.account, id);
+      }
+    }
+  }
+
+  async _move(o) {
+    const q = this.quotes.get(o.symbol);
+    const now = this.clock.now();
+    if (!q || now - q.at > o.rs.stale_price_s * 1000) {              // R4.8.2, C46
+      if (!o.staleAlerted) {
+        o.staleAlerted = true;
+        this._logMove(o, 'stale', o.limit, 'no fresh tick — limit held');
+        await this._alert('STALE_PRICE', o, 'No fresh price while chasing — last limit held', `stale:${o.id}:${o.moves}`);
+      }
+      return;
+    }
+    const st = { start: o.start, limit: o.limit, moves: o.moves };
+    const n = C.stage2Limit(o, o.rs, st, q, o.tick, o.band);
+    if (C.reachedAlert(o, o.rs, o.start, n.limit) && !o.alertSent) {    // C31, C56
+      o.alertSent = true;
+      await this._alert('ALERT_AT', o, `Chase reached ${o.rs.alert_at_pct}% from the start price — still chasing`);
+    }
+    if (n.atBand) await this._alert('AT_BAND', o, 'Price locked at the day\'s band — limit held at the band');   // C33
+    if (!n.changed) {                                                  // C55
+      if (n.atMax) this._holdAtMax(o);
+      return;
+    }
+    if (now - o.lastChangeAt < 1000) return;                            // R6.3
+    if (!this.pacer.canGo(o.account, true)) return;                     // chase share full — try next step
+    this.pacer.take(o.account, true);
+    const body = T.modifyBody(o.brokerId, { limit: n.limit }, o.row.contract);
+    o.inFlight = true; o.lastChangeAt = now;
+    o.changes.push(n.limit);
+    const r = await this._call(() => this.broker.modify(o.account, body));
+    o.inFlight = false;
+    if (r.ok || r.code === 'NO_CHANGE') {
+      o.limit = n.limit; o.moves += 1;
+      this._logMove(o, 'stage2', n.limit, r.ok ? 'ok' : 'no change');
+      if (n.atMax) this._holdAtMax(o);
+      return;
+    }
+    if (r.code === 'ALREADY_FILLED') { await this._refresh(o); return; }
+    if (r.code === 'FROZEN') { o.phase = 'frozen'; return this._alert('FROZEN', o, 'Order frozen at Fyers mid-chase. Call the Fyers desk. No second order sent.'); }
+    if (r.unclear) { o.phase = 'uncertain'; await this._refresh(o); if (!FINAL.has(o.status)) o.phase = 'stage2'; return; }   // C19
+    return this._fallback(o, r);                                        // R4.9, C43
+  }
+
+  _holdAtMax(o) {
+    if (o.phase === 'held') return;
+    o.phase = 'held';
+    this._logMove(o, 'max', o.limit, 'held at max_chase');
+    this._alert('MAX_CHASE', o, `Chase reached its limit (${o.rs.max_chase_pct}%) — limit held there`);   // C57
+  }
+
+  /** Fyers refused the price change: cancel, wait for the confirmation, one new order for the unfilled lots. */
+  async _fallback(o, r) {
+    this._logMove(o, 'fallback', o.limit, `price change refused: ${r.message}`);
+    o.phase = 'fallback';
+    await this.pacer.acquire(o.account, false);
+    const c = await this._call(() => this.broker.cancel(o.account, o.brokerId));
+    if (c.code === 'ALREADY_FILLED') { await this._refresh(o); return; }
+    if (!(c.ok || c.code === 'ALREADY_CANCELLED')) { o.phase = 'frozen'; return this._alert('FROZEN', o, 'Fallback cancel refused — no second order sent'); }
+    for (let i = 0; i < 100; i++) {                                    // wait for the confirmed cancel
+      await this._refresh(o);
+      if (FINAL.has(o.status)) break;
+      await this.clock.sleep(100);
+    }
+    if (o.status === 'FILLED') return;
+    if (o.status !== 'CANCELLED') return this._alert('FALLBACK_STUCK', o, 'Cancel not confirmed — no second order sent');
+    const left = o.lots - o.filled;
+    if (left <= 0) return;
+    const newRow = await this.reporter.replace(o.row, left);            // a linked place row, same root
+    const p = { ...newRow.payload, lots: left };
+    const n = this._newOrder({ ...newRow, payload: p, rule_set: o.rs, contract: o.row.contract }, o.side, left);
+    n.start = o.start; n.limit = o.limit; n.moves = o.moves; n.triggered = true; n.alertSent = o.alertSent;
+    this._watch(n);
+    n.phase = 'stage2'; n.nextMoveAt = this.clock.now() + o.rs.chase_every_s * 1000;
+    await this._send(n, { limit: n.limit, trigger: null });
+  }
+
+  async _refresh(o) {
+    const book = await this._call(() => this.broker.orderBook(o.account));
+    if (!book.ok) return;
+    const x = (book.orders || []).find((y) => y.id === o.brokerId || y.tag === o.row.broker_tag);
+    if (x) this._apply(o, { ...x, source: 'rest' });
+  }
+
+  _applyPending(o) {
+    // a fill that arrived before our own report (C10) was parked under the broker id
+    const x = this.unknown.get(o.brokerId);
+    if (x) { this.unknown.delete(o.brokerId); this._apply(o, x.u); }
+  }
+
+  _endChase(o, why) {
+    if (o.ended) return;
+    if (!FINAL.has(o.status) && why !== 'other leg filled' && why !== 'cancelled by caller') return;
+    o.ended = true;
+    this._unwatch(o);
+    if (o.kind === 'MARKET' && o.log.length) {
+      this.reporter.result(o.row, { chase_log: o.log.slice(), final: true, why });   // R7.12.3: one report at the end
+    }
+  }
+
+  _logMove(o, stage, limit, ans) {
+    o.log.push({ t: new Date(this.clock.now()).toISOString(), stage, limit, ans });
+  }
+
+  // ───────────────────────────── restart, stop ─────────────────────────────
+
+  /** Rebuild working orders from the database rows + the broker's book (R9.3, C27, C51). */
+  async recover(rows, account) {
+    const book = await this._call(() => this.broker.orderBook(account));
+    const orders = book.ok ? book.orders : [];
+    for (const row of rows) {
+      const p = row.payload || {};
+      const o = this._newOrder(row, T.sideOf(p), Number(p.lots ?? p.qty));
+      const x = orders.find((y) => y.tag === row.broker_tag && ![1, 5, 7].includes(Number(y.status)))
+            || orders.find((y) => y.tag === row.broker_tag);
+      if (!x) { o.phase = 'gtt'; o.gttId = row.broker_order_id; o.status = 'OPEN'; continue; }
+      o.brokerId = x.id; this.byBrokerId.set(x.id, o);
+      o.limit = Number(x.limitPrice); o.status = 'OPEN';
+      this._apply(o, { ...x, source: 'rest' });
+      if (o.kind === 'MARKET' && !FINAL.has(o.status)) {
+        const first = (row.chase_log || [])[0];
+        o.start = o.trigger != null ? o.trigger : (first && first.start) || o.limit;
+        o.moves = (row.chase_log || []).filter((m) => m.stage === 'stage2').length;
+        this._watch(o);
+        // already past stage 1 if: part filled, no stop left, no trigger, a logged stage-2 move,
+        // or the broker's limit is no longer the stage-1 limit (we had moved it)
+        const s1 = this._stage1(o).price;
+        const touched = o.filled > 0 || Number(x.stopPrice || 0) === 0 || o.trigger == null || o.moves > 0
+          || Math.abs(Number(x.limitPrice) - s1) > 1e-9;
+        if (touched) { o.triggered = true; o.phase = 'stage2'; o.nextMoveAt = this.clock.now(); }
+        else o.phase = 'resting';
+      }
+    }
+  }
+
+  /** Graceful stop: let running chases finish (≤ 20 s), then write their logs (R9.4, C83). */
+  async drain(maxMs = 20000) {
+    this.stopping = true;
+    const until = this.clock.now() + maxMs;
+    const busy = () => [...this.orders.values()].some((o) => o.kind === 'MARKET' && ['stage1', 'stage2', 'gap'].includes(o.phase) && !FINAL.has(o.status));
+    while (busy() && this.clock.now() < until) await this.clock.sleep(200);
+    for (const o of this.orders.values()) {
+      if (o.kind === 'MARKET' && o.log.length && !o.ended) this.reporter.snapshot(o.row, o.log.slice());
+    }
+  }
+
+  // ───────────────────────────── reporting, alerts, calls ─────────────────────────────
+
+  async _call(fn) {
+    try { return await fn(); }
+    catch (e) { return { ok: false, unclear: true, message: String(e && e.message), raw: null }; }
+  }
+
+  /** Report through the gate; a server error is re-sent after 2, 5, 10, 20 s (R7.10, C28). */
+  async _report(row, fields) {
+    for (let i = 0; ; i++) {
+      try { await this.reporter.result(row, fields); return; }
+      catch (e) {
+        if (!(e && e.serverError) || i >= BACKOFF.length) { this.log('report_failed', { row: row.id, err: String(e && e.message) }); return; }
+        await this.clock.sleep(BACKOFF[i]);
+      }
+    }
+  }
+
+  _alert(code, o, text, key) {
+    return this._alertKey(key || `${code}:${o.id}`, { code, row_id: o.row.id, account: o.account, symbol: o.symbol, text });
+  }
+
+  async _alertKey(key, evt) {
+    if (this.alerted.has(key)) return;                    // once per event (R9.8.4, C56, C84)
+    this.alerted.add(key);
+    try { await this.reporter.alert(evt); } catch (e) { this.log('alert_failed', { key }); }
+  }
+
+  /** Counters for the heartbeat / health page (R9.1, R7.2). */
+  health() {
+    const working = [...this.orders.values()].filter((o) => !FINAL.has(o.status));
+    return {
+      working: working.length,
+      chasing: working.filter((o) => o.phase === 'stage2').length,
+      feed_events: Object.fromEntries(this.feedCount),
+      watched_symbols: [...this.watchers].filter(([, n]) => n > 0).map(([s]) => s),
+      pacer_peak: { per_sec: this.pacer.maxSecSeen, per_min: this.pacer.maxMinSeen },
+    };
+  }
+}
+
+module.exports = { Engine, FINAL };

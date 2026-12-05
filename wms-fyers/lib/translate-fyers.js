@@ -1,0 +1,131 @@
+// wms-fyers/lib/translate-fyers.js — turns a queue row into the Fyers message (Rulebook R3.1–R3.5,
+// §3 translation table, register F1–F14). Pure functions; no I/O.
+//
+// The row the service works with (handed over by the pre-send gate):
+//   { id, action, validity, order_kind, broker_symbol, broker_tag,
+//     payload: { side: 'BUY'|'SELL' (or 1 / -1 during the transition), lots, price?, trigger?,
+//                second_leg?, productType?, exchange?, _meta... },
+//     contract: { exchange: 'MCX'|'NSE'|'BSE', lot_size, tick, band?: {low, high} } }
+
+'use strict';
+
+const TYPE = { LIMIT: 1, MARKET: 2, STOP_MARKET: 3, STOP_LIMIT: 4 };   // F1 — 2 and 3 are never sent
+
+class RefuseBeforeSend extends Error {
+  constructor(code, msg) { super(msg); this.code = code; }
+}
+
+/** BUY / SELL from either the neutral word or today's Fyers number (transition, F11). */
+function sideOf(p) {
+  const s = p.side;
+  if (s === 'BUY' || s === 1 || s === '1') return 'BUY';
+  if (s === 'SELL' || s === -1 || s === '-1') return 'SELL';
+  throw new RefuseBeforeSend('BAD_SIDE', `side must be BUY or SELL (got ${s})`);
+}
+
+/** Lots → what Fyers expects for that exchange (R3.3, F14): MCX in lots; NSE / BSE in units. */
+function fyersQty(lots, contract) {
+  if (!Number.isInteger(lots) || lots <= 0) {
+    throw new RefuseBeforeSend('NOT_WHOLE_LOTS', `lots must be a whole number above 0 (got ${lots})`);
+  }
+  if (contract.exchange === 'MCX') return lots;
+  const size = contract.lot_size || 1;          // equity / ETF: lot 1 → shares (R3.3.5)
+  return lots * size;
+}
+
+/** A price must sit on the tick and inside the band (R3.4). */
+function checkPrice(price, contract, what) {
+  if (price == null) return;
+  const t = contract.tick || 0;
+  if (t > 0) {
+    const n = price / t;
+    if (Math.abs(n - Math.round(n)) > 1e-6) {
+      throw new RefuseBeforeSend('OFF_TICK', `${what} ${price} is not on the tick ${t}`);
+    }
+  }
+  const b = contract.band;
+  if (b && ((b.low != null && price < b.low) || (b.high != null && price > b.high))) {
+    throw new RefuseBeforeSend('OUTSIDE_BAND', `${what} ${price} is outside the day's band ${b.low}–${b.high}`);
+  }
+}
+
+/** Strip every key starting with "_" (R3.1). */
+function clean(obj) {
+  return Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !k.startsWith('_')));
+}
+
+/**
+ * Build the Fyers place body for one order. `exec` carries what the service decided:
+ *   { limit, trigger }  — for MARKET the stage-1 limit the chase logic chose; for LIMIT the row's price.
+ */
+function placeBody(row, exec) {
+  const p = row.payload || {};
+  const side = sideOf(p);
+  const qty = fyersQty(Number(p.lots ?? p.qty), row.contract);
+  const trigger = exec.trigger ?? null;
+  checkPrice(exec.limit, row.contract, 'limit');
+  if (trigger != null) checkPrice(trigger, row.contract, 'trigger');
+  if (!row.broker_symbol) throw new RefuseBeforeSend('NO_SYMBOL', 'row has no broker_symbol');
+  return clean({
+    symbol: row.broker_symbol,                    // R3.2 — never built here
+    qty,
+    side: side === 'BUY' ? 1 : -1,
+    type: trigger != null ? TYPE.STOP_LIMIT : TYPE.LIMIT,   // never 2 or 3 (R4.2, R4.4)
+    limitPrice: exec.limit,
+    stopPrice: trigger != null ? trigger : 0,
+    productType: p.productType || row.productType || 'MARGIN',
+    validity: 'DAY',
+    disclosedQty: 0,
+    offlineOrder: false,
+    orderTag: row.broker_tag,                     // R3.5
+  });
+}
+
+/** GTT for a CARRY order with a trigger (F3, decision 9): always a LIMIT leg. */
+function gttBody(row, exec) {
+  const p = row.payload || {};
+  const side = sideOf(p);
+  const qty = fyersQty(Number(p.lots ?? p.qty), row.contract);
+  if (exec.trigger == null) throw new RefuseBeforeSend('GTT_NEEDS_TRIGGER', 'a GTT needs a trigger');
+  checkPrice(exec.limit, row.contract, 'limit');
+  checkPrice(exec.trigger, row.contract, 'trigger');
+  const body = {
+    side: side === 'BUY' ? 1 : -1,
+    symbol: row.broker_symbol,
+    productType: p.productType || 'MARGIN',
+    orderTag: row.broker_tag,
+    orderInfo: { leg1: { price: exec.limit, triggerPrice: exec.trigger, qty } },
+  };
+  if (exec.leg2) {
+    checkPrice(exec.leg2.limit, row.contract, 'leg 2 limit');
+    body.orderInfo.leg2 = { price: exec.leg2.limit, triggerPrice: exec.leg2.trigger, qty };
+  }
+  return body;
+}
+
+/** Modify body: price, trigger or quantity — never the kind (R6.1). */
+function modifyBody(brokerOrderId, change, contract) {
+  if (change.limit != null) checkPrice(change.limit, contract, 'limit');
+  if (change.trigger != null) checkPrice(change.trigger, contract, 'trigger');
+  const b = { id: String(brokerOrderId) };
+  if (change.limit != null) b.limitPrice = change.limit;
+  if (change.trigger != null) b.stopPrice = change.trigger;
+  if (change.trigger === 0) { b.stopPrice = 0; b.type = TYPE.LIMIT; }   // takeover: drop the stop, plain limit
+  if (change.qty != null) b.qty = change.qty;
+  return b;
+}
+
+/** Fyers order status code → the one status language (F7, R7.7). */
+function statusOf(code, filledQty, qty) {
+  switch (Number(code)) {
+    case 1: return 'CANCELLED';
+    case 2: return 'FILLED';
+    case 4: return 'PENDING';
+    case 5: return 'REJECTED';
+    case 6: return filledQty > 0 && filledQty < qty ? 'PARTIAL' : 'OPEN';
+    case 7: return 'EXPIRED';
+    default: return null;
+  }
+}
+
+module.exports = { TYPE, RefuseBeforeSend, sideOf, fyersQty, checkPrice, clean, placeBody, gttBody, modifyBody, statusOf };

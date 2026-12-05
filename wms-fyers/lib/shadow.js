@@ -1,0 +1,121 @@
+// wms-fyers/lib/shadow.js — "watch and log only" (Rulebook R4.10, R12.4; Build Plan 2.5 / 2.6).
+//
+// For every Fyers MARKET / stop row the LIVE path (wms-live) places, the shadow replays what
+// wms-fyers WOULD do — same engine, same rule set — against a PAPER broker that fills only when
+// the live best price crosses the paper limit. Nothing is ever sent to Fyers, nothing is written
+// to the database. Every decision goes to a daily log file on the Droplet's disk; when the live
+// order finishes, its real fill is logged next to the paper fill, for the go / no-go review.
+
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { Engine } = require('./engine');
+const { Pacer } = require('./pacer');
+const { FakeFyers } = require('../broker/fake');
+
+class Shadow {
+  constructor({ gate, contracts, prices, sessions, dir, clock = realClock, log = () => {} }) {
+    Object.assign(this, { gate, contracts, prices, sessions, dir, clock, log });
+    fs.mkdirSync(dir, { recursive: true });
+    this.paper = new FakeFyers({ clock, emit: (a, u) => this.engine.onOrderUpdate(a, u) });
+    this.engine = new Engine({
+      clock, broker: this.paper, prices: { subscribe: (s) => prices.subscribe(s), unsubscribe: (s) => prices.unsubscribe(s) },
+      sessions, pacer: new Pacer({ clock }),
+      reporter: this._reporter(),
+    });
+    this.byLiveId = new Map();      // live row id → shadow row
+    this.byLiveBrokerId = new Map(); // live broker order id → shadow row
+    this.stats = { seen: 0, replayed: 0, compared: 0 };
+  }
+
+  write(kind, data) {
+    const day = new Date().toISOString().slice(0, 10);
+    const line = JSON.stringify({ at: new Date().toISOString(), kind, ...data }) + '\n';
+    fs.appendFile(path.join(this.dir, `shadow-${day}.jsonl`), line, () => {});
+  }
+
+  _reporter() {
+    return {
+      result: async (row, f) => this.write('paper_report', { row: row.id, ...f }),
+      snapshot: (row, log) => this.write('paper_snapshot', { row: row.id, moves: log.length }),
+      alert: async (e) => this.write('paper_alert', e),
+      nudgeImport: () => {},
+      fired: async (row, id) => this.write('paper_fired', { row: row.id, id }),
+      replace: async (row, lots) => ({ ...row, id: `${row.id}:r`, broker_tag: `${row.broker_tag}R`.slice(-10), parent_command_id: row.id, payload: { ...row.payload, lots } }),
+    };
+  }
+
+  /** A quote from the live price feed: feeds both the engine and the paper book. */
+  onQuote(symbol, q) {
+    this.paper.setQuote(symbol, q);
+    this.engine.onQuote(symbol, q);
+  }
+
+  async tick() {
+    this.paper.match(); this.paper.deliver();
+    await this.engine.tick();
+  }
+
+  /** A new live row (from the live queue's NOTIFY). */
+  async onLiveRow(id) {
+    this.stats.seen += 1;
+    let r;
+    try { r = (await this.gate.peek(id)).row; } catch (e) { return this.log('peek_failed', { id, err: e.message }); }
+    if (!r) return;                                         // not a Fyers row
+    const p = r.payload || {};
+    if (p.id && !p.symbol) return this._liveModify(r);      // a modify / cancel of an earlier order
+    const type = Number(p.type);
+    if (![2, 3].includes(type)) return;                     // LIMIT orders are not chased — nothing to compare
+    const c = await this.contracts.get(p.symbol);
+    if (!c) return this.write('skip', { id, why: `no tick size for ${p.symbol}` });
+    const exchange = p.symbol.split(':')[0];
+    const lots = exchange === 'MCX' ? Number(p.qty) : Number(p.qty) / (c.lot || 1);
+    const row = {
+      id: r.id, action: 'place', validity: 'DAY', order_kind: 'MARKET', account_id: r.iba_id,
+      broker_symbol: p.symbol, broker_tag: `S${String(this.stats.seen).padStart(9, '0')}`, root_command_id: r.id,
+      rule_set: r.rule_set, contract: { exchange, lot_size: c.lot, tick: c.tick },
+      payload: { side: Number(p.side) === 1 ? 'BUY' : 'SELL', lots, ...(type === 3 ? { trigger: Number(p.stopPrice) } : {}) },
+    };
+    this.byLiveId.set(r.id, row);
+    this.stats.replayed += 1;
+    this.write('live_row', { id: r.id, source: r.signal_source, leg: r.leg_role, symbol: p.symbol, type, side: row.payload.side, lots, trigger: row.payload.trigger ?? null });
+    this.engine.handle(row);
+    setTimeout(() => this._learnBrokerId(r.id), 10000).unref?.();
+    setTimeout(() => this._compare(r.id), 10 * 60000).unref?.();
+  }
+
+  async _learnBrokerId(id) {
+    try { const r = (await this.gate.peek(id)).row; if (r && r.broker_order_id) this.byLiveBrokerId.set(String(r.broker_order_id), this.byLiveId.get(id)); } catch (_) {}
+  }
+
+  _liveModify(r) {
+    const row = this.byLiveBrokerId.get(String(r.payload.id));
+    if (!row) return;
+    const p = r.payload;
+    const isCancel = p.stopPrice == null && p.limitPrice == null && p.qty == null;
+    const m = isCancel
+      ? { id: `${r.id}`, action: 'cancel', parent_command_id: row.id, root_command_id: row.id, payload: {} }
+      : { id: `${r.id}`, action: 'modify', parent_command_id: row.id, root_command_id: row.id, order_kind: 'MARKET',
+          payload: Number(p.stopPrice) > 0 ? { trigger: Number(p.stopPrice) } : {} };
+    this.write('live_change', { id: r.id, of: row.id, action: m.action, trigger: m.payload.trigger ?? null });
+    this.engine.handle(m);
+  }
+
+  /** Ten minutes after the live row: log its real fill next to the paper fill. */
+  async _compare(id) {
+    let r; try { r = (await this.gate.peek(id)).row; } catch (_) { return; }
+    const o = this.engine.orders.get(id);
+    if (!r || !o) return;
+    this.stats.compared += 1;
+    this.write('compare', {
+      id, symbol: o.symbol, side: o.side, trigger: o.trigger,
+      live: { status: r.broker_status, filled: r.filled_qty, avg: r.avg_fill_price },
+      paper: { status: o.status, filled_lots: o.filled, avg: o.avg, moves: o.moves, start: o.start, last_limit: o.limit },
+    });
+  }
+}
+
+const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
+
+module.exports = { Shadow, realClock };
