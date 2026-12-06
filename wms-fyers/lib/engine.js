@@ -428,6 +428,14 @@ class Engine {
 
   _unknownOrder(account, u) {
     if (!u.id || this.unknown.has(u.id)) return;
+    // Parallel run (Build Plan v2 §2.3.3): wms-live still places MS007 / order-window orders on the
+    // same account and already nudges the trade import for them. Orders without a WMS tag of ours
+    // are counted and left alone — no "outside WMS" alert, no nudge. After wms-live is retired the
+    // service goes back to R7.13 (foreignOrders = 'nudge').
+    if (this.foreignOrders === 'ignore' && !(u.tag && /^W[0-9A-Z]{9}$/i.test(u.tag))) {
+      this.foreignSeen = (this.foreignSeen || 0) + 1;
+      return;
+    }
     this.unknown.set(u.id, { at: this.clock.now(), account, u, nudged: false });       // R7.13, C25
   }
 
@@ -698,6 +706,7 @@ class Engine {
       feed_events: Object.fromEntries(this.feedCount),
       watched_symbols: [...this.watchers].filter(([, n]) => n > 0).map(([s]) => s),
       pacer_peak: { per_sec: this.pacer.maxSecSeen, per_min: this.pacer.maxMinSeen },
+      foreign_orders_ignored: this.foreignSeen || 0,
     };
   }
 }

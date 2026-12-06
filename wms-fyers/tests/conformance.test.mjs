@@ -708,3 +708,15 @@ test('C34 modify of a resting CARRY (GTT) MARKET + trigger → trigger and limit
   h.quote(SYM, { bid: 200250, ask: 200260, last: 200255 }); await h.advance(500);
   assert.equal(h.fired.length, 1, 'fired at the new trigger, not the old one');
 });
+
+test('2.16 parallel run: an order placed by wms-live (no WMS tag) is ignored — no alert, no nudge; one of ours still is', async () => {
+  const h = setup();
+  h.engine.foreignOrders = 'ignore';
+  const o = h.broker.outsideOrder('acct1', SYM); await h.advance(21000);
+  assert.deepEqual(h.nudges, []); assert.equal(h.alerts.length, 0);
+  assert.equal(h.engine.health().foreign_orders_ignored, 1);
+  h.engine.onOrderUpdate('acct1', { id: 'X9', tag: 'W00000ZZZZ', status: 6, qty: 1, filledQty: 0, source: 'feed' });
+  await h.advance(21000);
+  assert.deepEqual(h.nudges.map((n) => n.id), ['X9']);
+  void o;
+});
