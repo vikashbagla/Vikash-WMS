@@ -265,10 +265,13 @@ function beatState() {
     checks: st && st.probe ? st.probe.checks : 0, reconnects: st ? st.reconnects : 0, last_fail: st ? st.lastFail : null };
   const priceUp = !!(h.price_feed && h.price_feed.connected);
   const feeds = Object.values(h.order_feeds);
-  const feedsUp = feeds.length > 0 && feeds.every((f) => f.state === 'open');
+  // an account's order feed opens on its first claim (ensureFeed); live with no account yet = idle, not down
+  // (owner 07-Dec, go-live night). Once any feed exists, every feed must be open.
+  const feedsUp = feeds.every((f) => f.state === 'open');
   const up = MODE === 'live' ? priceUp && feedsUp : priceUp;          // shadow has no order feed (R9.1.1)
   const status = up ? 'subscribed' : (h.up_s < 120 ? 'starting' : 'down');
   return { service: 'wms-fyers', mode: MODE, ws_subscribed: up, ws_status: status, uptime_seconds: h.up_s, listen,
+    order_feeds_idle: MODE === 'live' && feeds.length === 0,
     price_feed: h.price_feed && { connected: priceUp, ticks: h.price_feed.ticks, symbols: h.price_feed.symbols.length },
     order_feeds: h.order_feeds, engine: h.engine && { working: h.engine.working, chasing: h.engine.chasing },
     shadow: h.shadow && { seen: h.shadow.seen, replayed: h.shadow.replayed, compared: h.shadow.compared } };
