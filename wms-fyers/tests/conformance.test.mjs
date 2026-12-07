@@ -791,3 +791,22 @@ test('Rule 1.7 (Fyers T2): a stop whose limit is not beyond its trigger is refus
   assert.equal(h.calls('place').length, 0);
   assert.ok(h.reports.some((r) => /1\.7/.test(String(r.error || ''))) || h.statusOf(row.id) === 'REJECTED' || h.reports.some((r) => r.status === 'REJECTED'));
 });
+
+test('T3 live: the day\'s band is fetched before the first send — a price outside it is refused here, not at Fyers', async () => {
+  const h = setup(); h.engine.bandWaitMs = 2000;
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, contract: { ...SILVER, band: null }, payload: { side: 'BUY', lots: 1, price: 150000 } });
+  h.engine.handle(row);
+  await h.advance(300);
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995, band: { low: 190000, high: 210000 } });
+  await h.advance(2500);
+  assert.equal(h.calls('place').length, 0);
+  assert.ok(h.reports.some((r) => /outside the day's band/.test(String(r.error || ''))));
+});
+
+test('T3 live: no band arrives in time → the order is still sent (Fyers checks the band itself)', async () => {
+  const h = setup(); h.engine.bandWaitMs = 2000;
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, contract: { ...SILVER, band: null }, payload: { side: 'BUY', lots: 1, price: 199000 } });
+  h.engine.handle(row);
+  await h.advance(3000);
+  assert.equal(h.calls('place').length, 1);
+});

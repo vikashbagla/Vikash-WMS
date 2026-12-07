@@ -151,6 +151,7 @@ async function gapFill(account) {                         // R7.4: read the book
 async function runTest() {
   engine = new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions,
     foreignOrders: process.env.WMS_FYERS_FOREIGN === 'nudge' ? 'nudge' : 'ignore',   // parallel run with wms-live
+    bandWaitMs: 2000,                                                                  // day's band before the first send (T3, 07-Dec)
     pacer: new Pacer({ clock: realClock, onHigh: (a, k) => gate.call('alert', { event: { code: 'RATE_HIGH', account: a, text: `Order calls above 80% of the budget (${k.sec}/s, ${k.min}/min)` } }).catch(() => {}) }),
     log });
   startPrices((s, q) => engine.onQuote(s, q));

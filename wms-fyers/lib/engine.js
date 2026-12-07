@@ -127,6 +127,7 @@ class Engine {
 
   /** Send one place to the broker. Records the broker id before reporting (R7.5). */
   async _send(o, exec) {
+    await this._ensureBand(o);
     const body = T.placeBody(o.row, exec);
     await this.pacer.acquire(o.account, false);
     o.lastChangeAt = this.clock.now();
@@ -185,6 +186,7 @@ class Engine {
     }
     if (o.kind === 'MARKET') { o.start = o.trigger; o.limit = this._stage1(o).price; }
     else o.limit = Number(p.price ?? p.limitPrice);
+    await this._ensureBand(o);
     const body = T.gttBody(o.row, { limit: o.limit, trigger: o.trigger });
     await this.pacer.acquire(o.account, false);
     const r = await this._call(() => this.broker.placeGtt(o.account, body));
@@ -498,6 +500,24 @@ class Engine {
     const gapEnd = open + (o.rs ? o.rs.gap_wait_s : 0) * 1000;
     if (o.rs && o.rs.gap_wait_s > 0 && now < gapEnd) { o.phase = 'gap'; o.gapUntil = gapEnd; return; }   // R4.6 (C59-type)
     o.phase = 'stage1'; o.stage1Until = now + o.rs.wait_s * 1000;
+  }
+
+  /** The day's band before the first send, so a price outside it is refused here, not by Fyers
+   *  (Fyers live test T3, 07-Dec: the test copy watched no prices, Fyers caught the band error).
+   *  Uses a tick already in hand; otherwise listens to the contract for up to `bandWaitMs`. */
+  async _ensureBand(o) {
+    const c = o.row.contract || {};
+    if (c.band || !o.symbol) return;
+    const have = () => { const q = this.quotes.get(o.symbol); return q && q.band; };
+    if (!have() && this.bandWaitMs > 0) {
+      const temp = !o.watching;
+      if (temp) this._watch(o);
+      for (let waited = 0; !have() && waited < this.bandWaitMs; waited += 100) await this.clock.sleep(100);
+      if (temp) this._unwatch(o);
+    }
+    const b = have();
+    if (b) { o.row.contract = { ...c, band: b }; o.band = b; }
+    else if (this.bandWaitMs > 0) this.log('no_band', { row: o.row.id, symbol: o.symbol });
   }
 
   _watch(o) {
