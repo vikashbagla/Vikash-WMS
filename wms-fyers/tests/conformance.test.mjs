@@ -720,3 +720,41 @@ test('2.16 parallel run: an order placed by wms-live (no WMS tag) is ignored —
   assert.deepEqual(h.nudges.map((n) => n.id), ['X9']);
   void o;
 });
+
+// ─── Fyers live tests 07-Dec (T1, T3, T4) ───
+test('T4 live: fired GTT leaves an UNTAGGED order → matched to our GTT (account, contract, side, qty, price); modify + cancel reach it', async () => {
+  const h = setup(); h.engine.foreignOrders = 'ignore';
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'BUY', lots: 1, price: 195000, trigger: 200020 } });
+  h.engine.handle(row); await h.advance(300);
+  h.quote(SYM, { bid: 200020, ask: 200030, last: 200025 }); await h.advance(1500);
+  assert.equal(h.fired.length, 1);
+  const o = h.engine.orders.get(row.id);
+  assert.ok(o.brokerId && o.brokerId !== o.gttId);
+  h.engine.handle(makeRow({ action: 'modify', parent_command_id: row.id, order_kind: 'LIMIT', validity: 'CARRY', rule_set: null, payload: { price: 194950 } }));
+  await h.advance(1500);
+  const m = h.calls('modify').at(-1);
+  assert.equal(m.body.id, o.brokerId); assert.equal(m.body.type, 1); assert.equal(m.body.limitPrice, 194950);
+});
+
+test('T4 live: two identical resting GTTs and one fires → alert, not linked (no guess)', async () => {
+  const h = setup(); h.engine.foreignOrders = 'ignore';
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const p = { side: 'BUY', lots: 1, price: 195000, trigger: 200020 };
+  h.engine.handle(makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { ...p } })); await h.advance(300);
+  h.engine.handle(makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { ...p, trigger: 200500 } })); await h.advance(300);
+  // only the first fires, but both have the same order price, side, qty → ambiguous
+  h.quote(SYM, { bid: 200020, ask: 200030, last: 200025 }); await h.advance(1500);
+  assert.equal(h.fired.length, 0);
+  assert.ok(h.alerts.some((a) => a.code === 'GTT_FIRE_AMBIGUOUS'));
+});
+
+test('T1 live: cancelling a resting GTT reports the original row CANCELLED (Fyers sends no feed message for GTTs)', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'SELL', lots: 1, price: 210000, trigger: 210000 } });
+  h.engine.handle(row); await h.advance(300);
+  h.engine.handle(makeRow({ action: 'cancel', parent_command_id: row.id, validity: 'CARRY', order_kind: null, rule_set: null, payload: {} }));
+  await h.advance(1500);
+  assert.ok(h.reports.some((r) => r.id === row.id && r.status === 'CANCELLED') || h.statusOf(row.id) === 'CANCELLED');
+});

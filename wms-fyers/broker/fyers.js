@@ -82,6 +82,8 @@ function readOrder(o) {
     limitPrice: o.limitPrice ?? o.limit_price ?? null,
     stopPrice: o.stopPrice ?? o.stop_price ?? null,
     symbol: o.symbol ?? o.sym ?? null,
+    side: o.side ?? o.transaction_type ?? null,   // 1 BUY / -1 SELL — needed to match a fired GTT (no tag)
+    type: o.type ?? o.order_type ?? null,
   };
 }
 

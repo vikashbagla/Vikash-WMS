@@ -122,7 +122,7 @@ class FakeFyers {
       }
       if (!legHit) continue;
       g.active = false;                                    // fires once (F4)
-      this._book(g.account, { orderTag: g.body.orderTag, symbol: g.body.symbol, side: g.body.side, qty: legHit.qty,
+      this._book(g.account, { orderTag: null, symbol: g.body.symbol, side: g.body.side, qty: legHit.qty,   // real Fyers: no tag on the fired order (T4)
         type: 1, limitPrice: legHit.price, stopPrice: 0 });
     }
     for (const o of this.orders.values()) {
@@ -161,7 +161,7 @@ class FakeFyers {
   _emit(o) {
     if (this.b.feedDead) return;
     const msg = { id: o.id, tag: o.tag, status: o.status, qty: o.qty, filledQty: o.filledQty, avgPrice: o.avgPrice,
-      limitPrice: o.limitPrice, stopPrice: o.stopPrice, source: 'feed' };
+      limitPrice: o.limitPrice, stopPrice: o.stopPrice, symbol: o.symbol, side: o.side, type: o.type, source: 'feed' };
     this.pendingEmits = this.pendingEmits || [];
     this.pendingEmits.push([o.account, msg]);
   }

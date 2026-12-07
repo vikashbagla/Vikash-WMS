@@ -190,7 +190,7 @@ class Engine {
     const r = await this._call(() => this.broker.placeGtt(o.account, body));
     o.lastReply = r;
     if (r.ok) {
-      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN';
+      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN'; o.gttLimits = [o.limit];
       await this._report(o.row, { status: 'OPEN', broker_order_id: r.id, broker_response: r.raw, note: 'GTT resting at Fyers' });
       return r;
     }
@@ -239,7 +239,7 @@ class Engine {
       await this.pacer.acquire(o.account, false);
       const r = await this._call(() => this.broker.placeGtt(o.account, body));
       if (!r.ok) return r.unclear ? this._unclearPlace(o, r) : this._rejected(o, r);
-      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN';
+      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN'; o.gttLimits = [o.limit, l2.limit];
       await this._report(o.row, { status: 'OPEN', broker_order_id: r.id, note: 'OCO GTT resting at Fyers' });
       return r;
     }
@@ -293,6 +293,7 @@ class Engine {
       const r = await this._call(() => this.broker.modifyGtt(o.account, body));
       if (r.ok || r.code === 'NO_CHANGE') {
         o.trigger = trig; o.limit = lim; if (o.kind === 'MARKET') o.start = trig;
+        if (o.gttLimits) o.gttLimits[0] = lim;
         if (ch.qty != null) o.lots = Number(p.lots);
         return this._report(row, { status: 'DONE', broker_order_id: o.gttId, note: 'GTT modified', broker_response: r.raw });
       }
@@ -338,7 +339,10 @@ class Engine {
       ? await this._call(() => this.broker.cancelGtt(o.account, o.gttId))
       : await this._call(() => this.broker.cancel(o.account, o.brokerId));
     if (r.ok || r.code === 'ALREADY_CANCELLED') {
-      if (o.phase === 'gtt') this._advance(o, 'CANCELLED');
+      if (o.phase === 'gtt') {
+        this._advance(o, 'CANCELLED');
+        this._report(o.row, { status: 'CANCELLED', broker_order_id: o.gttId, note: 'GTT cancelled' });   // no feed message for GTTs (T1)
+      }
       this._endChase(o, 'cancelled by caller');
       return this._report(row, { status: 'DONE', broker_order_id: o.brokerId || o.gttId, note: 'cancel accepted', broker_response: r.raw });
     }
@@ -429,8 +433,28 @@ class Engine {
     this._endChase(b, 'other leg filled');
   }
 
+  /** Fyers does not copy our tag onto the order a fired GTT creates (T4, 07-Dec). Match it to a
+   *  resting GTT of ours: same account, contract, side, quantity and order price. More than one
+   *  match → alert, no guess. */
+  _matchFiredGtt(account, u) {
+    const side = u.side == null ? null : (Number(u.side) === 1 ? 'BUY' : 'SELL');
+    const lim = Number(u.limitPrice);
+    const hits = [...this.orders.values()].filter((o) => o.phase === 'gtt' && o.account === account
+      && (!u.symbol || !o.symbol || u.symbol === o.symbol)
+      && (side == null || side === o.side)
+      && Number(u.qty) === T.fyersQty(Number(o.lots), o.row.contract)
+      && (o.gttLimits || [o.limit]).some((l) => Math.abs(Number(l) - lim) < 1e-6));
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1 && !this.unknown.has(u.id)) {
+      this._alert('GTT_FIRE_AMBIGUOUS', hits[0], `A GTT fired (order ${u.id}) but ${hits.length} resting GTTs match it — not linked; check the Fyers order book`);
+    }
+    return null;
+  }
+
   _unknownOrder(account, u) {
     if (!u.id || this.unknown.has(u.id)) return;
+    const g = this._matchFiredGtt(account, u);
+    if (g) { this._gttFired(g, u).then(() => this._apply(g, u)); return; }
     // Parallel run (Build Plan v2 §2.3.3): wms-live still places MS007 / order-window orders on the
     // same account and already nudges the trade import for them. Orders without a WMS tag of ours
     // are counted and left alone — no "outside WMS" alert, no nudge. After wms-live is retired the
