@@ -3590,7 +3590,7 @@ async function autoFetchLatestPrices(sigRows) {
     _auPairsSyms = shorts.map(function (ss) { return { fyersKey: shortToFyers[ss], cacheKey: ss }; });
     if (typeof wmsBuildRefreshSymbols === 'function') wmsBuildRefreshSymbols();
     if (typeof wmsStandardRefresh === 'function' && window.fyersToken) {
-        var cold = shorts.some(function (ss) { var r = (window.wmsLivePrices || {})[ss]; return !(r && r.lp > 0); });
+        var cold = shorts.some(function (ss) { var r = (window.wmsLivePrices || {})[ss]; return !(typeof wmsPxLive === 'function' ? wmsPxLive(r) : (r && r.lp > 0)); });
         if (cold) { try { await wmsStandardRefresh(true); } catch (_e) {} }
     }
     var cache = window.wmsLivePrices || {};
@@ -4240,7 +4240,7 @@ async function autoLoadGsOpenTrades(mode, silent) {
             var cold = uniqSyms.some(function (s) {
                 var b = s.replace(/^[A-Z]+:/, '');
                 var r = (window.wmsLivePrices || {})[s] || (window.wmsLivePrices || {})[b];
-                return !(r && r.lp > 0);
+                return !(typeof wmsPxLive === 'function' ? wmsPxLive(r) : (r && r.lp > 0));
             });
             if (cold) { try { await wmsStandardRefresh(true); } catch (_e) {} }
         }
@@ -5898,7 +5898,7 @@ async function auAt2RenderOpen(mode, silent) {
         var cold = uniqSyms.some(function (s) {
             var bare = s.replace(/^[A-Z]+:/, '');
             var rec = (window.wmsLivePrices || {})[s] || (window.wmsLivePrices || {})[bare];
-            return !(rec && rec.lp > 0);
+            return !(typeof wmsPxLive === 'function' ? wmsPxLive(rec) : (rec && rec.lp > 0));   // a saved price still counts as cold
         });
         if (cold) { try { await wmsStandardRefresh(true); } catch (_e) {} }
     }
@@ -8194,7 +8194,7 @@ async function auScalpRenderOpen(mode, silent) {
         var cold = uniqSyms.some(function (s) {
             var bare = s.replace(/^[A-Z]+:/, '');
             var rec = (window.wmsLivePrices || {})[s] || (window.wmsLivePrices || {})[bare];
-            return !(rec && rec.lp > 0);
+            return !(typeof wmsPxLive === 'function' ? wmsPxLive(rec) : (rec && rec.lp > 0));   // a saved price still counts as cold
         });
         if (cold) { try { await wmsStandardRefresh(true); } catch (_e) {} }
     }
