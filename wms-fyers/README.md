@@ -25,4 +25,4 @@ Gate-side scenarios and database checks run in the database: `select * from osr_
 
 ## Install (once, on the Droplet)
 `sudo bash /opt/Vikash-WMS/wms-fyers/deploy/install.sh` — uses wms-live's existing `.env`; starts in shadow mode.
-Logs: `/var/log/wms-fyers/` (shadow decisions in `shadow/shadow-YYYY-MM-DD.jsonl`).
+Logs: `/var/log/wms-fyers/` (shadow decisions in `shadow/shadow-YYYY-MM-DD.jsonl`). Since 07-Dec each shadow line is also copied to the test event log `osr_test.gate_events` (kind `alert`, code `shadow_…`, through the test gate — record only, no push), plus a `shadow_heartbeat` row 1 min after start and every 30 min, so it can be read from the database: `select at, code, body from osr_test.gate_events where code like 'shadow_%' order by at desc`.
