@@ -615,7 +615,19 @@ async function initTrading() {
 
         // Build master symbol list and do initial price fetch + render
         if (typeof wmsBuildRefreshSymbols === 'function') wmsBuildRefreshSymbols();
-        await wmsStandardRefresh(false); // first load: non-forced (triggers Stage 2+3 for unresolved)
+        // first load: non-forced (triggers Stage 2+3 for unresolved).
+        // Saved prices on this device (Phone Prices Plan v1, 07-Dec-2026): when the app opened with saved
+        // prices, show them straight away and fetch live prices in the background — no "Loading…" cover /
+        // "Loading prices…" mark while waiting. Without saved prices it waits, exactly as before.
+        var _wmsPxOpenSaved = !!(window.wmsPxState && window.wmsPxState.savedAt && !window.wmsPxState.lastLiveAt);
+        var _wmsFirstPx = wmsStandardRefresh(false);
+        if (_wmsPxOpenSaved) {
+            try { _wmsRefreshBusy = true; } catch (_e) {}
+            _wmsFirstPx.catch(function () {}).then(function () { try { _wmsRefreshBusy = false; } catch (_e) {} });
+            wmsRefreshRender();
+        } else {
+            await _wmsFirstPx;
+        }
 
         // Load saved views (may update default view filters → banner recompute)
         await trPortfolioVM.loadViews();
