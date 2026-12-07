@@ -4227,6 +4227,12 @@ function wmsUpdateFyersTime() {
 }
 // Repaint the time stamp every 5 s so "amber / x s ago" shows even while replies are slow (DOM only).
 if (typeof window.addEventListener === 'function') setInterval(function () { if (!document.hidden) wmsUpdateFyersTime(); }, 5000);
+// Paint "Saved · date" as soon as the header exists on opening (before the first live reply).
+if (typeof window.addEventListener === 'function') {
+    var _wmsPxFirstPaint = 0, _wmsPxFirstPaintT = setInterval(function () {
+        if (document.getElementById('fyers-refresh-time') || ++_wmsPxFirstPaint > 40) { clearInterval(_wmsPxFirstPaintT); wmsUpdateFyersTime(); }
+    }, 250);
+}
 
 /**
  * wmsStartRefreshTimer — start the single 5s auto-refresh timer.
