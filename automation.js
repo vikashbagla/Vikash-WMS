@@ -8458,22 +8458,20 @@ async function auScalpCloseAllBook(mode, bookId) {
     });
     if (!trades.length) { window.alert('No open rungs to close in this book.'); return; }
     var name = auScalpBookName(bookId);
-    var reason = window.prompt('Close ALL ' + trades.length + ' open rung(s) in “' + name + '”?\n\n'
-        + 'This books a market exit on every rung. Enter a reason (required, recorded on each trade):', '');
-    if (reason == null) return;
-    if (!reason.trim()) { window.alert('A reason is required.'); return; }
+    // wms-scalp (Scalp Redo §3.7, 07-Dec-2026): take-profits cancelled and confirmed first, then ONE market exit.
+    if (!window.confirm('Close ALL ' + trades.length + ' open rung(s) in “' + name + '”?\n\n'
+        + 'Their take-profits are cancelled first, then one market exit is sent for all of them.')) return;
     try {
-        var r = await fetch(SUPABASE_URL + '/functions/v1/at2-scalp', {
+        var r = await fetch(SUPABASE_URL + '/functions/v1/wms-scalp', {
             method: 'POST',
             headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ action: 'close_all', book_id: bookId, reason: reason.trim() })
+            body: JSON.stringify({ action: 'close_all', book_id: bookId })
         });
         var j = await r.json().catch(function () { return { error: 'response was not JSON' }; });
         if (r.ok && j.ok) {
-            window.alert('✓ Closed ' + (j.closed || 0) + ' of ' + (j.total || 0) + ' rung(s) in “' + name + '”.');
+            window.alert('✓ Close all started for “' + name + '”.\n\n' + (j.notes || []).join('\n'));
         } else {
-            window.alert('Close all — ' + (j.refusal || j.error || ('HTTP ' + r.status))
-                + (j.closed ? ('\nClosed ' + j.closed + ' of ' + j.total + ' before stopping.') : ''));
+            window.alert('Close all — ' + (j.error || ('HTTP ' + r.status)));
         }
         autoScalpRefresh();
     } catch (e) {
@@ -8547,18 +8545,20 @@ async function auScalpPoke(btn) {
     var prev = btn ? btn.textContent : null;
     if (btn) { btn.disabled = true; btn.textContent = '\u23f3'; }
     try {
-        var r = await fetch(SUPABASE_URL + '/rest/v1/rpc/at2_scalp_request_poke', {
+        // Run now (wms-scalp, Scalp Redo §3.5 trigger 3.6, 07-Dec-2026): the whole engine for this strategy's enabled
+        // books at the current price — entries, take-profits, roll checks.
+        var st = (_auScalp.strategies || []).find(function (x) { return x.code === code; });
+        var ids = (_auScalp.books || []).filter(function (b) { return st && b.strategy_id === st.id && b.enabled; }).map(function (b) { return b.id; });
+        if (!ids.length) { window.alert('Run now: ' + code + ' has no enabled book.'); return; }
+        var r = await fetch(SUPABASE_URL + '/functions/v1/wms-scalp', {
             method: 'POST',
-            headers: wmsHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ p_strategy_code: code })
+            headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ action: 'run_now', book_ids: ids })
         });
-        var txt = await r.text();
-        if (!r.ok) {
-            var reason = txt; try { var j = JSON.parse(txt); reason = j.message || j.hint || j.details || txt; } catch (e) {}
-            window.alert('Poke failed \u2014 ' + reason); return;
-        }
-        var n = parseInt(txt, 10);
-        window.alert('\u26a1 Poked ' + code + ' (' + (isNaN(n) ? '?' : n) + ' book(s)). The driver re-pokes it on the next tick.');
+        var j = await r.json().catch(function () { return { error: 'response was not JSON' }; });
+        if (!(r.ok && j.ok)) { window.alert('Run now failed \u2014 ' + (j.error || ('HTTP ' + r.status))); return; }
+        window.alert('\u26a1 Run now \u2014 ' + code + ' (' + ids.length + ' book(s))\n\n' + (j.notes || []).join('\n'));
+        if (typeof autoScalpRefresh === 'function') autoScalpRefresh();
     } catch (e) {
         window.alert('Poke failed: ' + (e && e.message || e));
     } finally {
@@ -9226,8 +9226,9 @@ function auScalpRenderControls() {
                +   '<td class="num"><div class="au-scalp-stack au-scalp-band"><span>' + auScalpNumIN(params.band_lower) + '</span><span>' + auScalpNumIN(params.band_upper) + '</span></div></td>'
                +   '<td>' + rollTxt + '</td>'
                +   '<td class="au-scalp-strat-actions">'
-               +     '<button class="au-btn au-btn-secondary au-scalp-poke" data-code="' + auScalpEsc(s2.code) + '" title="⚡ Poke the driver for THIS strategy — bumps its arm epoch so the driver re-pokes it on the next tick" onclick="event.stopPropagation();auScalpPoke(this)">⚡</button>'
-               +     '<button class="au-btn au-btn-secondary au-scalp-pause' + (paused ? ' au-scalp-paused' : '') + '" data-code="' + auScalpEsc(s2.code) + '" data-paused="' + (paused ? '1' : '0') + '" title="' + (paused ? 'Resume new entries' : 'Pause NEW entries — exits, recon, roll keep running') + '" onclick="event.stopPropagation();auScalpPauseToggle(this)">' + (paused ? '▶' : '⏸') + '</button>'
+               +     '<button class="au-btn au-btn-secondary au-scalp-poke" data-code="' + auScalpEsc(s2.code) + '" title="⚡ Run now — runs the engine for this strategy\'s enabled books at the current price" onclick="event.stopPropagation();auScalpPoke(this)">⚡</button>'
+               +     ''   // ⏸ pause hidden 07-Dec-2026: wms-scalp reads the pause on each BOOK (Redo Q19); set it from chat until the dashboard redo
+               +     (false ? '<button class="au-btn au-btn-secondary au-scalp-pause' + (paused ? ' au-scalp-paused' : '') + '" data-code="' + auScalpEsc(s2.code) + '" data-paused="' + (paused ? '1' : '0') + '" title="' + (paused ? 'Resume new entries' : 'Pause NEW entries — exits, recon, roll keep running') + '" onclick="event.stopPropagation();auScalpPauseToggle(this)">' + (paused ? '▶' : '⏸') + '</button>' : '')
                +     '<button class="au-btn au-btn-secondary au-scalp-edit" data-sid="' + s2.id + '" title="Edit">✏️</button>'
                +     '<button class="au-btn au-btn-primary au-scalp-save" data-sid="' + s2.id + '" style="display:none">Save</button>'
                +     '<button class="au-btn au-btn-secondary au-scalp-cancel" data-sid="' + s2.id + '" style="display:none">Cancel</button>'
@@ -9279,7 +9280,7 @@ function auScalpRenderControls() {
                +     '<button class="au-btn au-btn-secondary au-scalp-bedit" data-bid="' + b2.id + '" title="Edit">✏️</button>'
                +     '<button class="au-btn au-btn-primary au-scalp-bsave" data-bid="' + b2.id + '" style="display:none">Save</button>'
                +     '<button class="au-btn au-btn-secondary au-scalp-bcancel" data-bid="' + b2.id + '" style="display:none">Cancel</button>'
-               +     '<button class="au-btn au-btn-secondary au-scalp-breset" data-bid="' + b2.id + '" title="Reset grid — fresh start on the next in-band scan (refused if the book has open positions)">♻</button>'
+               // ♻ reset grid removed 07-Dec-2026 — an old-engine action (wms-scalp has none)
                +     '<button class="au-btn au-btn-secondary au-scalp-bhide" data-bid="' + b2.id + '" data-hidden="' + (b2.hidden ? '1' : '0') + '" title="' + (b2.hidden ? 'Restore' : 'Hide (retire)') + '">' + (b2.hidden ? '👁' : '🙈') + '</button>'
                +   '</td>'
                + '</tr>'
@@ -10164,19 +10165,21 @@ async function autoScalpConfirmClose() {
         return;
     }
     if (btn) { btn.disabled = true; btn.textContent = 'Closing…'; }
-    if (out) out.innerHTML = '<div class="au-meta">Calling at2-scalp → manual_close…</div>';
+    if (out) out.innerHTML = '<div class="au-meta">Calling wms-scalp → manual_close…</div>';
 
     try {
-        var r = await fetch(SUPABASE_URL + '/functions/v1/at2-scalp', {
+        // wms-scalp (07-Dec-2026): the rung's take-profit is cancelled and confirmed first, then one market exit.
+        var _t = (_auScalp.trades || []).find(function (x) { return x.id === _auScalpCloseTradeId; }) || {};
+        var r = await fetch(SUPABASE_URL + '/functions/v1/wms-scalp', {
             method: 'POST',
             headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ action: 'manual_close', trade_id: _auScalpCloseTradeId, reason: reason.trim() })
+            body: JSON.stringify({ action: 'manual_close', book_id: _t.book_id, rung_ids: [_auScalpCloseTradeId] })
         });
         var j = await r.json().catch(function () { return { error: 'response was not JSON' }; });
 
         if (r.ok && j.ok) {
             if (out) out.innerHTML = '<div class="au-warn-list" style="background:#ecfdf5;border-color:#a7f3d0;color:#065f46">'
-                + '<strong>✅ Closed.</strong><ul>' + (j.steps || []).map(function (s) {
+                + '<strong>✅ Closed.</strong><ul>' + (j.steps || j.notes || []).map(function (s) {
                     return '<li>' + auScalpEsc(s) + '</li>'; }).join('') + '</ul></div>';
             setTimeout(function () { autoScalpCloseModal(); autoScalpRefresh(); }, 1400);
         } else {
