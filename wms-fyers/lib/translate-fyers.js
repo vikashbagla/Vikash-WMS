@@ -66,6 +66,14 @@ function clean(obj) {
  * Build the Fyers place body for one order. `exec` carries what the service decided:
  *   { limit, trigger }  — for MARKET the stage-1 limit the chase logic chose; for LIMIT the row's price.
  */
+/** Placement rule 1.7 (Fyers live test T2): a stop's limit is strictly beyond its trigger — SELL below, BUY above.
+ *  Fyers refuses limit = trigger on a stop ("limitPrice should be lesser than stopPrice for side SELL"). */
+function limitBeyondTrigger(side, limit, trigger) {
+  if (limit == null || trigger == null) return;
+  const ok = side === 'SELL' ? Number(limit) < Number(trigger) : Number(limit) > Number(trigger);
+  if (!ok) throw new RefuseBeforeSend('LIMIT_NOT_BEYOND_TRIGGER', `${side} limit ${limit} must be ${side === 'SELL' ? 'below' : 'above'} trigger ${trigger} (placement rule 1.7)`);
+}
+
 function placeBody(row, exec) {
   const p = row.payload || {};
   const side = sideOf(p);
@@ -73,6 +81,7 @@ function placeBody(row, exec) {
   const trigger = exec.trigger ?? null;
   checkPrice(exec.limit, row.contract, 'limit');
   if (trigger != null) checkPrice(trigger, row.contract, 'trigger');
+  limitBeyondTrigger(side, exec.limit, trigger);
   if (!row.broker_symbol) throw new RefuseBeforeSend('NO_SYMBOL', 'row has no broker_symbol');
   return clean({
     symbol: row.broker_symbol,                    // R3.2 — never built here
@@ -97,6 +106,8 @@ function gttBody(row, exec) {
   if (exec.trigger == null) throw new RefuseBeforeSend('GTT_NEEDS_TRIGGER', 'a GTT needs a trigger');
   checkPrice(exec.limit, row.contract, 'limit');
   checkPrice(exec.trigger, row.contract, 'trigger');
+  // rule 1.7 only where the engine wrote both (a carried plain LIMIT gets trigger = its price from the service — Fyers accepts that on a GTT, T1)
+  if (p.trigger != null && p.price != null) limitBeyondTrigger(side, exec.limit, exec.trigger);
   const body = {
     side: side === 'BUY' ? 1 : -1,
     symbol: row.broker_symbol,
@@ -147,4 +158,4 @@ function statusOf(code, filledQty, qty) {
   }
 }
 
-module.exports = { gttModifyBody, productOf, TYPE, RefuseBeforeSend, sideOf, fyersQty, checkPrice, clean, placeBody, gttBody, modifyBody, statusOf };
+module.exports = { limitBeyondTrigger, gttModifyBody, productOf, TYPE, RefuseBeforeSend, sideOf, fyersQty, checkPrice, clean, placeBody, gttBody, modifyBody, statusOf };
