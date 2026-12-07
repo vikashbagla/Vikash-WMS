@@ -70,11 +70,19 @@ class FyersBroker {
   }
 }
 
+/** Fyers returns a tag with a prefix: "1:W00000002H" (ours), "2:…" (Fyers' own), "2:Untagged". */
+function plainTag(t) {
+  if (t == null || t === '') return null;
+  const s = String(t).replace(/^[12]:/, '');
+  return s === '' || /^untagged$/i.test(s) ? null : s;
+}
+
 /** One Fyers order (REST or feed, raw or friendly names) → the engine's shape. */
 function readOrder(o) {
   return {
     id: String(o.id ?? o.broker_order_id ?? ''),
-    tag: o.orderTag ?? o.order_tag ?? o.ordertag ?? null,
+    tag: plainTag(o.orderTag ?? o.order_tag ?? o.ordertag ?? null),
+    fyersId: o.id_fyers ?? o.idFyers ?? null,   // shared by a GTT and the order it creates (T4, 07-Dec)
     status: Number(o.status ?? o.org_ord_status),
     qty: Number(o.qty ?? o.quantity ?? 0),
     filledQty: Number(o.filledQty ?? o.qty_filled ?? 0),
@@ -130,4 +138,4 @@ class FyersOrderFeed {
   stop() { this.stopped = true; try { this.ws && this.ws.close(); } catch (_) {} }
 }
 
-module.exports = { FyersBroker, FyersOrderFeed, readOrder, classify };
+module.exports = { FyersBroker, FyersOrderFeed, readOrder, classify, plainTag };

@@ -80,3 +80,10 @@ test('Shadow: replays a live stop on paper with live prices; never calls Fyers; 
   assert.deepEqual(subs, ['MCX:SILVERM27FEBFUT']);
   assert.equal(sh.paper.calls.filter((c) => c.kind === 'place')[0].body.type, 4, 'paper stop-limit, never a market');
 });
+
+test('Fyers tag prefix (live 07-Dec): "1:W…" read as our tag; "2:Untagged" → none; Fyers ID read', () => {
+  assert.equal(readOrder({ id: 'X', orderTag: '1:W00000002H', status: 6 }).tag, 'W00000002H');
+  assert.equal(readOrder({ id: 'X', orderTag: '2:Untagged', status: 6 }).tag, null);
+  assert.equal(readOrder({ id: 'X', orderTag: '2:ABC123', status: 6 }).tag, 'ABC123');
+  assert.equal(readOrder({ id: 'X', id_fyers: '9f60e8a0-e7dd', status: 6 }).fyersId, '9f60e8a0-e7dd');
+});

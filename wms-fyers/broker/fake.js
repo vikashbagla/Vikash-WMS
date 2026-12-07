@@ -39,7 +39,7 @@ class FakeFyers {
   }
 
   _book(account, body) {
-    const o = { id: this._id('F'), account, tag: body.orderTag, symbol: body.symbol, side: body.side, qty: body.qty,
+    const o = { id: this._id('F'), fyersId: body.fyersId || `fy-${this._id('U')}`, account, tag: body.orderTag, symbol: body.symbol, side: body.side, qty: body.qty,
       type: body.type, limitPrice: body.limitPrice, stopPrice: body.stopPrice, status: 6, filledQty: 0, avgPrice: null,
       triggered: body.type !== 4 };
     this.orders.set(o.id, o);
@@ -50,9 +50,9 @@ class FakeFyers {
   async placeGtt(account, body) {
     this._rec('placeGtt', account, body);
     if (this.b.refuse) return { ok: false, definite: true, code: 'REFUSED', message: this.b.refuse, raw: {} };
-    const g = { id: this._id('G'), account, body, active: true };
+    const g = { id: this._id('G'), account, body, active: true, fyersId: `fy-${this._id('U')}` };
     this.gtts.set(g.id, g);
-    return { ok: true, id: g.id, raw: { s: 'ok', id: g.id } };
+    return { ok: true, id: g.id, raw: { s: 'ok', id: g.id, id_fyers: this.b.noFyersId ? undefined : g.fyersId } };
   }
 
   async modifyGtt(account, body) {
@@ -122,7 +122,7 @@ class FakeFyers {
       }
       if (!legHit) continue;
       g.active = false;                                    // fires once (F4)
-      this._book(g.account, { orderTag: null, symbol: g.body.symbol, side: g.body.side, qty: legHit.qty,   // real Fyers: no tag on the fired order (T4)
+      this._book(g.account, { fyersId: this.b.noFyersId ? undefined : g.fyersId, orderTag: null, symbol: g.body.symbol, side: g.body.side, qty: legHit.qty,   // real Fyers: no tag on the fired order (T4)
         type: 1, limitPrice: legHit.price, stopPrice: 0 });
     }
     for (const o of this.orders.values()) {
@@ -161,7 +161,7 @@ class FakeFyers {
   _emit(o) {
     if (this.b.feedDead) return;
     const msg = { id: o.id, tag: o.tag, status: o.status, qty: o.qty, filledQty: o.filledQty, avgPrice: o.avgPrice,
-      limitPrice: o.limitPrice, stopPrice: o.stopPrice, symbol: o.symbol, side: o.side, type: o.type, source: 'feed' };
+      limitPrice: o.limitPrice, stopPrice: o.stopPrice, symbol: o.symbol, side: o.side, type: o.type, fyersId: this.b.noFyersId ? null : o.fyersId, source: 'feed' };
     this.pendingEmits = this.pendingEmits || [];
     this.pendingEmits.push([o.account, msg]);
   }

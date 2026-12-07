@@ -191,6 +191,7 @@ class Engine {
     o.lastReply = r;
     if (r.ok) {
       o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN'; o.gttLimits = [o.limit];
+      o.gttFyersId = (r.raw && r.raw.id_fyers) || null;       // the order the GTT creates carries the same Fyers ID
       await this._report(o.row, { status: 'OPEN', broker_order_id: r.id, broker_response: r.raw, note: 'GTT resting at Fyers' });
       return r;
     }
@@ -240,6 +241,7 @@ class Engine {
       const r = await this._call(() => this.broker.placeGtt(o.account, body));
       if (!r.ok) return r.unclear ? this._unclearPlace(o, r) : this._rejected(o, r);
       o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN'; o.gttLimits = [o.limit, l2.limit];
+      o.gttFyersId = (r.raw && r.raw.id_fyers) || null;
       await this._report(o.row, { status: 'OPEN', broker_order_id: r.id, note: 'OCO GTT resting at Fyers' });
       return r;
     }
@@ -437,6 +439,10 @@ class Engine {
    *  resting GTT of ours: same account, contract, side, quantity and order price. More than one
    *  match → alert, no guess. */
   _matchFiredGtt(account, u) {
+    if (u.fyersId) {                                       // exact: same Fyers ID as the GTT (confirmed live, T4)
+      const exact = [...this.orders.values()].find((o) => o.phase === 'gtt' && o.gttFyersId && o.gttFyersId === u.fyersId);
+      if (exact) return exact;
+    }
     const side = u.side == null ? null : (Number(u.side) === 1 ? 'BUY' : 'SELL');
     const lim = Number(u.limitPrice);
     const hits = [...this.orders.values()].filter((o) => o.phase === 'gtt' && o.account === account
@@ -444,7 +450,10 @@ class Engine {
       && (side == null || side === o.side)
       && Number(u.qty) === T.fyersQty(Number(o.lots), o.row.contract)
       && (o.gttLimits || [o.limit]).some((l) => Math.abs(Number(l) - lim) < 1e-6));
-    if (hits.length === 1) return hits[0];
+    if (hits.length === 1) {                               // backup only — say so
+      if (!this.unknown.has(u.id)) this._alert('GTT_LINKED_BY_PRICE', hits[0], `GTT fired (order ${u.id}) and was linked by price, not by Fyers ID — please check`);
+      return hits[0];
+    }
     if (hits.length > 1 && !this.unknown.has(u.id)) {
       this._alert('GTT_FIRE_AMBIGUOUS', hits[0], `A GTT fired (order ${u.id}) but ${hits.length} resting GTTs match it — not linked; check the Fyers order book`);
     }
@@ -461,6 +470,7 @@ class Engine {
     // service goes back to R7.13 (foreignOrders = 'nudge').
     if (this.foreignOrders === 'ignore' && !(u.tag && /^W[0-9A-Z]{9}$/i.test(u.tag))) {
       this.foreignSeen = (this.foreignSeen || 0) + 1;
+      this.log('foreign_order', { id: u.id, tag: u.tag ?? null, symbol: u.symbol ?? null });   // shows which tag Fyers returned
       return;
     }
     this.unknown.set(u.id, { at: this.clock.now(), account, u, nudged: false });       // R7.13, C25
@@ -663,9 +673,11 @@ class Engine {
     for (const row of rows) {
       const p = row.payload || {};
       const o = this._newOrder(row, T.sideOf(p), Number(p.lots ?? p.qty));
-      const x = orders.find((y) => y.tag === row.broker_tag && ![1, 5, 7].includes(Number(y.status)))
-            || orders.find((y) => y.tag === row.broker_tag);
-      if (!x) { o.phase = 'gtt'; o.gttId = row.broker_order_id; o.status = 'OPEN'; continue; }
+      const fid = row.broker_response && row.broker_response.id_fyers;   // a fired GTT's order has no tag, same Fyers ID
+      const mine = (y) => y.tag === row.broker_tag || (fid && y.fyersId === fid && y.id !== row.broker_order_id);
+      const x = orders.find((y) => mine(y) && ![1, 5, 7].includes(Number(y.status)))
+            || orders.find(mine);
+      if (!x) { o.phase = 'gtt'; o.gttId = row.broker_order_id; o.gttFyersId = fid || null; o.status = 'OPEN'; continue; }
       o.brokerId = x.id; this.byBrokerId.set(x.id, o);
       o.limit = Number(x.limitPrice); o.status = 'OPEN';
       o.ftype = Number(x.type) || (Number(x.stopPrice || 0) ? T.TYPE.STOP_LIMIT : T.TYPE.LIMIT);
