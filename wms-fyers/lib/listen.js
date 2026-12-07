@@ -71,6 +71,7 @@ function startListening({ Client, pgConfig, channels, probeChannel, onNotify, on
         state.connected = true; attempts = 0;
         let dead; const deadP = new Promise((r) => { dead = r; });
         const probe = armListenProbe(client, probeChannel, (why) => { state.reconnects += 1; state.lastFail = { at: new Date().toISOString(), why }; dead(); });
+        state.probe = probe.state;                       // { okAt, checks } — read by the heartbeat (Rulebook R9.1.1)
         probe.tick();
         onConnect();
         await Promise.race([new Promise((r) => { client.once('end', r); client.once('error', r); }), deadP]);
@@ -85,7 +86,12 @@ function startListening({ Client, pgConfig, channels, probeChannel, onNotify, on
       await new Promise((r) => setTimeout(r, Math.min(30000, 1000 * 2 ** Math.min(attempts, 5))));
     }
   })();
-  return { state, stop: () => { running = false; try { client && client.end(); } catch (_) {} } };
+  return {
+    state,
+    stop: () => { running = false; try { client && client.end(); } catch (_) {} },
+    // one statement on the already-open line (the heartbeat, R9.1.1) — no new connection
+    query: (text, params) => (client && state.connected ? client.query(text, params) : Promise.reject(new Error('listen line not connected'))),
+  };
 }
 
 module.exports = { armListenProbe, startListening };

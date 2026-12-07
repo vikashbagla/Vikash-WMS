@@ -108,3 +108,27 @@ test('Fyers tag prefix (live 07-Dec): "1:W…" read as our tag; "2:Untagged" →
   assert.equal(readOrder({ id: 'X', orderTag: '2:ABC123', status: 6 }).tag, 'ABC123');
   assert.equal(readOrder({ id: 'X', id_fyers: '9f60e8a0-e7dd', status: 6 }).fyersId, '9f60e8a0-e7dd');
 });
+
+test('Heartbeat line (R9.1.1, 07-Dec): the listen line exposes the probe state and runs the beat on the same connection', async () => {
+  const { startListening } = require('../lib/listen.js');
+  const { EventEmitter } = require('node:events');
+  const ran = [];
+  class FakeClient extends EventEmitter {
+    async connect() {}
+    async query(text, params) {
+      ran.push({ text, params });
+      const m = /^NOTIFY (\w+), '(.+)'$/.exec(text);
+      if (m) setImmediate(() => this.emit('notification', { channel: m[1], payload: m[2] }));
+      return { rows: [] };
+    }
+    async end() { this.emit('end'); }
+  }
+  const l = startListening({ Client: FakeClient, pgConfig: {}, channels: ['c1'], probeChannel: 'probe_x', onNotify() {}, onConnect() {} });
+  await assert.rejects(l.query('select 1'), /not connected/, 'no beat before the line is up');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(l.state.connected, true);
+  assert.ok(l.state.probe && l.state.probe.okAt, 'first probe echoed');
+  await l.query('select public.wms_fyers_beat($1::jsonb)', ['{}']);
+  assert.ok(ran.some((x) => x.text.startsWith('select public.wms_fyers_beat')));
+  l.stop();
+});

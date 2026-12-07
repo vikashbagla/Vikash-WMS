@@ -253,6 +253,35 @@ http.createServer((req, res) => {
 }).listen(PORT, '127.0.0.1');
 setInterval(() => log('heartbeat', health()), 60000);
 
+// Database heartbeat (Rulebook R9.1.1, owner 07-Dec): every minute, row 3 of wms_live_heartbeat — the same shape as
+// wms-live's row 1 — written on the listen line (public.wms_fyers_beat, migration 196). The 15-minute checker
+// (wms-live-heartbeat) alerts email + iPhone when the row goes stale, the feeds are down or the line is deaf.
+// Not in test mode: the test copy runs beside the installed service and must not overwrite its row.
+function beatState() {
+  const h = health();
+  const st = listener ? listener.state : null;
+  const okAt = st && st.probe && st.probe.okAt;
+  const listen = { ok: !!(st && st.connected && okAt && Date.now() - okAt < 180000), ok_at: okAt ? new Date(okAt).toISOString() : null,
+    checks: st && st.probe ? st.probe.checks : 0, reconnects: st ? st.reconnects : 0, last_fail: st ? st.lastFail : null };
+  const priceUp = !!(h.price_feed && h.price_feed.connected);
+  const feeds = Object.values(h.order_feeds);
+  const feedsUp = feeds.length > 0 && feeds.every((f) => f.state === 'open');
+  const up = MODE === 'live' ? priceUp && feedsUp : priceUp;          // shadow has no order feed (R9.1.1)
+  const status = up ? 'subscribed' : (h.up_s < 120 ? 'starting' : 'down');
+  return { service: 'wms-fyers', mode: MODE, ws_subscribed: up, ws_status: status, uptime_seconds: h.up_s, listen,
+    price_feed: h.price_feed && { connected: priceUp, ticks: h.price_feed.ticks, symbols: h.price_feed.symbols.length },
+    order_feeds: h.order_feeds, engine: h.engine && { working: h.engine.working, chasing: h.engine.chasing },
+    shadow: h.shadow && { seen: h.shadow.seen, replayed: h.shadow.replayed, compared: h.shadow.compared } };
+}
+let beatFailLogged = false;
+function dbBeat() {
+  if (MODE === 'test' || !listener || typeof listener.query !== 'function') return;
+  listener.query('select public.wms_fyers_beat($1::jsonb)', [JSON.stringify(beatState())])
+    .then(() => { beatFailLogged = false; })
+    .catch((e) => { if (!beatFailLogged) { beatFailLogged = true; log('db_beat_failed', { err: e.message }); } });
+}
+setTimeout(() => { dbBeat(); setInterval(dbBeat, 60000); }, 20000);
+
 async function stop(sig) {
   log('stopping', { sig });
   if (engine) await engine.drain(20000);                 // R9.4: a chase in progress finishes first
