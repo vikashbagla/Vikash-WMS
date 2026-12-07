@@ -486,6 +486,8 @@
         if (rows) {
             const data = rows.find(r => r.is_data_account);
             window.fyersToken = (data && data.logged_in_today === true) ? 'db' : null;
+        } else if (typeof wmsIsOffline === 'function' && wmsIsOffline()) {
+            window.fyersToken = null;   // offline (Phase 3): no price requests; the saved prices stay, labelled "Offline"
         } else {
             // Status unreadable (W2, 07-Nov-2026: no token fallback any more). Don't block the app:
             // keep the price refresh on ('db' flag — the server decides, using its own login) and show
@@ -655,8 +657,25 @@
      */
     async function checkAuth() {
         try {
-            var result = await window.supabaseClient.auth.getSession();
-            var session = result.data.session;
+            // Offline (Phase 3, 07-Dec-2026): the sign-in check can wait on the network to renew an old
+            // sign-in. Give it 5 s; with no network, open with the sign-in kept on this device instead of
+            // sending you to the login page (nothing can be saved offline anyway).
+            var session = null;
+            try {
+                var result = await Promise.race([
+                    window.supabaseClient.auth.getSession(),
+                    new Promise(function (res) { setTimeout(function () { res({ timeout: true }); }, 5000); })
+                ]);
+                session = (result && result.data) ? result.data.session : null;
+                if (result && result.timeout) window.__wmsNetDown = true;
+            } catch (gsErr) { window.__wmsNetDown = true; }
+            if (!session && typeof wmsIsOffline === 'function' && wmsIsOffline()) {
+                try {
+                    var _ref = String(window.SUPABASE_URL).replace(/^https?:\/\//, '').split('.')[0];
+                    var _st = JSON.parse(localStorage.getItem('sb-' + _ref + '-auth-token') || 'null');
+                    if (_st && _st.access_token && _st.user) session = _st;
+                } catch (stErr) {}
+            }
             if (!session) {
                 window.location.href = 'index.html';
                 return false;
@@ -679,6 +698,11 @@
             // runs alongside the master-data loads and the boot awaits window._wmsPrefsReady before
             // anything is drawn (preferences set the amount display unit). Same request, same result.
             window._wmsPrefsReady = (async function () {
+                // Offline: use the preferences kept on this device (display unit etc.).
+                if (typeof wmsIsOffline === 'function' && wmsIsOffline()) {
+                    try { var _wu = JSON.parse(localStorage.getItem('wms_user') || 'null'); if (_wu && _wu.preferences) window.currentUser.preferences = _wu.preferences; } catch (e) {}
+                    return;
+                }
                 try {
                     var prefRes = await fetch(
                         window.SUPABASE_URL + '/rest/v1/users?id=eq.' + user.id + '&select=preferences',
@@ -690,6 +714,9 @@
                     }
                 } catch (prefErr) {
                     console.warn('Could not load user preferences:', prefErr);
+                    window.__wmsNetDown = true;   // the server could not be reached → treat as offline
+                    try { var _wu2 = JSON.parse(localStorage.getItem('wms_user') || 'null'); if (_wu2 && _wu2.preferences) window.currentUser.preferences = _wu2.preferences; } catch (e) {}
+                    return;   // keep the copy on this device as it is
                 }
                 // Also keep wms_user in localStorage for backward compatibility
                 localStorage.setItem('wms_user', JSON.stringify(window.currentUser));
@@ -1110,7 +1137,14 @@
             setTimeout(function () { wmsShowFirstVerify().catch(function (e) { console.warn('Show-first check failed', e); }); }, 0);
         }
         // User preferences (request sent from checkAuth, 11-Nov-2026): always in place before anything is drawn.
-        try { if (window._wmsPrefsReady) await window._wmsPrefsReady; } catch (e) { console.warn('Could not load user preferences:', e); }
+        // Offline: wait at most 4 s for the preferences (a reply that never comes must not hold the app).
+        try { if (window._wmsPrefsReady) await Promise.race([window._wmsPrefsReady, new Promise(function (r) { setTimeout(r, 4000); })]); } catch (e) { console.warn('Could not load user preferences:', e); }
+        if (typeof wmsIsOffline === 'function' && wmsIsOffline()) {
+            window.__wmsBootedOffline = true;
+            if (typeof wmsTrace === 'function') wmsTrace('boot: OFFLINE — opening read-only from this device');
+            if (typeof _wmsOfflineWatch === 'function') _wmsOfflineWatch();
+            if (typeof wmsUpdateFyersTime === 'function') wmsUpdateFyersTime();
+        }
         if (typeof wmsTrace === 'function') wmsTrace('boot: preferences done');
 
         // Fade out and remove startup loader
