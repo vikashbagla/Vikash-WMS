@@ -3340,7 +3340,7 @@ function wmsPxSave(force) {
 window.wmsPxSave = wmsPxSave;
 
 // Phase 2 (owner decision 5, 07-Dec-2026): the nightly price job (23:56) saves the day's last price of every
-// live-priced security in market_prices (resolution 'LC', mig 191). When Fyers is NOT logged in (before the
+// live-priced security in market_prices (resolution 'LC', mig 192). When Fyers is NOT logged in (before the
 // 08:00 login, or a failed login), the app reads the latest saved day once and shows it like any saved price
 // (red "Saved · date time") — unless this device already holds a newer copy. Two small reads per opening.
 var _wmsPxNightlyDone = false;
@@ -3355,10 +3355,17 @@ async function wmsPxLoadNightly() {
         if (!top) return false;
         var st = window.wmsPxState;
         if (st.lastLiveAt) return false;                                   // live prices already in
-        var r2 = await fetch(base + '&price_date=eq.' + encodeURIComponent(top.price_date) +
-            '&select=external_symbol,close,prev_close,high,low,created_at', { headers: wmsHeaders() });
+        // The latest saved day plus the days before it (a week back covers weekends / holidays) — the day's
+        // change is this close minus the previous saved day's close (no extra column needed).
+        var from = new Date(new Date(top.price_date + 'T00:00:00Z').getTime() - 7 * 86400000).toISOString().slice(0, 10);
+        var r2 = await fetch(base + '&price_date=gte.' + from + '&price_date=lte.' + encodeURIComponent(top.price_date) +
+            '&select=external_symbol,price_date,close,high,low,created_at&order=price_date.desc', { headers: wmsHeaders() });
         if (!r2.ok) return false;
-        var rows = await r2.json();
+        var all = await r2.json(), rows = [], prevClose = {};
+        all.forEach(function (r) {
+            if (r.price_date === top.price_date) rows.push(r);
+            else if (prevClose[r.external_symbol] === undefined) prevClose[r.external_symbol] = Number(r.close) || 0;   // newest earlier day
+        });
         var at = 0;
         rows.forEach(function (r) { var t = new Date(r.created_at).getTime(); if (t > at) at = t; });
         if (!rows.length || (st.savedAt && st.savedAt >= at)) return false;   // this device's copy is newer
@@ -3369,7 +3376,7 @@ async function wmsPxLoadNightly() {
         var n = 0;
         rows.forEach(function (r) {
             var lp = Number(r.close); if (!(lp > 0)) return;
-            var pc = Number(r.prev_close) || 0;
+            var pc = prevClose[r.external_symbol] || 0;   // first saved day: no change shown
             var ch = pc ? lp - pc : 0;
             var p = { lp: lp, ch: ch, chp: pc ? (ch / pc) * 100 : 0, high: Number(r.high) || null, low: Number(r.low) || null,
                       resolvedSymbol: r.external_symbol, _saved: true };
