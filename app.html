@@ -194,6 +194,21 @@
     window.WMS_PRICE_WORKER_URL = 'https://fyers-quotes.vikash-bagla.workers.dev';
     window.WMS_USE_PRICE_WORKER = true;
 
+    // Offline test switch (Phone Prices Plan v1, Phase 3, 07-Dec-2026): in THIS browser tab only
+    // (sessionStorage 'wms_sim_offline' = '1'), every call to the database / price server fails as if the
+    // network were off — lets the offline opening be tested on a computer. Off unless set by hand.
+    try {
+        if (sessionStorage.getItem('wms_sim_offline') === '1') {
+            window.__wmsSimOffline = true;
+            var _wmsOnlineFetch = window.fetch;
+            window.fetch = function (url, opts) {
+                var u = String((url && url.url) || url || '');
+                if (/supabase\.co|workers\.dev|yahoo|googleapis/.test(u)) return Promise.reject(new TypeError('Load failed (offline test)'));
+                return _wmsOnlineFetch.apply(this, arguments);
+            };
+        }
+    } catch (e) {}
+
     // Fetch interceptor — transparently rewrites table names for dev env.
     // No module code changes needed; all REST URLs pass through here.
     if (window.WMS_ENV === 'dev') {
@@ -1024,6 +1039,7 @@
 
         // checkAuth is now async — must await before loading data
         var authOk = await checkAuth();
+        if (typeof wmsTrace === 'function') wmsTrace('boot: sign-in ' + (authOk ? 'ok' : 'NOT ok') + ' online=' + navigator.onLine);
         if (!authOk) return;
 
         // Access control (Phase 1): load the user's grants and gate the nav. No grants → stop.
@@ -1046,6 +1062,7 @@
         // already on the device and check with the server straight after (wms-shared.js). Off elsewhere.
         var _wmsShownFirst = false;
         try { _wmsShownFirst = (typeof wmsShowFirstPrime === 'function') && await wmsShowFirstPrime(); } catch (e) { _wmsShownFirst = false; }
+        if (typeof wmsTrace === 'function') wmsTrace('boot: device copies used=' + _wmsShownFirst);
 
         // Load all master data before activating any module
         if (!_wmsShownFirst) try {
@@ -1094,6 +1111,7 @@
         }
         // User preferences (request sent from checkAuth, 11-Nov-2026): always in place before anything is drawn.
         try { if (window._wmsPrefsReady) await window._wmsPrefsReady; } catch (e) { console.warn('Could not load user preferences:', e); }
+        if (typeof wmsTrace === 'function') wmsTrace('boot: preferences done');
 
         // Fade out and remove startup loader
         loaderEl.classList.add('fade-out');
@@ -1209,6 +1227,7 @@
         // and a saved preference the user can no longer access is ignored.
         var lastModule = localStorage.getItem('wms_last_module') || (window.wmsAccess.isOwner ? 'reports' : wmsAllowed[0]);
         if (lastModule === 'portfolio') lastModule = 'reports'; // migrate old preference
+        if (typeof wmsTrace === 'function') wmsTrace('boot: landing');
         if (wmsAllowed.indexOf(lastModule) === -1) lastModule = wmsAllowed[0];
 
         // Phone landing (open Trading → Portfolio) lives in the phone layer (m-trading.js, D.13.5);
