@@ -478,6 +478,8 @@
         }
         window.__wmsLoginRows = rows;
         wmsRenderLoginStatus(rows);
+        // Not logged in (before 08:00 / failed login): show the nightly saved last-close prices (Phone Prices Plan v1, Phase 2).
+        if (window.fyersToken === null && typeof wmsPxLoadNightly === 'function') wmsPxLoadNightly();
         console.log(window.fyersToken ? '✅ Fyers logged in today (default data account)' : '⚠️ Fyers not logged in today',
                     rows ? rows.map(r => r.broker_code + ':' + r.account + '=' + (r.logged_in_today ? 'ok' : 'NO')).join(' · ') : '(status unreadable — fallback)');
     }
