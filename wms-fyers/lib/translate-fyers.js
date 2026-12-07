@@ -119,11 +119,14 @@ function gttModifyBody(gttId, row, exec) {
   return { id: String(gttId), orderInfo: { leg1: { price: exec.limit, triggerPrice: exec.trigger, qty } } };
 }
 
-/** Modify body: price, trigger or quantity — never the kind (R6.1). */
-function modifyBody(brokerOrderId, change, contract) {
+/** Modify body: price, trigger or quantity — never the kind (R6.1).
+ *  Fyers requires `type` on every modify (its docs; T3 07-Dec: without it every change was refused,
+ *  "limitPrice does not match: 0"). `currentType` = the type the order was placed with. */
+function modifyBody(brokerOrderId, change, contract, currentType) {
   if (change.limit != null) checkPrice(change.limit, contract, 'limit');
   if (change.trigger != null) checkPrice(change.trigger, contract, 'trigger');
-  const b = { id: String(brokerOrderId) };
+  if (currentType == null) throw new RefuseBeforeSend('NO_TYPE', 'order type unknown — modify not sent');
+  const b = { id: String(brokerOrderId), type: Number(currentType) };
   if (change.limit != null) b.limitPrice = change.limit;
   if (change.trigger != null) b.stopPrice = change.trigger;
   if (change.trigger === 0) { b.stopPrice = 0; b.type = TYPE.LIMIT; }   // takeover: drop the stop, plain limit

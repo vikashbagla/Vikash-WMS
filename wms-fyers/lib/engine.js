@@ -134,6 +134,7 @@ class Engine {
     o.lastReply = r;
     if (r.ok) {
       o.brokerId = r.id; this.byBrokerId.set(r.id, o);
+      o.ftype = body.type;                                   // Fyers needs the type on every modify (T3, 07-Dec)
       this._advance(o, 'OPEN');
       await this._report(o.row, { status: o.status, broker_order_id: r.id, broker_response: r.raw });
       this._applyPending(o);
@@ -200,6 +201,7 @@ class Engine {
   /** A GTT fired: Fyers created a new order carrying our tag (C39, C49). */
   async _gttFired(o, upd) {
     o.brokerId = upd.id; this.byBrokerId.set(upd.id, o);
+    o.ftype = Number(upd.type) || T.TYPE.LIMIT;             // a fired GTT leaves a plain limit order
     o.phase = 'sent';
     await this.reporter.fired(o.row, upd.id);
     if (o.kind !== 'MARKET') return;                         // LIMIT: watched only
@@ -298,12 +300,13 @@ class Engine {
       return this._report(row, { status: 'REJECTED', error: r.message, broker_response: r.raw });
     }
     await this._waitChangeGap(o);                            // R6.3, C75
-    const body = T.modifyBody(o.brokerId, ch, o.row.contract);
+    const body = T.modifyBody(o.brokerId, ch, o.row.contract, o.ftype);
     await this.pacer.acquire(o.account, false);
     o.lastChangeAt = this.clock.now();
     const r = await this._call(() => this.broker.modify(o.account, body));
     if (r.ok || r.code === 'NO_CHANGE') {                    // C17, C18
       if (ch.trigger != null) o.trigger = ch.trigger;
+      if (ch.trigger === 0) o.ftype = T.TYPE.LIMIT;
       if (ch.limit != null) o.limit = ch.limit;
       if (ch.qty != null) o.lots = Number(p.lots);
       if (o.phase === 'stage2' || o.phase === 'held') {      // C35: chase continues from the new values
@@ -550,7 +553,7 @@ class Engine {
     if (now - o.lastChangeAt < 1000) return;                            // R6.3
     if (!this.pacer.canGo(o.account, true)) return;                     // chase share full — try next step
     this.pacer.take(o.account, true);
-    const body = T.modifyBody(o.brokerId, { limit: n.limit }, o.row.contract);
+    const body = T.modifyBody(o.brokerId, { limit: n.limit }, o.row.contract, o.ftype);
     o.inFlight = true; o.lastChangeAt = now;
     o.changes.push(n.limit);
     const r = await this._call(() => this.broker.modify(o.account, body));
@@ -641,6 +644,7 @@ class Engine {
       if (!x) { o.phase = 'gtt'; o.gttId = row.broker_order_id; o.status = 'OPEN'; continue; }
       o.brokerId = x.id; this.byBrokerId.set(x.id, o);
       o.limit = Number(x.limitPrice); o.status = 'OPEN';
+      o.ftype = Number(x.type) || (Number(x.stopPrice || 0) ? T.TYPE.STOP_LIMIT : T.TYPE.LIMIT);
       this._apply(o, { ...x, source: 'rest' });
       if (o.kind === 'MARKET' && !FINAL.has(o.status)) {
         const first = (row.chase_log || [])[0];

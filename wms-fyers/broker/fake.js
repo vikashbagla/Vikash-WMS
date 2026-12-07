@@ -77,6 +77,7 @@ class FakeFyers {
     if (this.b.modifyUnclear) { this.b.modifyUnclear = false; throw new Error('timeout'); }
     if (this.b.refuseModify) { this.b.refuseModify = false; return { ok: false, definite: true, code: 'PRICE_REFUSED', message: 'price change not allowed', raw: {} }; }
     if (o.status === 2) return { ok: false, definite: true, code: 'ALREADY_FILLED', message: 'order already filled', raw: {} };
+    if (body.type == null) return { ok: false, definite: true, code: 'REFUSED', message: 'limitPrice does not match: 0', raw: {} };   // real Fyers (T3, 07-Dec)
     if (body.type != null && body.type !== o.type && !(o.type === 4 && body.type === 1)) {
       throw new Error('TEST FAILURE: kind change sent to broker');
     }
