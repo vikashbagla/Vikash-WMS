@@ -5,7 +5,7 @@ Built to the **Order Service Rulebook v2** (private docs). Order Services Build 
 ## Modes
 | Mode | What it does | Sends to Fyers? | Writes the database? |
 |---|---|---|---|
-| `shadow` (default) | Replays every live Fyers MARKET / stop order on a paper book with live prices; logs what it would have done next to the real fill | Never | Never |
+| `shadow` (default) | Replays every live Fyers MARKET / stop order on a paper book with live prices; logs what it would have done next to the real fill | Never | Only its own log lines, to the test event log `osr_test.gate_events` (since 07-Dec) — never the live queue or the books |
 | `test` | Works the TEST queue (`osr_test`) through the TEST gate `osr-test-gate` — for the small Fyers live tests you run | Yes — only rows you write into the test queue | Only the test area |
 | `live` | Works the LIVE queue (`wms_live_commands`) — **new-format rows only** (Scalp first) — through the live gate `wms-fyers-gate` (migration 185); fills handed to the engine for booking, 🔴 to the alert log + iPhone. The shadow keeps running inside it for today's-format MS007 orders (`WMS_FYERS_SHADOW=off` to stop it) | Yes | Through the live gate only |
 
