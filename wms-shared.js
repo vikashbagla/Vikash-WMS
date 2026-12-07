@@ -28,6 +28,53 @@ function wmsTrace(msg) {
         else { __wmsTraceTail.push(line); if (__wmsTraceTail.length > 60) __wmsTraceTail.shift(); }   // then the latest 60
     } catch (e) {}
 }
+// ── Offline (Phone Prices Plan v1, Phase 3, 07-Dec-2026) ─────────────────────────────────────────────
+// The app is offline when the phone says so (Airplane mode), when the start-up could not reach the server,
+// or in the computer test switch (app.html). Offline, it opens read-only from what is on this device.
+function wmsIsOffline() {
+    try { return !!window.__wmsSimOffline || !!window.__wmsNetDown || (typeof navigator !== 'undefined' && navigator.onLine === false); }
+    catch (e) { return false; }
+}
+// Opened offline → when the network is back, reopen the app once (same as closing and opening it by hand),
+// so every screen loads fresh data and live prices. Checked on the phone's "online" signal and every 15 s.
+function _wmsOfflineWatch() {
+    if (window.__wmsOfflineWatching) return;
+    window.__wmsOfflineWatching = true;
+    var busy = false;
+    function probe() {
+        if (busy || document.hidden || window.__wmsSimOffline) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        busy = true;
+        fetch(window.SUPABASE_URL + '/auth/v1/health', { headers: { apikey: window.SUPABASE_ANON_KEY } })
+            .then(function () {
+                wmsTrace('back online → reopening');
+                try { if (typeof showAlert === 'function') showAlert('Back online — loading fresh data', 'info', 1500); } catch (e) {}
+                setTimeout(function () { location.reload(); }, 800);
+            }, function () { busy = false; });
+    }
+    window.addEventListener('online', probe);
+    setInterval(probe, 15000);
+}
+// Offline: saving anything (a transaction, an order, a setting) can't reach the server — say so plainly.
+if (typeof window.fetch === 'function' && typeof window.addEventListener === 'function') {
+    (function () {
+        var _f = window.fetch;
+        window.fetch = function (url, opts) {
+            try {
+                var m = String((opts && opts.method) || (url && url.method) || 'GET').toUpperCase();
+                var u = String((url && url.url) || url || '');
+                if (m !== 'GET' && m !== 'HEAD' && wmsIsOffline() && /\/rest\/v1\/(?!rpc\/)|\/functions\/v1\//.test(u)) {
+                    var now = Date.now();
+                    if (!window.__wmsOfflineSaveMsgAt || now - window.__wmsOfflineSaveMsgAt > 4000) {
+                        window.__wmsOfflineSaveMsgAt = now;
+                        if (typeof showAlert === 'function') showAlert("You're offline — changes can't be saved until you're back online", 'warning', 3500);
+                    }
+                }
+            } catch (e) {}
+            return _f.apply(this, arguments);
+        };
+    })();
+}
 function wmsTraceCaller() {
     try {
         var lines = (new Error().stack || '').split('\n'), out = [];
@@ -4352,10 +4399,18 @@ function wmsUpdateFyersTime() {
     //   green = live;  amber = live but the last update is over a minute old (market open);
     //   red "Saved · 06-Dec 23:56" = prices loaded from this device, not live yet.
     var st = window.wmsPxState || {}, now = Date.now();
+    var off = typeof wmsIsOffline === 'function' && wmsIsOffline();   // Phase 3: "Offline · date time" in red
+    if (off && st.lastLiveAt) {
+        var dl = new Date(st.lastLiveAt);
+        el.textContent = 'Offline · ' + dl.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
+        el.style.color = '#dc2626';
+        el.title = 'No network — showing the last prices';
+        return;
+    }
     if (!st.lastLiveAt) {
         if (st.savedAt) {
             var d = new Date(st.savedAt);
-            el.textContent = 'Saved · ' + d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }).replace(' ', '-') + ' ' +
+            el.textContent = (off ? 'Offline · ' : 'Saved · ') + d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }).replace(' ', '-') + ' ' +
                 d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
             el.style.color = '#dc2626';
             el.title = 'Saved prices from this device — live prices load when available';
