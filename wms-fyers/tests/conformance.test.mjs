@@ -829,3 +829,136 @@ test('3.3 live restart: a GTT that fired while the service was down → its orde
   assert.ok(o.brokerId && o.brokerId !== g.gttId, 'linked to the order the GTT created');
   assert.equal(h.fired.length, firedBefore + 1);
 });
+
+// ─── 07-Dec (owner): no gap between what WMS shows resting and what is resting at Fyers ───
+const carryLimit = (over = {}) => makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'SELL', lots: 1, price: 189990, trigger: 190000 }, ...over });
+const rep = (h, id) => h.reports.filter((r) => r.row === id);
+
+test('G1 a WMS GTT cancelled in the Fyers app → seen on the GTT list read, row CANCELLED, 🔴', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = carryLimit(); h.engine.handle(row); await h.advance(300);
+  h.broker.outsideGttCancel(h.engine.orders.get(row.id).gttId);
+  await h.advance(16000);
+  assert.equal(h.statusOf(row.id), 'CANCELLED');
+  assert.ok(rep(h, row.id).some((r) => r.status === 'CANCELLED' && /not by WMS/.test(r.note)));
+  assert.ok(h.alerts.some((a) => a.code === 'GTT_GONE_OUTSIDE'));
+});
+
+test('G2 a WMS GTT no longer in the list (expired / removed) → row CANCELLED, 🔴', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = carryLimit(); h.engine.handle(row); await h.advance(300);
+  h.broker.outsideGttCancel(h.engine.orders.get(row.id).gttId, { gone: true });
+  await h.advance(16000);
+  assert.equal(h.statusOf(row.id), 'CANCELLED');
+  assert.ok(rep(h, row.id).some((r) => /no longer at Fyers/.test(r.note || '')));
+});
+
+test('G3 a WMS GTT changed in the Fyers app → row records what is resting now, 🔴; when it fires it is watched only (no chase)', async () => {
+  const h = setup(); h.broker.b.noFills = true;
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  const row = sellStop({ validity: 'CARRY' }); h.engine.handle(row); await h.advance(300);
+  const g = h.engine.orders.get(row.id);
+  h.broker.outsideGttChange(g.gttId, { triggerPrice: 199500, price: 199400, qty: 3 });
+  await h.advance(16000);
+  const c = rep(h, row.id).find((r) => r.changed_outside);
+  assert.ok(c, 'changed_outside reported');
+  assert.equal(c.changed_outside.trigger, 199500); assert.equal(c.changed_outside.limit, 199400); assert.equal(c.changed_outside.lots, 3);
+  assert.ok(h.alerts.some((a) => a.code === 'CHANGED_OUTSIDE'));
+  h.quote(SYM, { bid: 199400, ask: 199410, last: 199405 }); await h.advance(20000);
+  assert.equal(h.fired.length, 1);
+  assert.equal(h.calls('modify').length, 0, 'not chased');
+});
+
+test('G4 our own GTT change is never mistaken for an outside change', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  const row = sellStop({ validity: 'CARRY' }); h.engine.handle(row); await h.advance(300);
+  h.engine.handle(makeRow({ action: 'modify', parent_command_id: row.id, root_command_id: row.id, validity: 'CARRY', payload: { trigger: 199800 } }));
+  await h.advance(40000);
+  assert.ok(!h.alerts.some((a) => a.code === 'CHANGED_OUTSIDE' || a.code === 'GTT_GONE_OUTSIDE'));
+  assert.ok(h.calls('gttBook').length >= 2);
+});
+
+test('G5 a GTT triggers while the order feed is down → its order is found from the GTT list read and linked', async () => {
+  const h = setup(); h.broker.b.noFills = true;
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'BUY', lots: 1, price: 200100, trigger: 200020 } });
+  h.engine.handle(row); await h.advance(300);
+  h.broker.b.feedDead = true;
+  h.quote(SYM, { bid: 200020, ask: 200030, last: 200025 }); await h.advance(16000);
+  const o = h.engine.orders.get(row.id);
+  assert.equal(h.fired.length, 1);
+  assert.ok(o.brokerId && o.brokerId !== o.gttId);
+});
+
+test('G6 the GTT list is read only while a WMS GTT rests', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  h.engine.handle(makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'SELL', lots: 1, price: 201000 } }));
+  await h.advance(31000);
+  assert.equal(h.calls('gttBook').length, 0);
+  h.engine.handle(carryLimit()); await h.advance(31000);
+  assert.ok(h.calls('gttBook').length >= 2 && h.calls('gttBook').length <= 4, 'about every 15 s');
+});
+
+test('G7 a GTT list read that fails changes nothing', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = carryLimit(); h.engine.handle(row); await h.advance(300);
+  h.broker.b.gttBookFails = true; await h.advance(31000);
+  assert.equal(h.statusOf(row.id), 'OPEN');
+  assert.ok(!h.alerts.some((a) => /GTT_GONE|CHANGED_OUTSIDE/.test(a.code)));
+});
+
+test('G8 restart: a GTT cancelled at Fyers while the service was down → row CANCELLED after recovery', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = carryLimit(); h.engine.handle(row); await h.advance(300);
+  const g = h.engine.orders.get(row.id);
+  const saved = { ...row, broker_order_id: g.gttId, broker_response: { id_fyers: g.gttFyersId } };
+  h.broker.outsideGttCancel(g.gttId);
+  const { Engine } = require('../lib/engine.js');
+  const e = new Engine({ clock: h.clock, broker: h.broker, reporter: h.engine.reporter, prices: h.engine.prices, sessions: h.engine.sessions, pacer: h.pacer });
+  await e.recover([saved], 'acct1');
+  await e.tick(); await flush();
+  assert.equal(e.orders.get(row.id).status, 'CANCELLED');
+});
+
+test('D1 a day order\'s trigger changed in the Fyers app → 🔴, row records it, no chase', async () => {
+  const h = setup();
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  const row = sellStop(); h.engine.handle(row); await h.advance(300);
+  h.broker.outsideEdit(h.engine.orders.get(row.id).brokerId, { stopPrice: 199700 }); await h.advance(300);
+  const c = rep(h, row.id).find((r) => r.changed_outside);
+  assert.ok(c && c.changed_outside.trigger === 199700);
+  assert.ok(h.alerts.some((a) => a.code === 'CHANGED_OUTSIDE'));
+  h.broker.b.noFills = true;
+  h.quote(SYM, { bid: 199600, ask: 199610, last: 199605 }); await h.advance(8000);
+  assert.equal(h.calls('modify').length, 0);
+});
+
+test('D2 a day order\'s quantity changed in the Fyers app → lots recorded on the row, 🔴; a later change is recorded too', async () => {
+  const h = setup();
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'SELL', lots: 2, price: 201000 } });
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  h.engine.handle(row); await h.advance(300);
+  const id = h.engine.orders.get(row.id).brokerId;
+  h.broker.outsideEdit(id, { qty: 1 }); await h.advance(300);
+  h.broker.outsideEdit(id, { limitPrice: 201500 }); await h.advance(300);
+  const cs = rep(h, row.id).filter((r) => r.changed_outside);
+  assert.equal(cs.length, 2);
+  assert.equal(cs[0].changed_outside.lots, 1);
+  assert.equal(cs[1].changed_outside.limit, 201500); assert.equal(cs[1].changed_outside.lots, 1);
+  assert.equal(h.alerts.filter((a) => a.code === 'CHANGED_OUTSIDE').length, 2);
+});
+
+test('D3 our own change of trigger and lots on a day order → no outside alert', async () => {
+  const h = setup(); h.broker.b.noFills = true;
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  const row = sellStop(); h.engine.handle(row); await h.advance(300);
+  h.engine.handle(makeRow({ action: 'modify', parent_command_id: row.id, root_command_id: row.id, payload: { trigger: 199900, lots: 3 } }));
+  await h.advance(2000);
+  assert.ok(!h.alerts.some((a) => a.code === 'CHANGED_OUTSIDE'));
+});

@@ -103,6 +103,17 @@ class FakeFyers {
     return { ok: true, raw: { s: 'ok' } };
   }
 
+  async gttBook(account) {
+    this._rec('gttBook', account, {});
+    if (this.b.gttBookFails) return { ok: false, message: 'gtt book unavailable' };
+    return { ok: true, gtts: [...this.gtts.values()].filter((g) => g.account === account && !g.gone).map((g) => {
+      const l1 = g.body.orderInfo.leg1, l2 = g.body.orderInfo.leg2;
+      return { id: g.id, fyersId: g.fyersId, status: g.fired ? 2 : (g.active ? 6 : 1),
+        trigger: l1.triggerPrice, limit: l1.price, qty: l1.qty,
+        trigger2: l2 ? l2.triggerPrice : null, limit2: l2 ? l2.price : null, qty2: l2 ? l2.qty : null };
+    }) };
+  }
+
   async orderBook(account) {
     this._rec('orderBook', account, {});
     return { ok: true, orders: [...this.orders.values()].filter((o) => o.account === account).map((o) => ({ ...o })) };
@@ -121,7 +132,7 @@ class FakeFyers {
         legHit = leg1;
       }
       if (!legHit) continue;
-      g.active = false;                                    // fires once (F4)
+      g.active = false; g.fired = true;                    // fires once (F4)
       this._book(g.account, { fyersId: this.b.noFyersId ? undefined : g.fyersId, orderTag: null, symbol: g.body.symbol, side: g.body.side, qty: legHit.qty,   // real Fyers: no tag on the fired order (T4)
         type: 1, limitPrice: legHit.price, stopPrice: 0 });
     }
@@ -154,6 +165,12 @@ class FakeFyers {
 
   /** Simulate a change made in the Fyers app (C26). */
   outsideChange(id, limitPrice) { const o = this.orders.get(id); o.limitPrice = limitPrice; this._emit(o); }
+  /** Simulate a change made in the Fyers app to a GTT: leg 1 values; no feed message (as real Fyers). */
+  outsideGttChange(id, leg1) { const g = this.gtts.get(id); g.body = { ...g.body, orderInfo: { ...g.body.orderInfo, leg1: { ...g.body.orderInfo.leg1, ...leg1 } } }; }
+  /** Simulate a GTT cancelled in the Fyers app (still listed, status cancelled) or gone from the list (expired). */
+  outsideGttCancel(id, { gone = false } = {}) { const g = this.gtts.get(id); g.active = false; if (gone) g.gone = true; }
+  /** Simulate a change made in the Fyers app to a day order: any of limit, trigger, quantity. */
+  outsideEdit(id, f) { const o = this.orders.get(id); Object.assign(o, f); this._emit(o); }
   /** Simulate an order placed in the Fyers app (C25). */
   outsideOrder(account, symbol) { const o = this._book(account, { orderTag: null, symbol, side: 1, qty: 1, type: 1, limitPrice: 1, stopPrice: 0 }); return o; }
   expire(id) { const o = this.orders.get(id); o.status = 7; this._emit(o); }

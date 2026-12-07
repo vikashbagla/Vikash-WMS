@@ -66,7 +66,7 @@ const baseId = (id) => String(id).split(':')[0];
 function wire(f) {
   const out = {};
   if (f.status) out.status = f.status;            // DONE = a modify / cancel row carried out
-  for (const k of ['broker_order_id', 'filled_lots', 'avg_price', 'broker_response', 'error', 'chase_log', 'final']) if (f[k] != null) out[k] = f[k];
+  for (const k of ['broker_order_id', 'filled_lots', 'avg_price', 'broker_response', 'changed_outside', 'error', 'chase_log', 'final']) if (f[k] != null) out[k] = f[k];
   if (f.note && !out.error) out.note = f.note;
   return out;
 }

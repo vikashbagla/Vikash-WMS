@@ -35,6 +35,9 @@ class Engine {
     this.feedCount = new Map();                // account → order-feed events (R7.2)
     this.restFillCount = new Map();
     this.unknown = new Map();                  // broker id → first seen (R7.13)
+    this.gttCheckMs = deps.gttCheckMs ?? 15000; // GTT list read while a WMS GTT rests (no feed for GTTs)
+    this.gttCheckedAt = new Map();             // account → last GTT list read
+    this.gttChecking = new Set();
     this.stopping = false;
   }
 
@@ -115,7 +118,7 @@ class Engine {
       trigger: p.trigger ?? (p.stopPrice ? Number(p.stopPrice) : null),
       tick: row.contract.tick, band: row.contract.band, symbol: row.broker_symbol,
       status: 'PENDING', filled: 0, avg: null, brokerId: null, phase: 'sent',
-      moves: 0, log: [], lastChangeAt: 0, lastSnapAt: this.clock.now(), changes: [],
+      moves: 0, log: [], lastChangeAt: 0, lastSnapAt: this.clock.now(), changes: [], trigChanges: [], qtyChanges: [],
     };
     if (o.trigger != null) o.trigger = Number(o.trigger);
     this.orders.set(o.id, o);
@@ -207,7 +210,7 @@ class Engine {
     o.ftype = Number(upd.type) || T.TYPE.LIMIT;             // a fired GTT leaves a plain limit order
     o.phase = 'sent';
     await this.reporter.fired(o.row, upd.id);
-    if (o.kind !== 'MARKET') return;                         // LIMIT: watched only
+    if (o.kind !== 'MARKET' || o.managed === false) return;  // LIMIT, or changed outside WMS: watched only
     // MARKET + trigger: the service takes it over (decision 9)
     this._watch(o);
     o.triggered = true;
@@ -242,7 +245,7 @@ class Engine {
       await this.pacer.acquire(o.account, false);
       const r = await this._call(() => this.broker.placeGtt(o.account, body));
       if (!r.ok) return r.unclear ? this._unclearPlace(o, r) : this._rejected(o, r);
-      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN'; o.gttLimits = [o.limit, l2.limit];
+      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN'; o.gttLimits = [o.limit, l2.limit]; o.leg2Trigger = l2.trigger;
       o.gttFyersId = (r.raw && r.raw.id_fyers) || null;
       await this._report(o.row, { status: 'OPEN', broker_order_id: r.id, note: 'OCO GTT resting at Fyers' });
       return r;
@@ -294,7 +297,9 @@ class Engine {
       const trig = ch.trigger ?? o.trigger; const lim = ch.limit ?? o.limit;
       const body = T.gttModifyBody(o.gttId, o.row, { limit: lim, trigger: trig, lots: ch.qty != null ? Number(p.lots) : o.lots });
       await this.pacer.acquire(o.account, false);
+      o.gttBusy = true; o.lastChangeAt = this.clock.now();
       const r = await this._call(() => this.broker.modifyGtt(o.account, body));
+      o.gttBusy = false; o.lastChangeAt = this.clock.now();
       if (r.ok || r.code === 'NO_CHANGE') {
         o.trigger = trig; o.limit = lim; if (o.kind === 'MARKET') o.start = trig;
         if (o.gttLimits) o.gttLimits[0] = lim;
@@ -308,7 +313,12 @@ class Engine {
     const body = T.modifyBody(o.brokerId, ch, o.row.contract, o.ftype);
     await this.pacer.acquire(o.account, false);
     o.lastChangeAt = this.clock.now();
+    if (ch.limit != null) o.changes.push(ch.limit);
+    if (ch.trigger != null) o.trigChanges.push(ch.trigger);
+    if (ch.qty != null) o.qtyChanges.push(ch.qty);
+    o.inFlight = true;
     const r = await this._call(() => this.broker.modify(o.account, body));
+    o.inFlight = false;
     if (r.ok || r.code === 'NO_CHANGE') {                    // C17, C18
       if (ch.trigger != null) o.trigger = ch.trigger;
       if (ch.trigger === 0) o.ftype = T.TYPE.LIMIT;
@@ -339,9 +349,11 @@ class Engine {
     await this.pacer.acquire(o.account, false);
     o.lastChangeAt = this.clock.now();
     o.cancelRequested = true;
+    o.gttBusy = o.phase === 'gtt';
     const r = o.phase === 'gtt'
       ? await this._call(() => this.broker.cancelGtt(o.account, o.gttId))
       : await this._call(() => this.broker.cancel(o.account, o.brokerId));
+    o.gttBusy = false;
     if (r.ok || r.code === 'ALREADY_CANCELLED') {
       if (o.phase === 'gtt') {
         this._advance(o, 'CANCELLED');
@@ -383,14 +395,8 @@ class Engine {
     const status = T.statusOf(u.status, u.filledQty, u.qty);
     if (!status) return;
     const lotsFilled = this._toLots(o, u.filledQty || 0);
-    // changed outside WMS? (C26) — a working order whose price is not what we last set
-    if (!FINAL.has(status) && u.limitPrice != null && o.limit != null && o.phase !== 'gtt'
-        && Math.abs(Number(u.limitPrice) - o.limit) > 1e-9 && !o.inFlight && o.managed !== false
-        && !this._recentChange(o, u.limitPrice)) {
-      o.managed = false; o.phase = 'outside';
-      this._unwatch(o);
-      this._alert('CHANGED_OUTSIDE', o, `Order changed outside WMS (price ${u.limitPrice}, ours ${o.limit}) — no longer managed`);
-    }
+    // changed outside WMS? (C26) — a working order whose price, trigger or quantity is not what we last set
+    if (!FINAL.has(status) && o.phase !== 'gtt' && !o.inFlight) this._outsideDay(o, u);
     const before = { status: o.status, filled: o.filled };
     if (lotsFilled > o.filled) {
       o.filled = lotsFilled; o.avg = u.avgPrice ?? o.avg;
@@ -405,6 +411,93 @@ class Engine {
     if (o.status === 'FILLED' && o.other && !FINAL.has(o.other.status)) this._cancelOther(o);
     if (o.status === 'FILLED' && o.other && o.other.status === 'FILLED') this._alert('BOTH_LEGS', o, 'Both legs of a two-leg order filled — no corrective order sent');  // C37
     if (FINAL.has(o.status)) this._endChase(o, o.status.toLowerCase());
+  }
+
+  /** A day order edited in the Fyers app (C26, extended 07-Dec): price, trigger or quantity. Management
+   *  stops (watched only), the row records what is really resting, one 🔴 per change. */
+  _outsideDay(o, u) {
+    const near = (a, b) => Math.abs(Number(a) - Number(b)) < 1e-9;
+    const diff = {};
+    if (u.limitPrice != null && o.limit != null && !near(u.limitPrice, o.limit) && !this._recentChange(o, u.limitPrice)) diff.limit = Number(u.limitPrice);
+    if (o.ftype === T.TYPE.STOP_LIMIT && o.trigger != null && Number(o.trigger) > 0 && Number(u.stopPrice || 0) > 0
+        && !near(u.stopPrice, o.trigger) && !o.trigChanges.some((c) => near(c, u.stopPrice))) diff.trigger = Number(u.stopPrice);
+    const qNow = T.fyersQty(Number(o.lots), o.row.contract);
+    if (Number(u.qty) > 0 && !near(u.qty, qNow) && !o.qtyChanges.some((c) => near(c, u.qty))) diff.lots = this._toLots(o, Number(u.qty));
+    if (!Object.keys(diff).length) return;
+    if (diff.limit != null) o.limit = diff.limit;
+    if (diff.trigger != null) o.trigger = diff.trigger;
+    if (diff.lots != null) o.lots = diff.lots;
+    if (o.managed !== false) { o.managed = false; o.phase = 'outside'; this._unwatch(o); }
+    this._outsideRecord(o, diff);
+  }
+
+  /** Write what is really resting at Fyers onto the row and raise the 🔴 (once per distinct change). */
+  _outsideRecord(o, diff) {
+    const now = { limit: o.limit ?? null, trigger: o.trigger ?? null, lots: o.lots ?? null, at: new Date(this.clock.now()).toISOString() };
+    if (o.leg2Now) now.leg2 = o.leg2Now;
+    this._report(o.row, { status: o.status, changed_outside: now, broker_order_id: o.brokerId || o.gttId });
+    const what = Object.entries(diff).map(([k, v]) => `${k} ${v}`).join(', ');
+    this._alert('CHANGED_OUTSIDE', o, `Order changed outside WMS (${what}) — no longer managed by the service; the row shows what is resting now`,
+      `CHANGED_OUTSIDE:${o.id}:${JSON.stringify(diff)}`);
+  }
+
+  // ───────────────────────────── the GTT list (no feed for GTTs) ─────────────────────────────
+
+  /** Read Fyers' GTT list for one account and bring every resting WMS GTT in line with it:
+   *  cancelled / expired / gone at Fyers → row CANCELLED + 🔴; rejected → REJECTED + 🔴; triggered but
+   *  its order not yet linked → linked from the order book; values changed → recorded + 🔴. */
+  async checkGtts(account) {
+    const mine = () => [...this.orders.values()].filter((o) => o.account === account && o.phase === 'gtt' && !FINAL.has(o.status));
+    if (!mine().length || this.gttChecking.has(account)) return;
+    this.gttChecking.add(account);
+    this.gttCheckedAt.set(account, this.clock.now());
+    try {
+      const book = await this._call(() => this.broker.gttBook(account));
+      if (!book || !book.ok) return;
+      const quiet = (o) => !o.gttBusy && !o.cancelRequested && this.clock.now() - (o.lastChangeAt || 0) >= 10000;
+      for (const o of mine()) {
+        if (!quiet(o)) continue;                                   // our own change in flight / just made
+        const g = (book.gtts || []).find((x) => x.id === String(o.gttId));
+        if (!g || g.status === 1) {
+          this._advance(o, 'CANCELLED');
+          await this._report(o.row, { status: 'CANCELLED', broker_order_id: o.gttId, note: g ? 'GTT cancelled at Fyers (not by WMS)' : 'GTT no longer at Fyers (expired or removed)' });
+          this._endChase(o, 'cancelled by caller');
+          this._alert('GTT_GONE_OUTSIDE', o, g ? 'A WMS overnight order (GTT) was cancelled at Fyers, not through WMS — the row is marked cancelled'
+            : 'A WMS overnight order (GTT) is no longer in Fyers\' GTT list (expired or removed) — the row is marked cancelled');
+          continue;
+        }
+        if (g.status === 5) {
+          this._advance(o, 'REJECTED');
+          await this._report(o.row, { status: 'REJECTED', broker_order_id: o.gttId, error: `GTT rejected at Fyers: ${g.message || ''}`.trim() });
+          this._alert('GTT_REJECTED', o, `A WMS overnight order (GTT) was rejected at Fyers: ${g.message || 'no reason given'}`);
+          continue;
+        }
+        if (g.status === 2) {                                      // triggered: link the order it created
+          const ob = await this._call(() => this.broker.orderBook(account));
+          const x = ob && ob.ok && (ob.orders || []).find((y) => o.gttFyersId && y.fyersId === o.gttFyersId && y.id !== String(o.gttId));
+          if (x) { await this._gttFired(o, { ...x, source: 'rest' }); this._apply(o, { ...x, source: 'rest' }); }
+          else this._alert('GTT_FIRED_UNLINKED', o, 'A WMS overnight order (GTT) triggered at Fyers but its order was not found — check the Fyers order book');
+          continue;
+        }
+        const diff = {};
+        const near = (a, b) => Math.abs(Number(a) - Number(b)) < 1e-9;
+        if (g.trigger != null && o.trigger != null && !near(g.trigger, o.trigger)) diff.trigger = g.trigger;
+        if (g.limit != null && o.limit != null && !near(g.limit, o.limit)) diff.limit = g.limit;
+        if (g.qty != null && !near(g.qty, T.fyersQty(Number(o.lots), o.row.contract))) diff.lots = this._toLots(o, g.qty);
+        const l2 = o.gttLimits && o.gttLimits.length > 1;
+        if (l2 && g.limit2 != null && !near(g.limit2, o.gttLimits[1])) diff.leg2_limit = g.limit2;
+        if (l2 && g.trigger2 != null && o.leg2Trigger != null && !near(g.trigger2, o.leg2Trigger)) diff.leg2_trigger = g.trigger2;
+        if (!Object.keys(diff).length) continue;
+        if (diff.trigger != null) o.trigger = diff.trigger;
+        if (diff.limit != null) { o.limit = diff.limit; if (o.gttLimits) o.gttLimits[0] = diff.limit; }
+        if (diff.lots != null) o.lots = diff.lots;
+        if (diff.leg2_limit != null) o.gttLimits[1] = diff.leg2_limit;
+        if (diff.leg2_trigger != null) o.leg2Trigger = diff.leg2_trigger;
+        if (l2) o.leg2Now = { limit: o.gttLimits[1], trigger: o.leg2Trigger ?? null };
+        o.managed = false;                                         // watched only from now on (no chase after it fires)
+        this._outsideRecord(o, diff);
+      }
+    } finally { this.gttChecking.delete(account); }
   }
 
   _recentChange(o, price) {
@@ -550,6 +643,12 @@ class Engine {
   async tick() {
     const now = this.clock.now();
     this.pacer.pump();
+    if (this.gttCheckMs > 0) {
+      const accts = new Set([...this.orders.values()].filter((o) => o.phase === 'gtt' && !FINAL.has(o.status)).map((o) => o.account));
+      for (const a of accts) {
+        if (now - (this.gttCheckedAt.get(a) || 0) >= this.gttCheckMs) this.checkGtts(a).catch((e) => this.log('gtt_check_failed', { account: a, err: String(e && e.message) }));
+      }
+    }
     for (const o of this.orders.values()) {
       if (o.managed === false || FINAL.has(o.status) || o.kind !== 'MARKET' || o.busy) continue;
       if (o.phase === 'gap' && now >= o.gapUntil) {                  // R4.6.3: straight to stage 2

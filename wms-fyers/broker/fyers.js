@@ -63,6 +63,13 @@ class FyersBroker {
   modifyGtt(account, body)  { return this._call(account, 'PATCH', '/api/v3/gtt/orders/sync', body); }
   cancelGtt(account, id)    { return this._call(account, 'DELETE', '/api/v3/gtt/orders/sync', { id: String(id) }); }
 
+  /** The GTT list (Fyers sends no feed message for GTTs — T1/T4, 07-Dec — so it is read on a timer). */
+  async gttBook(account) {
+    const r = await this._call(account, 'GET', '/api/v3/gtt/orders');
+    if (!r.ok) return { ok: false, message: r.message };
+    return { ok: true, gtts: (r.raw.orderBook || []).map(readGtt) };
+  }
+
   async orderBook(account) {
     const r = await this._call(account, 'GET', '/api/v3/orders');
     if (!r.ok) return { ok: false, message: r.message };
@@ -92,6 +99,17 @@ function readOrder(o) {
     symbol: o.symbol ?? o.sym ?? null,
     side: o.side ?? o.transaction_type ?? null,   // 1 BUY / -1 SELL — needed to match a fired GTT (no tag)
     type: o.type ?? o.order_type ?? null,
+  };
+}
+
+/** One Fyers GTT (gtt order book): ord_status 1 cancelled · 2 triggered · 4 transit · 5 rejected · 6 pending. */
+function readGtt(g) {
+  const num = (v) => (v == null || v === '' ? null : Number(v));
+  return {
+    id: String(g.id ?? ''), fyersId: g.id_fyers ?? null, status: Number(g.ord_status ?? g.status),
+    trigger: num(g.price_trigger), limit: num(g.price_limit), qty: num(g.qty),
+    trigger2: num(g.price2_trigger), limit2: num(g.price2_limit), qty2: num(g.qty2),
+    message: g.oms_msg ?? g.report_type ?? null,
   };
 }
 
@@ -138,4 +156,4 @@ class FyersOrderFeed {
   stop() { this.stopped = true; try { this.ws && this.ws.close(); } catch (_) {} }
 }
 
-module.exports = { FyersBroker, FyersOrderFeed, readOrder, classify, plainTag };
+module.exports = { readGtt, FyersBroker, FyersOrderFeed, readOrder, classify, plainTag };
