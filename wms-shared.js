@@ -3503,7 +3503,14 @@ async function wmsFetchFnoContractPrices(symbols, forceRefresh) {
     if (toFetch.length === 0) return;
 
     // ONE lean call — the EF batches to 50 internally + trims each quote (live-price optimisation)
-    var fyersKeys = toFetch.map(function(s) { return 'NSE:' + s; });
+    // Ask for each contract on its own exchange (07-Dec-2026, phone banner jump): MCX contracts asked as
+    // 'NSE:GOLDM27JANFUT' came back with a wrong price and no day change, which replaced the right
+    // (saved) MCX price until the next full refresh. The exchange comes from the app's own price list.
+    var exch = {};
+    (typeof wmsRefreshSymbols !== 'undefined' ? wmsRefreshSymbols : []).forEach(function (x) {
+        if (x && x.cacheKey && x.fyersKey) exch[x.cacheKey] = x.fyersKey;
+    });
+    var fyersKeys = toFetch.map(function(s) { return exch[s] || ('NSE:' + s); });
     try {
         var data = await window.fyersCall({ action: 'quotes', symbols: fyersKeys, lean: true });
         if (data && data.d) {
