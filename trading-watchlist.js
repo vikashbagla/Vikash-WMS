@@ -485,7 +485,7 @@ async function trWlFetchPrices() {
                     wl.items.forEach(function(item) {
                         if (!item.short_symbol || item.security_source !== 'securities_db') return;
                         var cached = wmsLivePrices[item.short_symbol];
-                        if (!cached || cached.lp <= 0) return;
+                        if (!wmsPxLive(cached)) return;
                         // Already has a good price? Skip.
                         var existing = trWlPrices[item._fyersSymbol];
                         if (existing && existing.lp > 0) return;
@@ -532,7 +532,7 @@ function trWlSyncToSharedCache() {
             if (!price || price.lp <= 0) return;
             var sym = item.short_symbol;
             // Don't overwrite if shared cache already has a positive price
-            if (wmsLivePrices[sym] && wmsLivePrices[sym].lp > 0) return;
+            if (wmsPxLive(wmsLivePrices[sym])) return;
             wmsLivePrices[sym] = {
                 lp: price.lp, ch: price.ch, chp: price.chp,
                 high: price.high, low: price.low,
@@ -2517,11 +2517,13 @@ function trWlUpdateAlertsInPlace() {
 
         // Toast notifications on first trigger (per direction)
         var sym = item._displaySymbol || item.short_symbol;
-        if (state.aboveState === 'triggered' && !trWlAlertToasted[item.id + ':above']) {
+        // Pop-ups only from LIVE prices — never from prices saved on this device (Phone Prices Plan v1).
+        var _livePx = typeof wmsPxLive !== 'function' || wmsPxLive(price);
+        if (_livePx && state.aboveState === 'triggered' && !trWlAlertToasted[item.id + ':above']) {
             trWlAlertToasted[item.id + ':above'] = true;
             showAlert(sym + ' crossed ▲ ₹' + Number(item.alert_above).toLocaleString('en-IN'), 'info', 4000);
         }
-        if (state.belowState === 'triggered' && !trWlAlertToasted[item.id + ':below']) {
+        if (_livePx && state.belowState === 'triggered' && !trWlAlertToasted[item.id + ':below']) {
             trWlAlertToasted[item.id + ':below'] = true;
             showAlert(sym + ' dropped ▼ ₹' + Number(item.alert_below).toLocaleString('en-IN'), 'info', 4000);
         }

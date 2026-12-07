@@ -1185,8 +1185,7 @@ async function trFetchLivePrices(forceRefresh) {
 
         // Check if any prices were loaded
         var hasLive = holdings.some(function(h) {
-            var cached = wmsLivePrices[h.shortSymbol];
-            return cached && cached.lp > 0;
+            return wmsPxLive(wmsLivePrices[h.shortSymbol]);   // a saved price is not "live"
         });
         trUpdatePriceStatus(hasLive ? 'live' : 'last-txn');
     } catch (err) {

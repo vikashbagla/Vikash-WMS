@@ -3290,6 +3290,59 @@ function wmsCalcLifoCost(transactions) {
 // ============================================================================
 
 var wmsLivePrices = {};       // shortSymbol → { lp, ch, chp, high, low, resolvedSymbol }
+
+// ── Saved prices on this device (Phone Prices Plan v1, Phase 1 — owner decisions 07-Dec-2026) ──
+// The last live prices are kept in this browser / the iPhone app (localStorage) and loaded when the app
+// opens, so every screen shows real values at once while fresh prices load. Loaded entries carry
+// _saved:true until a live price replaces them:
+//   • every "already have a price?" fetch check treats a saved price as missing (wmsPxLive) → still fetched;
+//   • orders and watchlist alerts never use a saved price;
+//   • the header time stamp shows "Saved · date time" in red while saved prices are on screen.
+// Calculations are unchanged — the same numbers go into the same formulas; only the label differs.
+var WMS_PX_KEY = 'wms_px_cache_v1';
+window.wmsPxState = { savedAt: 0, lastLiveAt: 0 };
+function wmsPxLive(p) { return !!(p && p.lp > 0 && !p._saved); }
+window.wmsPxLive = wmsPxLive;
+(function _wmsPxRestore() {
+    try {
+        var raw = localStorage.getItem(WMS_PX_KEY);
+        if (!raw) return;
+        var o = JSON.parse(raw);
+        if (!o || !o.at || !o.p) return;
+        var n = 0;
+        for (var k in o.p) {
+            var v = o.p[k];
+            if (!v || !(v.lp > 0) || wmsLivePrices[k]) continue;
+            v._saved = true;
+            wmsLivePrices[k] = v;
+            n++;
+        }
+        if (n) window.wmsPxState.savedAt = o.at;
+    } catch (e) { /* no saved prices — screens load as before */ }
+})();
+var _wmsPxLastSaveAt = 0;
+function wmsPxSave(force) {
+    var now = Date.now();
+    if (!force && now - _wmsPxLastSaveAt < 30000) return;     // at most every 30 s
+    try {
+        var out = {}, n = 0;
+        for (var k in wmsLivePrices) {
+            var v = wmsLivePrices[k];
+            if (!wmsPxLive(v)) continue;                          // only live prices are saved
+            out[k] = { lp: v.lp, ch: v.ch || 0, chp: v.chp || 0, high: v.high || null, low: v.low || null, resolvedSymbol: v.resolvedSymbol || null };
+            n++;
+        }
+        if (!n) return;
+        localStorage.setItem(WMS_PX_KEY, JSON.stringify({ at: window.wmsPxState.lastLiveAt || now, p: out }));
+        _wmsPxLastSaveAt = now;
+    } catch (e) { /* storage full / blocked — nothing saved, nothing breaks */ }
+}
+window.wmsPxSave = wmsPxSave;
+// Save once more when the app / tab goes to the background, so the latest prices are kept.
+if (typeof window.addEventListener === 'function' && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', function () { if (document.hidden) wmsPxSave(true); });
+    window.addEventListener('pagehide', function () { wmsPxSave(true); });
+}
 var wmsLivePriceFirstFetch = false;  // Stage 2+3 only on first load
 
 /**
@@ -3307,7 +3360,7 @@ async function wmsFetchFnoContractPrices(symbols, forceRefresh) {
 
     // Filter out already-cached symbols (unless forceRefresh)
     var toFetch = forceRefresh ? symbols.slice() : symbols.filter(function(sym) {
-        return !wmsLivePrices[sym] || wmsLivePrices[sym].lp <= 0;
+        return !wmsPxLive(wmsLivePrices[sym]);
     });
     if (toFetch.length === 0) return;
 
@@ -3355,7 +3408,7 @@ async function wmsFetchEquityPrices(items, forceRefresh) {
         var sym = it.shortSymbol;
         if (!sym || seen[sym]) return;
         seen[sym] = true;
-        if (!forceRefresh && wmsLivePrices[sym] && wmsLivePrices[sym].lp > 0) return; // already cached
+        if (!forceRefresh && wmsPxLive(wmsLivePrices[sym])) return; // already cached (live — a saved price is still fetched)
         toFetch.push(it);
     });
     if (toFetch.length === 0) return;
@@ -3425,8 +3478,7 @@ async function wmsFetchEquityPrices(items, forceRefresh) {
 
     // Identify unresolved items (no response or lp=0)
     var unresolved = toFetch.filter(function(it) {
-        var cached = wmsLivePrices[it.shortSymbol];
-        return !cached || cached.lp <= 0;
+        return !wmsPxLive(wmsLivePrices[it.shortSymbol]);
     });
 
     if (unresolved.length === 0) {
@@ -3514,8 +3566,7 @@ async function wmsFetchEquityPrices(items, forceRefresh) {
 
     // Refresh unresolved list after Stage 2
     unresolved = unresolved.filter(function(it) {
-        var cached = wmsLivePrices[it.shortSymbol];
-        return !cached || cached.lp <= 0;
+        return !wmsPxLive(wmsLivePrices[it.shortSymbol]);
     });
 
     // ── Stage 3: Yahoo Finance fallback ──
@@ -3559,7 +3610,7 @@ async function wmsFetchEquityPrices(items, forceRefresh) {
                             if (!yData || !yData.regularMarketPrice || yData.regularMarketPrice <= 0) return;
                             var mappedItems = yahooSymbolMap[ySym];
                             mappedItems.forEach(function(mIt) {
-                                if (wmsLivePrices[mIt.shortSymbol] && wmsLivePrices[mIt.shortSymbol].lp > 0) return;
+                                if (wmsPxLive(wmsLivePrices[mIt.shortSymbol])) return;
                                 wmsLivePrices[mIt.shortSymbol] = {
                                     lp: yData.regularMarketPrice,
                                     ch: yData.regularMarketChange || 0,
@@ -4005,7 +4056,7 @@ async function wmsStandardRefresh(forceRefresh, opts) {
     var toFetch = forceRefresh
         ? wmsRefreshSymbols.slice()
         : wmsRefreshSymbols.filter(function(s) {
-            return !wmsLivePrices[s.cacheKey] || wmsLivePrices[s.cacheKey].lp <= 0;
+            return !wmsPxLive(wmsLivePrices[s.cacheKey]);
         });
 
     // MCX-only mode (evening timer cycles): keep just the MCX contracts so we
@@ -4059,8 +4110,7 @@ async function wmsStandardRefresh(forceRefresh, opts) {
         wmsRefreshSymbols.forEach(function(s) {
             // Only equity (has -EQ suffix in fyersKey)
             if (s.fyersKey.indexOf('-EQ') < 0) return;
-            var cached = wmsLivePrices[s.cacheKey];
-            if (cached && cached.lp > 0) return;
+            if (wmsPxLive(wmsLivePrices[s.cacheKey])) return;
             unresolvedEquity.push({ shortSymbol: s.cacheKey, securityId: null });
         });
         if (unresolvedEquity.length > 0) {
@@ -4069,6 +4119,9 @@ async function wmsStandardRefresh(forceRefresh, opts) {
         }
         wmsRefreshFirstDone = true;
     }
+
+    // 3b. Keep the latest live prices on this device (Phone Prices Plan v1)
+    if (window.wmsPxState.lastLiveAt) wmsPxSave(false);
 
     // 4. Broadcast prices to follower tabs
     if (wmsTabIsLeader && wmsTabChannel) {
@@ -4145,11 +4198,35 @@ function wmsRefreshRender() {
 function wmsUpdateFyersTime() {
     var el = document.getElementById('fyers-refresh-time');
     if (!el) return;
-    var now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    el.textContent = now;
-    var marketOpen = typeof wmsIsRefreshWindow === 'function' && wmsIsRefreshWindow();
-    el.style.color = marketOpen ? '#059669' : '#dc2626';
+    // Freshness, not market open / closed (Phone Prices Plan v1, decision 2, 07-Dec-2026):
+    //   green = live;  amber = live but the last update is over a minute old (market open);
+    //   red "Saved · 06-Dec 23:56" = prices loaded from this device, not live yet.
+    var st = window.wmsPxState || {}, now = Date.now();
+    if (!st.lastLiveAt) {
+        if (st.savedAt) {
+            var d = new Date(st.savedAt);
+            el.textContent = 'Saved · ' + d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }).replace(' ', '-') + ' ' +
+                d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
+            el.style.color = '#dc2626';
+            el.title = 'Saved prices from this device — live prices load when available';
+        }
+        return;
+    }
+    var t = new Date(st.lastLiveAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    var age = Math.round((now - st.lastLiveAt) / 1000);
+    var open = typeof wmsIsRefreshWindow === 'function' && wmsIsRefreshWindow();
+    if (open && age > 60) {
+        el.textContent = t + ' · ' + (age < 120 ? age + ' s' : Math.round(age / 60) + ' min') + ' ago';
+        el.style.color = '#d97706';
+        el.title = 'Live prices are catching up (weak network?)';
+    } else {
+        el.textContent = t;
+        el.style.color = '#059669';
+        el.title = 'Live prices';
+    }
 }
+// Repaint the time stamp every 5 s so "amber / x s ago" shows even while replies are slow (DOM only).
+if (typeof window.addEventListener === 'function') setInterval(function () { if (!document.hidden) wmsUpdateFyersTime(); }, 5000);
 
 /**
  * wmsStartRefreshTimer — start the single 5s auto-refresh timer.
@@ -4159,8 +4236,18 @@ function wmsStartRefreshTimer() {
     // Only the leader tab runs the API refresh timer
     if (_wmsTabSyncReady && !wmsTabIsLeader) return;
     wmsStopRefreshTimer();
+    // Phone only (decision 4, 07-Dec-2026): every 10 s, one request at a time. Desktop unchanged.
+    var _phone = typeof window.wmsPhoneMode === 'function' && window.wmsPhoneMode();
     wmsRefreshTimer = setInterval(async function() {
         if (document.hidden) return;
+        if (_phone && _wmsRefreshBusy) return;          // phone: previous request still running → skip this tick
+        _wmsRefreshBusy = true;
+        try { await _wmsRefreshTick(); } finally { _wmsRefreshBusy = false; }
+    }, _phone ? 10000 : wmsRefreshInterval);
+}
+var _wmsRefreshBusy = false;
+async function _wmsRefreshTick() {
+    {
         var equityOpen = wmsIsMarketHours();
         var mcxOpen = wmsIsMcxHours() && wmsHasMcxSymbols();
         if (!equityOpen && !mcxOpen) {
@@ -4180,7 +4267,7 @@ function wmsStartRefreshTimer() {
             _wmsLastMcxFetch = now;
             await wmsStandardRefresh(true, { mcxOnly: true });
         }
-    }, wmsRefreshInterval);
+    }
 }
 
 /**

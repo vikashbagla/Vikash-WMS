@@ -401,7 +401,7 @@
         var qty = 0, px = 0, src = '';
         if (mine.length) {
           qty = wmsCalcAvgCost(mine).netQuantity;
-          var lp = (typeof wmsLivePrices !== 'undefined' && wmsLivePrices[sc.symbol]) ? wmsLivePrices[sc.symbol].lp : 0;
+          var lp = (typeof wmsLivePrices !== 'undefined' && wmsPxLive(wmsLivePrices[sc.symbol])) ? wmsLivePrices[sc.symbol].lp : 0;   // live only — never a saved price
           px = lp > 0 ? lp : Number(mine[mine.length - 1].price) || 0; src = lp > 0 ? 'live' : 'last trade';
         } else {
           (Array.isArray(mf) ? mf : []).forEach(function (m) {
@@ -451,7 +451,7 @@
         if (!strike) return;
         v = Math.abs(ps.qty) * strike; how = 'strike ' + price2(strike);
       } else {
-        var lp = (typeof wmsLivePrices !== 'undefined' && wmsLivePrices[k] && wmsLivePrices[k].lp > 0) ? wmsLivePrices[k].lp : ps.last;
+        var lp = (typeof wmsLivePrices !== 'undefined' && wmsPxLive(wmsLivePrices[k])) ? wmsLivePrices[k].lp : ps.last;   // live only
         v = Math.abs(ps.qty) * lp; how = price2(lp);
       }
       exposure += v; parts.push(k + ': ' + qtyFmt(ps.qty) + ' × ' + how);
@@ -1005,7 +1005,7 @@
   var shortExp = function (d) { var m = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; return d ? d.slice(8, 10) + '-' + m[Number(d.slice(5, 7)) - 1] : ''; };
   var lotsTxt = function (n) { return n < 0 ? '<span class="bom-short">(' + Math.abs(n) + ')</span>' : '<span class="bom-long">' + n + '</span>'; };
   // The app's shared price (refreshed on its own cadence) first, else this tab's own first read.
-  var ltpOf = function (sym) { var v = (typeof wmsLivePrices !== 'undefined' && wmsLivePrices[bareSymbol(sym)]) || null; return (v && v.lp > 0) ? v.lp : (BOM.ltp[sym] || 0); };
+  var ltpOf = function (sym) { var v = (typeof wmsLivePrices !== 'undefined' && wmsLivePrices[bareSymbol(sym)]) || null; return wmsPxLive(v) ? v.lp : (BOM.ltp[sym] || 0); };   // live only
 
   async function loadRoll() {
     var box = document.getElementById('bomRollBody');
