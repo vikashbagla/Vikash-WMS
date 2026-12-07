@@ -17,6 +17,15 @@
 /** Auth token — set after OAuth login, null = fall back to anon key */
 var _wmsAuthToken = null;
 
+// Small per-user copies of slow-changing settings (saved views, default filters) kept on this device
+// (owner, 07-Dec-2026). Keyed by site (dev / live) + signed-in user. Never throws.
+function _wmsLocalKey(name) {
+    var u = (window.currentUser && window.currentUser.email) ? String(window.currentUser.email).toLowerCase() : '';
+    return 'wms_lc_v1:' + (window.WMS_ENV || '') + ':' + u + ':' + name;
+}
+function wmsLocalGet(name) { try { var v = localStorage.getItem(_wmsLocalKey(name)); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
+function wmsLocalSet(name, val) { try { localStorage.setItem(_wmsLocalKey(name), JSON.stringify(val)); } catch (e) {} }
+
 // ============================================================================
 // SIGN-IN RENEWAL BEFORE USE (owner report 25-Nov-2026: phone app reopened after hours → red
 // "Prices" + Trading stuck on the grey loading screen). The sign-in pass lasts 1 hour and is renewed
@@ -8644,37 +8653,56 @@ function wmsViewManager(cfg) {
     // LOAD VIEWS
     // ----------------------------------------------------------------
     vm.loadViews = async function loadViews() {
-        try {
+        // Saved views are kept on this device too (owner, 07-Dec-2026: "slow-changing — fine to keep on the
+        // phone"): open with the copy at once, check the database in the background, update only if changed.
+        // Works the same on the desktop; no copy yet → read the database first, exactly as before.
+        var cacheKey = 'views:' + _moduleFilter;
+        var cached = wmsLocalGet(cacheKey);
+        async function fetchViews() {
             var resp = await fetch(
                 SUPABASE_URL + '/rest/v1/portfolio_views?' + _moduleFilter +
                 '&select=id,name,filters,sort_order,is_default,show_in_tabs&order=sort_order.asc,created_at.asc',
                 { headers: wmsHeaders() }
             );
-            var data = resp.ok ? await resp.json() : [];
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return await resp.json();
+        }
+        function showList(data) {
             vm.views.length = 0;
-            Array.prototype.push.apply(vm.views, data);
-        } catch (err) {
-            console.warn(cfg.label + ': Failed to load views:', err.message);
-            vm.views.length = 0;
+            Array.prototype.push.apply(vm.views, data || []);
+            vm.renderViewTabs();
+            vm.renderMoreDropdown();
+            vm.updateViewButtons();
+            var dv = vm.views.find(function(v) { return v.is_default; });
+            // Module-specific post-load hook (banner refresh, etc.)
+            if (cfg.onLoadComplete) cfg.onLoadComplete(dv || null);
+            return dv || null;
+        }
+        function applyDefault(dv) {
+            if (dv) vm.applyView(dv.id);
+            else if (cfg.onRefresh) cfg.onRefresh();
         }
 
-        vm.renderViewTabs();
-        vm.renderMoreDropdown();
-        vm.updateViewButtons();
+        if (Array.isArray(cached)) {
+            var prevDefault = (cached.find(function(v) { return v.is_default; }) || {}).id || null;
+            var dv0 = showList(cached);
+            if (!vm.activeViewId) applyDefault(dv0);          // auto-apply default view on first load
+            fetchViews().then(function(data) {
+                if (JSON.stringify(data) === JSON.stringify(cached)) return;   // unchanged — nothing to do
+                wmsLocalSet(cacheKey, data);
+                var stillOnDefault = !vm.activeViewId || vm.activeViewId === prevDefault;
+                var dv1 = showList(data);
+                if (stillOnDefault) { vm.activeViewId = null; applyDefault(dv1); }
+            }).catch(function(err) { console.warn(cfg.label + ': views check failed (using the copy on this device):', err.message); });
+            return;
+        }
 
-        var defaultView = vm.views.find(function(v) { return v.is_default; });
-
-        // Module-specific post-load hook (banner refresh, etc.)
-        if (cfg.onLoadComplete) cfg.onLoadComplete(defaultView || null);
-
+        var data = [];
+        try { data = await fetchViews(); wmsLocalSet(cacheKey, data); }
+        catch (err) { console.warn(cfg.label + ': Failed to load views:', err.message); data = []; }
+        var defaultView = showList(data);
         // Auto-apply default view on first load
-        if (!vm.activeViewId) {
-            if (defaultView) {
-                vm.applyView(defaultView.id);
-            } else if (cfg.onRefresh) {
-                cfg.onRefresh();
-            }
-        }
+        if (!vm.activeViewId) applyDefault(defaultView);
     };
 
     // ----------------------------------------------------------------

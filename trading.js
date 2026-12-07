@@ -567,16 +567,33 @@ async function trFnoBannerRefreshFromDefault(forceRefresh) {
 
 async function trLoadFnoDefaultFilters() {
     if (trDefaultFnoViewFilters) return; // Already loaded (e.g. F&O module ran first)
-    try {
+    // Kept on this device too (owner, 07-Dec-2026): use the copy at once, check the database in the
+    // background and refresh the banner only if the default F&O view changed.
+    async function fetchDefault() {
         var resp = await fetch(SUPABASE_URL + '/rest/v1/portfolio_views?module=eq.trading_fno&is_default=eq.true&select=filters&limit=1', {
             headers: wmsHeaders()
         });
-        if (resp.ok) {
-            var rows = await resp.json();
-            if (rows.length > 0) {
-                trDefaultFnoViewFilters = rows[0].filters || {};
-                console.log('trLoadFnoDefaultFilters: loaded default F&O view filters');
-            }
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        var rows = await resp.json();
+        return rows.length > 0 ? (rows[0].filters || {}) : null;
+    }
+    var cached = (typeof wmsLocalGet === 'function') ? wmsLocalGet('fno_default_filters') : null;
+    if (cached && typeof cached === 'object') {
+        trDefaultFnoViewFilters = cached;
+        fetchDefault().then(function (f) {
+            if (!f || JSON.stringify(f) === JSON.stringify(cached)) return;
+            wmsLocalSet('fno_default_filters', f);
+            trDefaultFnoViewFilters = f;
+            if (typeof trFnoBannerRefreshFromDefault === 'function') trFnoBannerRefreshFromDefault();
+        }).catch(function (err) { console.warn('trLoadFnoDefaultFilters: check failed (using the copy on this device):', err.message); });
+        return;
+    }
+    try {
+        var f = await fetchDefault();
+        if (f) {
+            trDefaultFnoViewFilters = f;
+            if (typeof wmsLocalSet === 'function') wmsLocalSet('fno_default_filters', f);
+            console.log('trLoadFnoDefaultFilters: loaded default F&O view filters');
         }
     } catch (err) {
         console.warn('trLoadFnoDefaultFilters: failed:', err.message);
