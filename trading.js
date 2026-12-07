@@ -621,18 +621,19 @@ async function initTrading() {
         // Saved prices on this device (Phone Prices Plan v1, 07-Dec-2026): when the app opened with saved
         // prices, show them straight away and fetch live prices in the background — no "Loading…" cover /
         // "Loading prices…" mark while waiting. Without saved prices it waits, exactly as before.
+        // The saved views (default view filters) load FIRST, so the very first figures on screen already use
+        // your default view — no brief wrong totals while the live prices load (owner report 07-Dec-2026).
         var _wmsPxOpenSaved = !!(window.wmsPxState && window.wmsPxState.openedWithSaved);
-        var _wmsFirstPx = wmsStandardRefresh(false);
-        if (_wmsPxOpenSaved) {
-            try { _wmsRefreshBusy = true; } catch (_e) {}
-            _wmsFirstPx.catch(function () {}).then(function () { try { _wmsRefreshBusy = false; } catch (_e) {} });
-            wmsRefreshRender();
-        } else {
-            await _wmsFirstPx;
-        }
+        if (!_wmsPxOpenSaved) await wmsStandardRefresh(false);
 
         // Load saved views (may update default view filters → banner recompute)
         await trPortfolioVM.loadViews();
+
+        if (_wmsPxOpenSaved) {
+            wmsRefreshRender();                                     // saved prices, with the views applied
+            try { _wmsRefreshBusy = true; } catch (_e) {}
+            wmsStandardRefresh(false).catch(function () {}).then(function () { try { _wmsRefreshBusy = false; } catch (_e) {} });
+        }
 
         // Re-init sub-modules if already loaded (pills need data that may not have been ready)
         if (window.trTxInit && trTxLoaded) {
