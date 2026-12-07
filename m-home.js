@@ -141,6 +141,7 @@
 function wmsPhoneLanding() {
     if (!(typeof wmsPhoneMode === 'function' ? wmsPhoneMode() : window.matchMedia('(max-width:480px)').matches)) return false;   // phone layout only (Phase 4: m-mode.js)
     if (typeof wmsPhoneShowHome !== 'function') return false;
+    window.__wmsLanded = true;                       // the early-Home timer below must not grey the tiles again
     document.body.classList.remove('mh-early');   // data loaded → tiles live
     wmsPhoneShowHome();
     return true;
@@ -164,6 +165,9 @@ function wmsPhoneLanding() {
         if (Date.now() - started > 30000) { clearInterval(timer); return; }
         if (document.getElementById('wmsNoAccess')) { clearInterval(timer); return; }
         if (!document.getElementById('startupLoader')) { clearInterval(timer); return; }   // start-up already finished
+        // Start-up finished while the loader is still fading out (fast / offline opening, 07-Dec-2026): greying
+        // the tiles now would leave them greyed for good — the landing that un-greys them has already run.
+        if (window.__wmsLanded) { clearInterval(timer); return; }
         if (!accessKnown() || typeof wmsPhoneShowHome !== 'function') return;
         clearInterval(timer);
         document.body.classList.add('mh-early');
