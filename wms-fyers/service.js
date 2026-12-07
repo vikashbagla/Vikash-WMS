@@ -231,7 +231,7 @@ async function runLive() {
   listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'], probeChannel: 'wms_probe_fyers_live',
     onNotify: (_ch, id) => { drainQueue('notify'); if (shadow) shadow.onLiveRow(id).catch((e) => log('shadow_row_failed', { id, err: e.message })); },
     onConnect: () => drainQueue('gap-fill-on-connect'), log });
-  setInterval(() => drainQueue('safety-poll'), 30000);   // belt and braces: a missed notice waits at most 30 s
+  setInterval(() => drainQueue('safety-poll'), 60000);   // belt and braces: a missed notice waits at most 60 s (~1,440 gate calls a day)
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
   loop();
 }
