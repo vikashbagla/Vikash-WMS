@@ -3349,13 +3349,13 @@ async function wmsPxLoadNightly() {
     _wmsPxNightlyDone = true;
     try {
         var base = window.SUPABASE_URL + '/rest/v1/market_prices?resolution=eq.LC';
-        var r1 = await fetch(base + '&select=bar_ts,created_at&order=bar_ts.desc,created_at.desc&limit=1', { headers: wmsHeaders() });
+        var r1 = await fetch(base + '&select=price_date,bar_ts,created_at&order=price_date.desc,created_at.desc&limit=1', { headers: wmsHeaders() });
         if (!r1.ok) return false;
         var top = (await r1.json())[0];
         if (!top) return false;
         var st = window.wmsPxState;
         if (st.lastLiveAt) return false;                                   // live prices already in
-        var r2 = await fetch(base + '&bar_ts=eq.' + encodeURIComponent(top.bar_ts) +
+        var r2 = await fetch(base + '&price_date=eq.' + encodeURIComponent(top.price_date) +
             '&select=external_symbol,close,prev_close,high,low,created_at', { headers: wmsHeaders() });
         if (!r2.ok) return false;
         var rows = await r2.json();
@@ -3383,7 +3383,7 @@ async function wmsPxLoadNightly() {
         st.savedAt = at;
         st.openedWithSaved = true;
         if (typeof wmsRefreshRender === 'function') wmsRefreshRender();
-        console.log('Saved prices: loaded', n, 'last-close prices from', top.bar_ts.slice(0, 10));
+        console.log('Saved prices: loaded', n, 'last-close prices from', top.price_date);
         return true;
     } catch (e) {
         console.warn('Saved prices: nightly read failed', e);
