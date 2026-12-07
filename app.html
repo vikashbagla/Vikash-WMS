@@ -250,6 +250,7 @@
     // Clear the error state once the feed recovers (only touches DOM if it was red).
     window.__priceWorkerOk = function() {
         window.__priceWorkerFailSince = 0;
+        if (!window.__wmsTrLive && typeof wmsTrace === 'function') { window.__wmsTrLive = 1; wmsTrace('first live price reply'); }
         if (window.wmsPxState) window.wmsPxState.lastLiveAt = Date.now();   // live prices arrived (time stamp → green)
         if (window.__priceWorkerLastError && window.wmsAccess && !window.wmsAccess.isOwner) {
             window.__priceWorkerLastError = null; wmsViewerPriceStatus(); return;
@@ -478,6 +479,7 @@
         }
         window.__wmsLoginRows = rows;
         wmsRenderLoginStatus(rows);
+        if (typeof wmsTrace === 'function') wmsTrace('login status: fyersToken=' + window.fyersToken + (rows ? '' : ' (status unreadable)'));
         // Not logged in (before 08:00 / failed login): show the nightly saved last-close prices (Phone Prices Plan v1, Phase 2).
         if (window.fyersToken === null && typeof wmsPxLoadNightly === 'function') wmsPxLoadNightly();
         console.log(window.fyersToken ? '✅ Fyers logged in today (default data account)' : '⚠️ Fyers not logged in today',

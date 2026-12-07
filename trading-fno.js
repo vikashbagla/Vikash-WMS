@@ -1874,6 +1874,7 @@ var trFnoVM = wmsViewManager({
     },
     onRefresh: function() { trFnoRender(); },
     onLoadComplete: function(defaultView) {
+        if (typeof wmsTrace === 'function') wmsTrace('F&O module views loaded; default=' + (defaultView ? defaultView.name : 'NONE'));
         if (defaultView) {
             trDefaultFnoViewFilters = defaultView.filters || {};
             if (typeof trFnoBannerRefreshFromDefault === 'function' && window.fyersToken) {
