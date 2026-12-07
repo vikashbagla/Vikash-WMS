@@ -295,7 +295,10 @@ function wmsPhoneLanding() {
     function sync() {
         var bg = loadingShown() && onHome();
         document.body.classList.toggle('wms-ph-bgload', bg);
-        mark(bg);
+        // Opened with saved prices (Phone Prices Plan v1): the screens already show real values and the red
+        // "Saved · date time" under the dots says they are not live yet — no "Loading prices…" mark (owner, 07-Dec).
+        var saved = !!(window.wmsPxState && window.wmsPxState.openedWithSaved);
+        mark(bg && !saved);
     }
     new MutationObserver(sync).observe(ind, { attributes: true, attributeFilter: ['style'] });
     var cc = document.getElementById('content-container');
