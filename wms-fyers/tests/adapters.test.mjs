@@ -85,7 +85,7 @@ test('Shadow → database (07-Dec): every log line also goes to the test event l
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-db-'));
   const sent = [];
   const id = '77e7791f-7dbb-4b7a-8f09-cfb07f11f9ee';
-  const gate = { peek: async () => ({ row: null }), call: async (op, a) => { sent.push({ op, ...a }); if (a.event.kind === 'shadow_boom') throw new Error('down'); return { ok: true }; } };
+  const gate = { peek: async () => ({ row: null }), call: async (op, a) => { sent.push({ op, ...a }); if (a.event.code === 'shadow_boom') throw new Error('down'); return { ok: true }; } };
   const logs = [];
   const sh = new Shadow({ gate, contracts: { get: async () => null }, prices: { subscribe() {}, unsubscribe() {} },
     sessions: { openAt: () => 0 }, dir, log: (k, d) => logs.push({ k, ...d }) });
@@ -95,8 +95,8 @@ test('Shadow → database (07-Dec): every log line also goes to the test event l
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(sent.length, 3);
   assert.ok(sent.every((x) => x.op === 'alert'));
-  assert.deepEqual(sent[0].event, { id, source: 'ms007', leg: 'stop', kind: 'shadow_live_row', row_id: id });
-  assert.equal(sent[1].event.kind, 'shadow_paper_report'); assert.equal(sent[1].event.row_id, undefined, 'non-uuid ids never sent as row_id');
+  assert.deepEqual(sent[0].event, { id, source: 'ms007', leg: 'stop', kind: 'alert', code: 'shadow_live_row', row_id: id });
+  assert.equal(sent[1].event.code, 'shadow_paper_report'); assert.equal(sent[1].event.kind, 'alert', 'table accepts only alert / nudge_import / heartbeat'); assert.equal(sent[1].event.row_id, undefined, 'non-uuid ids never sent as row_id');
   assert.ok(logs.some((l) => l.k === 'shadow_db_write_failed'));
   const day = new Date().toISOString().slice(0, 10);
   assert.equal(fs.readFileSync(path.join(dir, `shadow-${day}.jsonl`), 'utf8').trim().split('\n').length, 3, 'disk log unchanged');

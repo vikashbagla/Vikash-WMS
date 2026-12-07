@@ -291,7 +291,7 @@ process.on('SIGINT', () => stop('SIGINT'));
 
 log('starting', { port: PORT, gate: GATE_NAME });
 
-// shadow heartbeat into the test event log (kind 'shadow_heartbeat'): one a minute after start, then every
+// shadow heartbeat into the test event log (code 'shadow_heartbeat'): one a minute after start, then every
 // 30 minutes — so "is the shadow running, and what has it seen" can be answered from the database
 function shadowBeat() { if (shadow) shadow.write('heartbeat', { mode: MODE, ...shadow.stats }); }
 setTimeout(() => { shadowBeat(); setInterval(shadowBeat, 30 * 60000); }, 60000);
