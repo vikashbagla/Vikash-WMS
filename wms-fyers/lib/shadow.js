@@ -2,8 +2,9 @@
 //
 // For every Fyers MARKET / stop row the LIVE path (wms-live) places, the shadow replays what
 // wms-fyers WOULD do — same engine, same rule set — against a PAPER broker that fills only when
-// the live best price crosses the paper limit. Nothing is ever sent to Fyers, nothing is written
-// to the database. Every decision goes to a daily log file on the Droplet's disk; when the live
+// the live best price crosses the paper limit. Nothing is ever sent to Fyers, and nothing is written
+// to the live order tables. Every decision goes to a daily log file on the Droplet's disk, and the same line
+// to the test event log osr_test.gate_events (kind 'shadow_…', via the test gate — readable from the database); when the live
 // order finishes, its real fill is logged next to the paper fill, for the go / no-go review.
 
 'use strict';
@@ -33,6 +34,18 @@ class Shadow {
     const day = new Date().toISOString().slice(0, 10);
     const line = JSON.stringify({ at: new Date().toISOString(), kind, ...data }) + '\n';
     fs.appendFile(path.join(this.dir, `shadow-${day}.jsonl`), line, () => {});
+    this._toDb(kind, data);
+  }
+
+  /** Same line also into the TEST gate's event log (osr_test.gate_events, kind 'shadow_<kind>'), so it can be
+   *  read from the database without the Droplet (owner, 07-Dec). Fire-and-forget: a failed write never
+   *  touches the shadow's work. The test gate's 'alert' op only records the event: no push, no order. */
+  _toDb(kind, data) {
+    if (!this.gate || typeof this.gate.call !== 'function') return;
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const live = [data && data.id, data && data.of].find((x) => typeof x === 'string' && UUID.test(x));
+    const event = { ...data, kind: `shadow_${kind}`, ...(live ? { row_id: live } : {}) };
+    this.gate.call('alert', { event }).catch((e) => this.log('shadow_db_write_failed', { kind, err: e.message }));
   }
 
   _reporter() {

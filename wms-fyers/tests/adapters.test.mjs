@@ -81,6 +81,27 @@ test('Shadow: replays a live stop on paper with live prices; never calls Fyers; 
   assert.equal(sh.paper.calls.filter((c) => c.kind === 'place')[0].body.type, 4, 'paper stop-limit, never a market');
 });
 
+test('Shadow → database (07-Dec): every log line also goes to the test event log; a failed write never breaks the shadow', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-db-'));
+  const sent = [];
+  const id = '77e7791f-7dbb-4b7a-8f09-cfb07f11f9ee';
+  const gate = { peek: async () => ({ row: null }), call: async (op, a) => { sent.push({ op, ...a }); if (a.event.kind === 'shadow_boom') throw new Error('down'); return { ok: true }; } };
+  const logs = [];
+  const sh = new Shadow({ gate, contracts: { get: async () => null }, prices: { subscribe() {}, unsubscribe() {} },
+    sessions: { openAt: () => 0 }, dir, log: (k, d) => logs.push({ k, ...d }) });
+  sh.write('live_row', { id, source: 'ms007', leg: 'stop' });
+  sh.write('paper_report', { row: 'S1:r', status: 'OPEN' });
+  sh.write('boom', {});
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sent.length, 3);
+  assert.ok(sent.every((x) => x.op === 'alert'));
+  assert.deepEqual(sent[0].event, { id, source: 'ms007', leg: 'stop', kind: 'shadow_live_row', row_id: id });
+  assert.equal(sent[1].event.kind, 'shadow_paper_report'); assert.equal(sent[1].event.row_id, undefined, 'non-uuid ids never sent as row_id');
+  assert.ok(logs.some((l) => l.k === 'shadow_db_write_failed'));
+  const day = new Date().toISOString().slice(0, 10);
+  assert.equal(fs.readFileSync(path.join(dir, `shadow-${day}.jsonl`), 'utf8').trim().split('\n').length, 3, 'disk log unchanged');
+});
+
 test('Fyers tag prefix (live 07-Dec): "1:W…" read as our tag; "2:Untagged" → none; Fyers ID read', () => {
   assert.equal(readOrder({ id: 'X', orderTag: '1:W00000002H', status: 6 }).tag, 'W00000002H');
   assert.equal(readOrder({ id: 'X', orderTag: '2:Untagged', status: 6 }).tag, null);
