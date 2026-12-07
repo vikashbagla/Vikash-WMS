@@ -250,6 +250,7 @@
     // Clear the error state once the feed recovers (only touches DOM if it was red).
     window.__priceWorkerOk = function() {
         window.__priceWorkerFailSince = 0;
+        if (window.wmsPxState) window.wmsPxState.lastLiveAt = Date.now();   // live prices arrived (time stamp → green)
         if (window.__priceWorkerLastError && window.wmsAccess && !window.wmsAccess.isOwner) {
             window.__priceWorkerLastError = null; wmsViewerPriceStatus(); return;
         }
