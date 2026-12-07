@@ -619,7 +619,7 @@ async function initTrading() {
         // Saved prices on this device (Phone Prices Plan v1, 07-Dec-2026): when the app opened with saved
         // prices, show them straight away and fetch live prices in the background — no "Loading…" cover /
         // "Loading prices…" mark while waiting. Without saved prices it waits, exactly as before.
-        var _wmsPxOpenSaved = !!(window.wmsPxState && window.wmsPxState.savedAt && !window.wmsPxState.lastLiveAt);
+        var _wmsPxOpenSaved = !!(window.wmsPxState && window.wmsPxState.openedWithSaved);
         var _wmsFirstPx = wmsStandardRefresh(false);
         if (_wmsPxOpenSaved) {
             try { _wmsRefreshBusy = true; } catch (_e) {}

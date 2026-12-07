@@ -3317,7 +3317,7 @@ window.wmsPxLive = wmsPxLive;
             wmsLivePrices[k] = v;
             n++;
         }
-        if (n) window.wmsPxState.savedAt = o.at;
+        if (n) { window.wmsPxState.savedAt = o.at; window.wmsPxState.openedWithSaved = true; }
     } catch (e) { /* no saved prices — screens load as before */ }
 })();
 var _wmsPxLastSaveAt = 0;
@@ -4074,6 +4074,8 @@ async function wmsStandardRefresh(forceRefresh, opts) {
         var fyersKeys = toFetch.map(function(s) { return s.fyersKey; });
         try {
             var data = await window.fyersCall({ action: 'quotes', symbols: fyersKeys, lean: true });
+            // Live prices for the app's own list arrived → time stamp green (Phone Prices Plan v1).
+            if (data && data.s !== 'error' && data.d && data.d.length) window.wmsPxState.lastLiveAt = Date.now();
             if (data && data.d) {
                 data.d.forEach(function(item) {
                     if (!item.v) return;
