@@ -3338,6 +3338,59 @@ function wmsPxSave(force) {
     } catch (e) { /* storage full / blocked — nothing saved, nothing breaks */ }
 }
 window.wmsPxSave = wmsPxSave;
+
+// Phase 2 (owner decision 5, 07-Dec-2026): the nightly price job (23:56) saves the day's last price of every
+// live-priced security in market_prices (resolution 'LC', mig 191). When Fyers is NOT logged in (before the
+// 08:00 login, or a failed login), the app reads the latest saved day once and shows it like any saved price
+// (red "Saved · date time") — unless this device already holds a newer copy. Two small reads per opening.
+var _wmsPxNightlyDone = false;
+async function wmsPxLoadNightly() {
+    if (_wmsPxNightlyDone || window.fyersToken || !window.SUPABASE_URL) return false;
+    _wmsPxNightlyDone = true;
+    try {
+        var base = window.SUPABASE_URL + '/rest/v1/market_prices?resolution=eq.LC';
+        var r1 = await fetch(base + '&select=bar_ts,created_at&order=bar_ts.desc,created_at.desc&limit=1', { headers: wmsHeaders() });
+        if (!r1.ok) return false;
+        var top = (await r1.json())[0];
+        if (!top) return false;
+        var st = window.wmsPxState;
+        if (st.lastLiveAt) return false;                                   // live prices already in
+        var r2 = await fetch(base + '&bar_ts=eq.' + encodeURIComponent(top.bar_ts) +
+            '&select=external_symbol,close,prev_close,high,low,created_at', { headers: wmsHeaders() });
+        if (!r2.ok) return false;
+        var rows = await r2.json();
+        var at = 0;
+        rows.forEach(function (r) { var t = new Date(r.created_at).getTime(); if (t > at) at = t; });
+        if (!rows.length || (st.savedAt && st.savedAt >= at)) return false;   // this device's copy is newer
+        var byKey = {};
+        (typeof wmsRefreshSymbols !== 'undefined' ? wmsRefreshSymbols : []).forEach(function (x) {
+            (byKey[x.fyersKey] = byKey[x.fyersKey] || []).push(x.cacheKey);
+        });
+        var n = 0;
+        rows.forEach(function (r) {
+            var lp = Number(r.close); if (!(lp > 0)) return;
+            var pc = Number(r.prev_close) || 0;
+            var ch = pc ? lp - pc : 0;
+            var p = { lp: lp, ch: ch, chp: pc ? (ch / pc) * 100 : 0, high: Number(r.high) || null, low: Number(r.low) || null,
+                      resolvedSymbol: r.external_symbol, _saved: true };
+            var bare = String(r.external_symbol).replace(/^[A-Z]+:/, '');
+            var keys = [r.external_symbol, bare].concat(byKey[r.external_symbol] || []);
+            if (/-EQ$/.test(bare)) keys.push(bare.replace(/-EQ$/, ''));
+            keys.forEach(function (k) { if (!wmsPxLive(wmsLivePrices[k])) wmsLivePrices[k] = p; });
+            n++;
+        });
+        if (!n) return false;
+        st.savedAt = at;
+        st.openedWithSaved = true;
+        if (typeof wmsRefreshRender === 'function') wmsRefreshRender();
+        console.log('Saved prices: loaded', n, 'last-close prices from', top.bar_ts.slice(0, 10));
+        return true;
+    } catch (e) {
+        console.warn('Saved prices: nightly read failed', e);
+        return false;
+    }
+}
+window.wmsPxLoadNightly = wmsPxLoadNightly;
 // Save once more when the app / tab goes to the background, so the latest prices are kept.
 if (typeof window.addEventListener === 'function' && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', function () { if (document.hidden) wmsPxSave(true); });
