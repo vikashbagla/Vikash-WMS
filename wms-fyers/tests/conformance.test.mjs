@@ -810,3 +810,22 @@ test('T3 live: no band arrives in time → the order is still sent (Fyers checks
   await h.advance(3000);
   assert.equal(h.calls('place').length, 1);
 });
+
+test('3.3 live restart: a GTT that fired while the service was down → its order found by Fyers ID and its fired row recorded', async () => {
+  const h = setup(); h.broker.b.noFills = true;
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'BUY', lots: 1, price: 200100, trigger: 200020 } });
+  h.engine.handle(row); await h.advance(300);
+  const g = h.engine.orders.get(row.id);
+  const saved = { ...row, broker_order_id: g.gttId, broker_response: { id_fyers: g.gttFyersId } };
+  h.broker.emit = () => {};                                   // the service is down
+  h.quote(SYM, { bid: 200020, ask: 200030, last: 200025 }); await h.advance(1000);
+  const { Engine } = require('../lib/engine.js');
+  const e = new Engine({ clock: h.clock, broker: h.broker, reporter: h.engine.reporter, prices: h.engine.prices, sessions: h.engine.sessions, pacer: h.pacer });
+  h.broker.emit = (a, u) => e.onOrderUpdate(a, u);
+  const firedBefore = h.fired.length;
+  await e.recover([saved], 'acct1');
+  const o = e.orders.get(row.id);
+  assert.ok(o.brokerId && o.brokerId !== g.gttId, 'linked to the order the GTT created');
+  assert.equal(h.fired.length, firedBefore + 1);
+});

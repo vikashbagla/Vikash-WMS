@@ -1,14 +1,15 @@
 # wms-fyers — the Fyers order service
 
-Built to the **Order Service Rulebook v2** (private docs). Build Plan v1, phase 2.
+Built to the **Order Service Rulebook v2** (private docs). Order Services Build Plan v2, phases 2–3.
 
 ## Modes
 | Mode | What it does | Sends to Fyers? | Writes the database? |
 |---|---|---|---|
 | `shadow` (default) | Replays every live Fyers MARKET / stop order on a paper book with live prices; logs what it would have done next to the real fill | Never | Never |
 | `test` | Works the TEST queue (`osr_test`) through the TEST gate `osr-test-gate` — for the small Fyers live tests you run | Yes — only rows you write into the test queue | Only the test area |
+| `live` | Works the LIVE queue (`wms_live_commands`) — **new-format rows only** (Scalp first) — through the live gate `wms-fyers-gate` (migration 185); fills handed to the engine for booking, 🔴 to the alert log + iPhone. The shadow keeps running inside it for today's-format MS007 orders (`WMS_FYERS_SHADOW=off` to stop it) | Yes | Through the live gate only |
 
-There is no live mode yet — going live is Build Plan phase 4 (real gates, real queue).
+Live mode is switched on only at Scalp's go-live (Build Plan v2 3.8): `sudo bash deploy/go-live.sh`; undo: `sudo bash deploy/back-to-shadow.sh`.
 
 ## Files
 - `lib/engine.js` — executes each row: LIMIT as written; MARKET as the managed market (stage 1, stage 2 chase, gap hold, fallback, two-leg, CARRY via GTT + takeover), status forward-only, reports, alerts once per event.

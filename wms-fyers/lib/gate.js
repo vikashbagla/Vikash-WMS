@@ -1,7 +1,8 @@
 // wms-fyers/lib/gate.js — signed calls to the gate Edge Function (R11.1).
 // Same HMAC wire format as wms-live (METHOD \n TIMESTAMP \n NONCE \n sha256(body)).
-// Today it points at the TEST gate `osr-test-gate` (osr_test area); at go-live it points at the
-// real gates (Build Plan 4.x). Everything sent is scrubbed of sessions and keys (R11.2).
+// Modes shadow / test point at the TEST gate `osr-test-gate` (osr_test area); mode live points at the
+// live gate `wms-fyers-gate` (migration 185, new-format rows only). Everything sent is scrubbed of
+// sessions and keys (R11.2).
 
 'use strict';
 

@@ -5,7 +5,9 @@
 //                      book with live prices, logs to disk. Never sends to Fyers, never writes the DB.
 //   test             — works the TEST queue (osr_test) through the TEST gate, with REAL Fyers calls.
 //                      Used only for the small Fyers live tests you run (Build Plan 2.7–2.11).
-// There is no "live" mode yet: going live is Build Plan phase 4 (real gates, real queue).
+//   live             — works the LIVE queue (wms_live_commands), NEW-FORMAT rows only, through the live
+//                      gate `wms-fyers-gate` (migration 185). Today's-format rows stay with wms-live.
+//                      Switched on only at Scalp's go-live (Build Plan 3.8), with the owner's OK.
 //
 // Secrets: read from wms-live's existing .env on the Droplet (WMS_ENV_FILE) — nothing new to set up.
 // Broker sessions arrive in signed gate replies, stay in memory, are never logged (R11.2).
@@ -36,7 +38,9 @@ const MODE = (process.env.WMS_FYERS_MODE || 'shadow').toLowerCase();
 const PORT = Number(process.env.WMS_FYERS_PORT) || 3010;
 const LOG_DIR = process.env.WMS_FYERS_LOG_DIR || path.join(__dirname, 'logs');
 const APP_ID = process.env.FYERS_APP_ID;
-const GATE_URL = `${process.env.SUPABASE_URL}/functions/v1/osr-test-gate`;
+const GATE_NAME = MODE === 'live' ? 'wms-fyers-gate' : 'osr-test-gate';
+const GATE_URL = `${process.env.SUPABASE_URL}/functions/v1/${GATE_NAME}`;
+const CLAIMED_BY = MODE === 'live' ? 'wms-fyers' : 'wms-fyers-test';
 const START = Date.now();
 
 fs.mkdirSync(LOG_DIR, { recursive: true });
@@ -46,7 +50,7 @@ function log(event, data = {}) {
   fs.appendFile(path.join(LOG_DIR, `service-${line.slice(7, 17)}.jsonl`), line + '\n', () => {});
 }
 
-if (!['shadow', 'test'].includes(MODE)) { log('bad_mode', { MODE }); process.exit(2); }
+if (!['shadow', 'test', 'live'].includes(MODE)) { log('bad_mode', { MODE }); process.exit(2); }
 for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'WMS_LIVE_HMAC_SECRET', 'FYERS_APP_ID', 'PG_HOST', 'PG_USER', 'PG_PASSWORD']) {
   if (!process.env[k]) { log('missing_env', { name: k }); process.exit(2); }
 }
@@ -86,13 +90,20 @@ async function startPrices(onQuote) {
     if (token) {
       prices = new FyersPrices({ appId: APP_ID, token, fyersDataSocket: fyers.fyersDataSocket, logPath: LOG_DIR, onQuote,
         onState: (s) => log('price_feed', { state: s }), log });
+      for (const [sym, n] of priceUsers) if (n > 0) prices.subscribe(sym);   // asked for before the socket existed
       prices.start();
       return;
     }
     log('no_price_session_yet', {}); await realClock.sleep(60000);
   }
 }
-const lazyPrices = { subscribe: (s) => prices && prices.subscribe(s), unsubscribe: (s) => prices && prices.unsubscribe(s) };
+// one price socket for the whole process (socket budget, Build Plan §2.3.1); counted per symbol, because in
+// live mode the live engine and the shadow share it and must not drop each other's contracts
+const priceUsers = new Map();
+const lazyPrices = {
+  subscribe: (s) => { const n = priceUsers.get(s) || 0; priceUsers.set(s, n + 1); if (n === 0 && prices) prices.subscribe(s); },
+  unsubscribe: (s) => { const n = (priceUsers.get(s) || 1) - 1; priceUsers.set(s, n); if (n === 0 && prices) prices.unsubscribe(s); },
+};
 
 // ───────────────────────── shadow ─────────────────────────
 async function runShadow() {
@@ -113,7 +124,7 @@ async function drainQueue(why) {
     do {
       again = false;
       for (;;) {
-        const r = await gate.claim('fyers', 'wms-fyers-test');
+        const r = await gate.claim('fyers', CLAIMED_BY);
         if (r.kill_switch || !r.command) break;
         const c = r.command;
         broker.setSession(c.iba_id, r.broker.api_access_token);
@@ -148,12 +159,16 @@ async function gapFill(account) {                         // R7.4: read the book
   for (const o of book.orders) engine.onOrderUpdate(account, { ...o, source: 'rest' });
 }
 
-async function runTest() {
-  engine = new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions,
+function makeEngine() {
+  return new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions,
     foreignOrders: process.env.WMS_FYERS_FOREIGN === 'nudge' ? 'nudge' : 'ignore',   // parallel run with wms-live
     bandWaitMs: 2000,                                                                  // day's band before the first send (T3, 07-Dec)
     pacer: new Pacer({ clock: realClock, onHigh: (a, k) => gate.call('alert', { event: { code: 'RATE_HIGH', account: a, text: `Order calls above 80% of the budget (${k.sec}/s, ${k.min}/min)` } }).catch(() => {}) }),
     log });
+}
+
+async function runTest() {
+  engine = makeEngine();
   startPrices((s, q) => engine.onQuote(s, q));
   // restart recovery (R9.3): working test orders rebuilt from the test queue + Fyers' book
   try {
@@ -165,6 +180,58 @@ async function runTest() {
   } catch (e) { log('recover_failed', { err: e.message }); }
   listener = startListening({ Client: pg.Client, pgConfig, channels: ['osr_test_commands_new'], probeChannel: 'wms_probe_fyers',
     onNotify: () => drainQueue('notify'), onConnect: () => drainQueue('gap-fill-on-connect'), log });
+  const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
+  loop();
+}
+
+// ───────────────────────── live (real Fyers, live queue, new-format rows only) ─────────────────────────
+/** Restart recovery (R9.3): every working new-format order rebuilt from the live queue + Fyers' book,
+ *  before any new row is claimed. Each row gets its contract (Fyers symbol master) and its rule set. */
+async function recoverLive() {
+  const w = await gate.working('fyers');
+  const rows = w.rows || [];
+  if (!rows.length) return 0;
+  const bySet = new Map((w.rule_sets || []).map((r) => [`${r.name}#${r.version}`, r]));
+  const byAcct = new Map();
+  for (const r of rows) {
+    const k = await contracts.get(r.broker_symbol);
+    const exchange = String(r.broker_symbol || '').split(':')[0] || 'NSE';
+    const row = { ...r, account_id: r.iba_id,
+      rule_set: r.chase_rule_set ? bySet.get(`${r.chase_rule_set}#${r.chase_rule_version}`) || null : null,
+      contract: { exchange, lot_size: (k && k.lot) || 1, tick: k ? k.tick : 0 } };
+    if (!byAcct.has(r.iba_id)) byAcct.set(r.iba_id, []);
+    byAcct.get(r.iba_id).push(row);
+  }
+  let n = 0;
+  for (const [account, list] of byAcct) {
+    const token = (w.sessions || {})[account];
+    if (!token) { log('recover_no_session', { account: account.slice(0, 8), orders: list.length }); continue; }
+    broker.setSession(account, token);
+    ensureFeed(account, token);
+    await engine.recover(list, account);
+    n += list.length;
+  }
+  return n;
+}
+
+async function runLive() {
+  engine = makeEngine();
+  // the shadow keeps watching today's-format MS007 orders beside live mode (proof for MS007's move, Build Plan 4.5);
+  // it reads them through the TEST gate's read-only peek and shares this process's one price socket
+  const shadowOn = process.env.WMS_FYERS_SHADOW !== 'off';
+  if (shadowOn) {
+    const testGate = new Gate({ url: `${process.env.SUPABASE_URL}/functions/v1/osr-test-gate`, anonKey: process.env.SUPABASE_ANON_KEY, secret: process.env.WMS_LIVE_HMAC_SECRET, log });
+    shadow = new Shadow({ gate: testGate, contracts, prices: lazyPrices, sessions, dir: path.join(LOG_DIR, 'shadow'), log });
+    setInterval(() => shadow.tick().catch((e) => log('tick_failed', { err: e.message })), 200);
+  }
+  startPrices((s, q) => { engine.onQuote(s, q); if (shadow) shadow.onQuote(s, q); });
+  try { const n = await recoverLive(); log('recovered', { orders: n }); }
+  catch (e) { log('recover_failed', { err: e.message }); }
+  // the live queue's existing NOTIFY channel (the shadow listens on it too); the claim hands out new-format rows only
+  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'], probeChannel: 'wms_probe_fyers_live',
+    onNotify: (_ch, id) => { drainQueue('notify'); if (shadow) shadow.onLiveRow(id).catch((e) => log('shadow_row_failed', { id, err: e.message })); },
+    onConnect: () => drainQueue('gap-fill-on-connect'), log });
+  setInterval(() => drainQueue('safety-poll'), 30000);   // belt and braces: a missed notice waits at most 30 s
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
   loop();
 }
@@ -222,5 +289,5 @@ setInterval(() => {
 process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 
-log('starting', { port: PORT, gate: 'osr-test-gate' });
-(MODE === 'shadow' ? runShadow() : runTest()).catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
+log('starting', { port: PORT, gate: GATE_NAME });
+(MODE === 'shadow' ? runShadow() : MODE === 'live' ? runLive() : runTest()).catch((e) => { log('fatal', { err: e.message }); process.exit(1); });

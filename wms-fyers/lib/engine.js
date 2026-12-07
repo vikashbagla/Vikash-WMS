@@ -701,6 +701,11 @@ class Engine {
       o.brokerId = x.id; this.byBrokerId.set(x.id, o);
       o.limit = Number(x.limitPrice); o.status = 'OPEN';
       o.ftype = Number(x.type) || (Number(x.stopPrice || 0) ? T.TYPE.STOP_LIMIT : T.TYPE.LIMIT);
+      if (row.validity === 'CARRY' && row.broker_order_id && x.id !== row.broker_order_id) {
+        // the GTT fired while the service was down: record its `fired` row now (idempotent at the gate)
+        o.gttId = row.broker_order_id;
+        try { await this.reporter.fired(row, x.id); } catch (e) { this.log('fired_record_failed', { row: row.id, err: String(e && e.message) }); }
+      }
       this._apply(o, { ...x, source: 'rest' });
       if (o.kind === 'MARKET' && !FINAL.has(o.status)) {
         const first = (row.chase_log || [])[0];
