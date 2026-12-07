@@ -1197,16 +1197,14 @@ async function trFetchLivePrices(forceRefresh) {
 function trUpdatePriceStatus(status) {
     var el = document.getElementById('fyers-refresh-time');
     if (!el) return;
-    var now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    if (status === 'loading') {
+    // Freshness label (Phone Prices Plan v1, 07-Dec-2026): the shared wmsUpdateFyersTime shows green live /
+    // amber overdue / red "Saved · date". "Refreshing..." only when there are no saved prices to show.
+    var st = window.wmsPxState || {};
+    if (status === 'loading' && !(st.savedAt && !st.lastLiveAt)) {
         el.textContent = 'Refreshing...';
         el.style.color = '#667eea';
-    } else {
-        // Always show last updated time; green if a refresh window is open
-        // (equity, or MCX with MCX symbols), red if closed
-        el.textContent = now;
-        var marketOpen = typeof wmsIsRefreshWindow === 'function' && wmsIsRefreshWindow();
-        el.style.color = marketOpen ? '#059669' : '#dc2626';
+    } else if (typeof wmsUpdateFyersTime === 'function') {
+        wmsUpdateFyersTime();
     }
 }
 
