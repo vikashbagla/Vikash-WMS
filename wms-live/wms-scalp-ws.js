@@ -219,7 +219,7 @@ async function start() {
   try { u = await universe(); }
   catch (e) { state.lastError = 'universe: ' + String(e && e.message || e); console.error('[scalp-ws]', state.lastError); return void setTimeout(start, 30000); }
   if (!u.token) { console.log('[scalp-ws] no token yet — retry 60s'); return void setTimeout(start, 60000); }
-  liveToken = u.token; killSwitch = u.killSwitch;
+  liveToken = u.token; killSwitch = u.killSwitch; state.lastError = null;
   applyBooks(u.books);
   if (!books.size) { console.log('[scalp-ws] no enabled scalp books — idle, recheck in 60s'); return void setTimeout(start, 60000); }
   console.log(`[scalp-ws] connecting Fyers Data WS — ${books.size} book(s) on ${state.symbols.length} contract(s): ${state.symbols.join(', ')} → engine ${ENGINE}`);
