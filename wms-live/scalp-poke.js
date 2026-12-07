@@ -99,3 +99,51 @@ export function hhmmToMin(s) {
   const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(s || ''));
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
 }
+
+// ── wms-scalp driver (Scalp Redo Plan v5 §3.8, tracker 5.1) — PURE helpers ──────────────────
+// The driver now watches EACH BOOK (its own arm and contract — §3.8 1.1) and pokes the new engine
+// `wms-scalp` with the books crossed on one tick (§3.8 3.1). decidePoke above is reused per book.
+
+/** A book from scalp_ws_books() → the poke state decidePoke reads (keeps the book's poke memory in `prev`). */
+export function bookPokeState(b, prev = {}) {
+  const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+  return {
+    ...prev,
+    bookId: b.book_id, mode: b.mode, symbol: b.symbol, levelAware: true,
+    direction: b.direction === 'short' ? 'short' : 'long',
+    bandLo: num(b.band_lower), bandHi: num(b.band_upper),
+    trigger: num(b.arm), armEpoch: num(b.arm_epoch), firstEntry: !!b.first_entry,
+    rearm: num(b.rearm_trigger), target: b.mode === 'paper' ? num(b.paper_target) : null,
+    session: b.session || null, rollMin: hhmmToMin(b.roll_time),
+  };
+}
+
+/** "HH:MM[:SS]" → seconds of the day, or null. */
+export function hmsToSec(s) {
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(String(s || ''));
+  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0) : null;
+}
+
+/** Ticks may poke only inside the book's session from the calendar (§3.8 1.3), and not in the first ~30 s
+ *  after the open — entries then are the session-open poke's (§3.12, D4). */
+export const ENTRY_DELAY_S = 30;
+export function tickWindowOpen(session, secNow) {
+  if (!session || !session.is_open) return false;
+  const o = hmsToSec(session.open_time), c = hmsToSec(session.close_time);
+  if (o == null || c == null) return false;
+  return secNow >= o + ENTRY_DELAY_S && secNow <= c;
+}
+
+/** Session-open pokes (§3.8 2.4): at the bell → `bell` (unprotected check only); ~30 s later → `entries`.
+ *  Each once per book per day, and only if the driver was already running at the bell (a restart later in the
+ *  session is not a new open). Returns which to send now and the memory to keep. */
+export function decideSessionPokes(st, todayIst, secNow, startedSec, startedDay) {
+  const out = { bell: false, entries: false, set: {} };
+  const s = st.session; if (!s || !s.is_open) return out;
+  const o = hmsToSec(s.open_time); if (o == null) return out;
+  const wasUp = startedDay < todayIst || startedSec <= o;
+  if (!wasUp) return out;
+  if (secNow >= o && st.bellDay !== todayIst) { out.bell = true; out.set.bellDay = todayIst; }
+  if (secNow >= o + ENTRY_DELAY_S && st.entriesDay !== todayIst) { out.entries = true; out.set.entriesDay = todayIst; }
+  return out;
+}

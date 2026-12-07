@@ -1,23 +1,23 @@
-// wms-scalp-ws.js — SCALP-ENGINE TICK DRIVER (Option A: own Fyers socket)
+// wms-scalp-ws.js — SCALP DRIVER for the rebuilt engine `wms-scalp` (Scalp Redo Plan v5 §3.8, tracker 5.1)
 // ============================================================================
-// The THIRD independent Droplet service (owner rule 2026-09-01): separate from
-// wms-live (orders) and wms-prices (display feed). Own Fyers Data WebSocket for
-// just the enabled scalp contracts; on a meaningful price move it pokes the
-// at2-scalp `tick` action so the engine reacts in ~real time instead of on the
-// 2-minute cron. The GRID BRAIN stays in the Edge Function — this is a thin
-// trigger, it never decides a trade itself.
+// The independent Droplet service (owner rule 2026-09-01): its own Fyers Data WebSocket for the contracts the
+// enabled scalp books trade. It only WATCHES PRICES AND POKES THE ENGINE — every decision is in wms-scalp.
 //
-// Why its own socket (not sharing wms-prices): latency is equal either way
-// (both raw off Fyers), but a separate socket keeps this fully independent — a
-// fault in the display feed can't blind the engine, and vice versa.
-//
-// Poke policy (LEVEL-AWARE, mig 114): per contract the engine publishes the next
-// armed entry level (at2_book.next_entry_level, surfaced via at2_scalp_ws_universe).
-// The driver pokes `tick` when price CROSSES that level from the actionable side
-// (long: <=, short: >=), inside the band + market hours; a flat first-entry book is
-// poked on the next in-band tick. NO idle heartbeat (owner 03-Sep). The engine is
-// idempotent + run-locked + single-cover-guarded, so an extra poke is harmless. A
-// pre-mig-114 universe (no band) falls back to poke-on-move so deploy order is safe.
+// What changed for the rebuild (07-Dec-2026):
+//   1. Per BOOK, not per strategy (§3.8 1.1): each book's own arm, contract, band and paper target, read from
+//      scalp_ws_books() (migration 194). A tick that crosses several books is ONE poke listing them all (3.1).
+//   2. Market hours from the calendar (1.3): each book's session from market_session; ticks poke only from
+//      ~30 s after the open to the close (3.12 — entries in the first 30 s belong to the session-open poke).
+//   3. Session open (2.4): a `bell` poke at the open (unprotected check), an `entries` poke ~30 s later with the
+//      price then — only if the driver was already running at the bell (a restart is not a new open).
+//   4. Roll (2.5): Event A `advance` at 08:30 on trading days (the engine decides if it is roll day; retried
+//      every 2 min while a previous close is missing — A16), the scheduled `roll` once at each roll_time
+//      (retried only while the engine says it waits for an open market / the 30 s).
+//   5. Kill switch turned off (2.7, Q29 d): one `kill_off` poke.
+//   6. One poke at a time per book (3.2): crossings are held while its poke is in flight; on the answer the
+//      driver re-reads and re-checks the LATEST price. A poke with no answer in 20 s is released, 🔴, retried
+//      once; a failed poke is retried once (3.3). The engine's version check stops any double write (3.4).
+//   7. Its own heartbeat (5.2, Q17): scalp_ws_beat() every minute; wms-scalp `driver_check` raises A19.
 // ============================================================================
 
 import 'dotenv/config';
@@ -25,30 +25,25 @@ import http from 'node:http';
 import pg from 'pg';
 import fyers from 'fyers-api-v3';
 const { fyersDataSocket } = fyers;
-import { decidePoke, decideRollPoke, hhmmToMin } from './scalp-poke.js';   // pure poke-decision (level-aware, mig 114) + roll-window (spec v8) — unit-tested separately
+import { decidePoke, bookPokeState, tickWindowOpen, decideSessionPokes, hmsToSec } from './scalp-poke.js';
 
 const FYERS_APP_ID      = process.env.FYERS_APP_ID;
 const SUPABASE_URL      = process.env.SUPABASE_URL;
 const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
-const CRON_SECRET_KEY   = process.env.CRON_SECRET_KEY;          // to auth the `tick` call
+const CRON_SECRET_KEY   = process.env.CRON_SECRET_KEY;
+const ENGINE            = process.env.SCALP_ENGINE || 'wms-scalp';
 const HEALTH_PORT       = Number(process.env.SCALP_WS_HEALTH_PORT) || 3003;
-// Level-aware poking (mig 114): no idle heartbeat. A flat first-entry book is poked
-// on the next in-band tick, throttled by this cooldown until the entry books + the
-// universe refreshes. The safety re-derive is a slow catch for a SILENT LISTEN stall
-// (a detectable drop re-derives on reconnect — see startListener); D6 = reconnect + 30 min.
 const FIRST_ENTRY_COOLDOWN_MS = Number(process.env.SCALP_WS_FIRST_ENTRY_COOLDOWN_MS) || 3000;
-const SAFETY_REDERIVE_MS      = Number(process.env.SCALP_WS_SAFETY_REDERIVE_MS) || 1800000; // 30 min
+const SAFETY_REDERIVE_MS      = Number(process.env.SCALP_WS_SAFETY_REDERIVE_MS) || 1800000;   // 30 min
 const LOG_PATH          = process.env.FYERS_WS_LOG_PATH || '/tmp';
-// Roll-window (spec v8): the driver holds the pre-open minute for Event A (advance) and a
-// throttle for the Event B roll nudge. PREOPEN_MIN = 08:30 IST (MCX morning pre-open).
-const PREOPEN_MIN       = Number(process.env.SCALP_WS_PREOPEN_MIN) || 510;
-const ROLL_THROTTLE_MS  = Number(process.env.SCALP_WS_ROLL_THROTTLE_MS) || 60000;
-// Event A retry: if the advance can't complete (e.g. the Fyers day-token isn't live yet at
-// pre-open), re-attempt every ADVANCE_RETRY_MS until CONFIRMED. Marked done only on success.
+const ADVANCE_AT_S      = (Number(process.env.SCALP_WS_PREOPEN_MIN) || 510) * 60;              // 08:30 IST
 const ADVANCE_RETRY_MS  = Number(process.env.SCALP_WS_ADVANCE_RETRY_MS) || 120000;
+const ADVANCE_UNTIL_S   = 9 * 3600 + 15 * 60;                                                  // give up retrying at 09:15
+const ROLL_RETRY_MS     = Number(process.env.SCALP_WS_ROLL_THROTTLE_MS) || 60000;
+const POKE_TIMEOUT_MS   = 20000;
 
 if (!FYERS_APP_ID)     { console.error('[scalp-ws] FYERS_APP_ID missing'); process.exit(1); }
-if (!CRON_SECRET_KEY)  { console.error('[scalp-ws] CRON_SECRET_KEY missing — cannot auth tick calls'); process.exit(1); }
+if (!CRON_SECRET_KEY)  { console.error('[scalp-ws] CRON_SECRET_KEY missing — cannot auth engine calls'); process.exit(1); }
 
 const pool = new pg.Pool({
   host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432,
@@ -57,142 +52,166 @@ const pool = new pg.Pool({
   application_name: 'wms-scalp-ws',
 });
 
+const ist = (ms = Date.now()) => { const d = new Date(ms + 5.5 * 3600 * 1000); return { day: d.toISOString().slice(0, 10), sec: d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds() }; };
+const STARTED = ist();
+
 let liveToken = null;
 let lastTickMs = 0;
-const bySymbol = new Map();     // symbol -> { code, threshold, lastPokePrice, lastPokeMs }
-const state = { service: 'wms-scalp-ws', connected: false, ticks: 0, pokes: 0, lastPokeAt: null, symbols: [], startedAt: new Date().toISOString(), lastError: null };
-let socket = null;              // hoisted: the LISTEN handler re-subscribes on the LIVE socket
-let refreshTimer = null;        // debounce for wms_ws_refresh notifications
+let killSwitch = null;
+const books = new Map();        // book_id -> poke state (bookPokeState + memory: inFlight, bellDay, entriesDay, ...)
+const lastPrice = new Map();    // symbol -> latest price
+const state = { service: 'wms-scalp-ws', engine: ENGINE, connected: false, ticks: 0, pokes: 0, pokeErrors: 0, lastPokeAt: null,
+  symbols: [], books: 0, startedAt: new Date().toISOString(), lastError: null };
+let socket = null;
+let refreshTimer = null;
+const daily = { advanceDay: null, advanceTryMs: 0, advanceDone: false, rollDone: {}, rollTryMs: {} };
 
 async function universe() {
-  const { rows } = await pool.query('select public.at2_scalp_ws_universe() as u');
+  const { rows } = await pool.query('select public.scalp_ws_books() as u');
   const u = rows[0]?.u || {};
-  return { token: u.token || null, strategies: Array.isArray(u.strategies) ? u.strategies : [] };
+  return { token: u.token || null, killSwitch: !!u.kill_switch, books: Array.isArray(u.books) ? u.books : [] };
 }
 
-// Reconcile the live subscription to the strategies' contracts WITHOUT a restart.
-// Additions are subscribed, removals unsubscribed, on the live socket; a symbol
-// that persists keeps its poke state (lastPokePrice/lastPokeMs). Returns the diff.
-function applyStrategies(strategies) {
-  const desired = new Map();
-  for (const s of strategies) {
-    if (!s.symbol) continue;
-    const bandLo = Number(s.band_lower), bandHi = Number(s.band_upper);
-    const levelAware = Number.isFinite(bandLo) && Number.isFinite(bandHi);   // false on a pre-mig-114 universe
-    const step = Math.min(Number(s.entry_interval) || Infinity, Number(s.target_interval) || Infinity);
-    const threshold = Number.isFinite(step) ? Math.max(step * 0.4, 0) : 0;   // legacy fallback only
-    desired.set(s.symbol, {
-      code: s.code, levelAware,
-      direction: s.direction === 'short' ? 'short' : 'long',
-      bandLo: levelAware ? bandLo : null, bandHi: levelAware ? bandHi : null,
-      trigger: (s.trigger === null || s.trigger === undefined) ? null : Number(s.trigger),
-      target: (s.target_trigger === null || s.target_trigger === undefined) ? null : Number(s.target_trigger),
-      armEpoch: (s.arm_epoch === null || s.arm_epoch === undefined) ? null : Number(s.arm_epoch),
-      firstEntry: !!s.first_entry, threshold,
-      rearm: (s.rearm_trigger === null || s.rearm_trigger === undefined) ? null : Number(s.rearm_trigger),
-      // roll-window driver hints (spec v8): the operating contract's advance window,
-      // the rollover date (keyed to the HELD contract) and roll_time.
-      rollDate: s.roll_date || null,
-      advanceDue: !!s.advance_due,
-      rollMin: hhmmToMin(s.roll_time),
-    });
+const symbolsOf = () => [...new Set([...books.values()].map((b) => b.symbol).filter(Boolean))];
+
+// Reconcile books + the live subscription WITHOUT a restart; a book that stays keeps its poke memory.
+function applyBooks(list) {
+  const before = new Set(symbolsOf());
+  const seen = new Set();
+  for (const b of list) {
+    if (!b.book_id || !b.symbol) continue;
+    seen.add(b.book_id);
+    books.set(b.book_id, bookPokeState(b, books.get(b.book_id) || {}));
   }
-  const added = [], removed = [];
-  for (const [sym, cfg] of desired) {
-    const cur = bySymbol.get(sym);
-    if (!cur) { bySymbol.set(sym, { ...cfg, lastPokePrice: null, lastCrossKey: null, lastCrossTarget: null, lastCrossRearm: null, lastFirstPokeMs: 0, lastAdvanceDate: null, lastAdvanceTryMs: 0, lastRollPokeMs: 0, _advDay: null, _advTriedToday: false }); added.push(sym); }
-    else { cur.code = cfg.code; cur.levelAware = cfg.levelAware; cur.direction = cfg.direction; cur.bandLo = cfg.bandLo; cur.bandHi = cfg.bandHi; cur.trigger = cfg.trigger; cur.target = cfg.target; cur.armEpoch = cfg.armEpoch; cur.firstEntry = cfg.firstEntry; cur.threshold = cfg.threshold; cur.rearm = cfg.rearm; cur.rollDate = cfg.rollDate; cur.advanceDue = cfg.advanceDue; cur.rollMin = cfg.rollMin; }   // persist poke state (lastCrossTrigger, lastAdvanceDate, lastRollPokeMs)
-  }
-  for (const sym of Array.from(bySymbol.keys())) {
-    if (!desired.has(sym)) { bySymbol.delete(sym); removed.push(sym); }
-  }
-  state.symbols = Array.from(bySymbol.keys());
+  for (const id of [...books.keys()]) if (!seen.has(id)) books.delete(id);
+  const after = new Set(symbolsOf());
+  const added = [...after].filter((s) => !before.has(s)), removed = [...before].filter((s) => !after.has(s));
+  state.symbols = [...after]; state.books = books.size;
   if (socket && state.connected) {
     if (added.length)   { try { socket.subscribe(added);     console.log('[scalp-ws] +subscribe', added.join(',')); }   catch (e) { console.error('[scalp-ws] subscribe(add) failed:', String(e && e.message || e)); } }
-    if (removed.length) { try { socket.unsubscribe(removed); console.log('[scalp-ws] -unsubscribe', removed.join(',')); } catch (e) { console.warn('[scalp-ws] unsubscribe unsupported/failed (harmless until restart):', String(e && e.message || e)); } }
+    if (removed.length) { try { socket.unsubscribe(removed); console.log('[scalp-ws] -unsubscribe', removed.join(',')); } catch (e) { console.warn('[scalp-ws] unsubscribe failed (harmless until restart):', String(e && e.message || e)); } }
   }
   return { added, removed };
 }
 
-async function pokeTick(code, price) {
-  state.pokes++; state.lastPokeAt = new Date().toISOString();
+// ── engine calls ───────────────────────────────────────────────────────────────────────────
+const alerted = new Map();
+async function ownerAlert(key, title, body) {                         // 🔴 to the owner's phone, at most every 30 min per key
+  if (Date.now() - (alerted.get(key) || 0) < 1800000) return;
+  alerted.set(key, Date.now());
   try {
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/at2-scalp`, {
-      method: 'POST',
+    await fetch(`${SUPABASE_URL}/functions/v1/wms-push`, { method: 'POST',
       headers: { Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'x-cron-key': CRON_SECRET_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'tick', price, strategy: code }),
-    });
-    if (!res.ok && (state.pokeErrors = (state.pokeErrors || 0) + 1) <= 5) console.error('[scalp-ws] tick HTTP', res.status, (await res.text()).slice(0, 200));
-  } catch (e) {
-    if ((state.pokeErrors = (state.pokeErrors || 0) + 1) <= 5) console.error('[scalp-ws] tick call failed:', String(e && e.message || e));
-  }
+      body: JSON.stringify({ title, body, level: 'time-sensitive', sound: true }) });
+  } catch (e) { console.error('[scalp-ws] alert failed:', String(e && e.message || e)); }
 }
 
-// Roll-window pokes (spec v8): a generic engine call. Event A = {action:'advance'} (a
-// DB-only advance of the operating contract + arm); Event B = {action:'scan'} (a normal
-// poke so the engine's roll-due check, keyed to the HELD contract, fires in a quiet market).
-async function pokeAction(body, label) {
-  try {
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/at2-scalp`, {
-      method: 'POST',
+async function callEngine(body, label) {
+  const once = async () => {
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/${ENGINE}`, { method: 'POST',
       headers: { Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'x-cron-key': CRON_SECRET_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) console.error(`[scalp-ws] ${label} HTTP`, res.status, (await res.text()).slice(0, 200));
-    else console.log(`[scalp-ws] ${label} ok`);
-  } catch (e) { console.error(`[scalp-ws] ${label} failed:`, String(e && e.message || e)); }
-}
-
-// Event A advance — returns { ok, deferred } so the scheduler can mark it done ONLY when
-// confirmed. `first` is false on a retry so the EF suppresses a repeat DEFERRED e-mail.
-async function pokeAdvance(code, first, sym) {
-  try {
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/at2-scalp`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'x-cron-key': CRON_SECRET_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'advance', strategy: code, first }),
-    });
-    if (!res.ok) { console.error(`[scalp-ws] Event A advance ${sym} HTTP`, res.status, (await res.text()).slice(0, 200)); return null; }
-    const j = await res.json().catch(() => null);
-    console.log(`[scalp-ws] Event A advance ${sym}`, j && j.deferred ? 'DEFERRED (will retry)' : 'ok');
-    return { ok: !!(j && j.ok), deferred: !!(j && j.deferred) };
-  } catch (e) { console.error(`[scalp-ws] Event A advance ${sym} failed:`, String(e && e.message || e)); return null; }
-}
-
-// The roll-window scheduler: once per cycle, decide Event A (advance) / Event B (roll
-// nudge) per symbol on the IST clock. The GRID + roll BRAIN stay in the Edge Function —
-// this only fires the pokes; the engine is idempotent + run-locked, so an extra poke is safe.
-async function rollScheduler() {
-  const d = new Date(Date.now() + 5.5 * 3600 * 1000);
-  if (d.getUTCDay() === 0 || d.getUTCDay() === 6) return;   // weekend — the market is closed
-  const todayIst = d.toISOString().slice(0, 10);
-  const minNow = d.getUTCHours() * 60 + d.getUTCMinutes();
-  const now = Date.now();
-  for (const [sym, st] of bySymbol) {
-    if (st._advDay !== todayIst) { st._advDay = todayIst; st._advTriedToday = false; }   // reset the per-day first-try flag
-    const r = decideRollPoke(st, now, todayIst, minNow, PREOPEN_MIN, ROLL_THROTTLE_MS, ADVANCE_RETRY_MS);
-    if (r.set) Object.assign(st, r.set);
-    if (r.advance) {
-      const first = !st._advTriedToday; st._advTriedToday = true;
-      const resp = await pokeAdvance(st.code, first, sym);
-      // Mark Event A DONE only on a CONFIRMED advance (ok && !deferred). A defer or a
-      // transport failure leaves lastAdvanceDate unset → the next cycle retries.
-      if (resp && resp.ok && !resp.deferred) { st.lastAdvanceDate = todayIst; console.log(`[scalp-ws] Event A confirmed ${sym} — done for ${todayIst}`); }
+      body: JSON.stringify(body), signal: AbortSignal.timeout(POKE_TIMEOUT_MS) });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${text.slice(0, 200)}`);
+    try { return JSON.parse(text); } catch { return {}; }
+  };
+  try { return await once(); }
+  catch (e1) {
+    state.pokeErrors++;
+    console.error(`[scalp-ws] ${label} failed (${String(e1 && e1.message || e1)}) — retrying once`);
+    try { return await once(); }
+    catch (e2) {
+      state.pokeErrors++; state.lastError = `${label}: ${String(e2 && e2.message || e2)}`;
+      console.error(`[scalp-ws] ${label} failed again:`, state.lastError);
+      await ownerAlert(`poke:${body.action}`, `Scalp driver · ${body.action} poke failed twice`, state.lastError.slice(0, 300));
+      return null;
     }
-    if (r.roll) await pokeAction({ action: 'scan', strategy: st.code }, `Event B roll-poke ${sym}`);
   }
+}
+const notesOf = (r) => (r && Array.isArray(r.notes) ? r.notes.join(' | ') : '');
+
+// Poke `tick` for the books crossed on one tick (3.1); each book held until the engine answers (3.2).
+async function pokeBooks(list, label = 'tick') {
+  if (!list.length) return;
+  for (const x of list) { const st = books.get(x.book_id); if (st) st.inFlight = true; }
+  state.pokes++; state.lastPokeAt = new Date().toISOString();
+  const r = await callEngine({ action: 'tick', books: list }, label);
+  if (r && r.notes) console.log(`[scalp-ws] ${label} → ${notesOf(r).slice(0, 300)}`);
+  for (const x of list) { const st = books.get(x.book_id); if (st) st.inFlight = false; }
+  await refreshUniverse();                                            // re-read the arms the engine just wrote …
+  evaluate(list.map((x) => x.book_id));                               // … and re-check the LATEST price (3.2)
+}
+
+function evaluate(bookIds) {
+  const now = Date.now(), { sec } = ist(now);
+  const crossed = [];
+  for (const id of bookIds) {
+    const st = books.get(id); if (!st || st.inFlight) continue;
+    const price = lastPrice.get(st.symbol); if (!(price > 0)) continue;
+    const d = decidePoke(st, price, now, FIRST_ENTRY_COOLDOWN_MS, tickWindowOpen(st.session, sec));
+    if (d.set) Object.assign(st, d.set);
+    if (d.poke) crossed.push({ book_id: id, price });
+  }
+  if (crossed.length) pokeBooks(crossed);
 }
 
 function onTick(msg) {
   if (!msg || msg.type !== 'sf' || !msg.symbol) return;
-  const st = bySymbol.get(msg.symbol);
-  if (!st) return;
-  state.ticks++; lastTickMs = Date.now();
   const price = Number(msg.ltp);
   if (!Number.isFinite(price) || price <= 0) return;
-  const d = decidePoke(st, price, Date.now(), FIRST_ENTRY_COOLDOWN_MS, istActiveHours());
-  if (d.set) Object.assign(st, d.set);
-  if (d.poke) pokeTick(st.code, price);
+  lastPrice.set(msg.symbol, price);
+  state.ticks++; lastTickMs = Date.now();
+  evaluate([...books.values()].filter((b) => b.symbol === msg.symbol).map((b) => b.bookId));
+}
+
+// ── the clock: session open, Event A, the roll (every 15 s) ─────────────────────────────────
+async function scheduler() {
+  const { day, sec } = ist();
+  // 2.4 session open — bell (book ids) then ~30 s later entries (books + the price then)
+  const bell = [], entries = [];
+  for (const st of books.values()) {
+    const d = decideSessionPokes(st, day, sec, STARTED.sec, STARTED.day);
+    if (d.bell) { bell.push(st.bookId); st.bellDay = d.set.bellDay; }
+    if (d.entries) {
+      const px = lastPrice.get(st.symbol);
+      if (px > 0) { entries.push({ book_id: st.bookId, price: px }); st.entriesDay = d.set.entriesDay; }   // no price yet → next pass
+    }
+  }
+  if (bell.length) { const r = await callEngine({ action: 'session_open', phase: 'bell', book_ids: bell }, 'session-open bell'); console.log('[scalp-ws] bell →', notesOf(r).slice(0, 300)); }
+  if (entries.length) {
+    entries.forEach((x) => { const st = books.get(x.book_id); if (st) st.inFlight = true; });
+    const r = await callEngine({ action: 'session_open', phase: 'entries', books: entries }, 'session-open entries');
+    entries.forEach((x) => { const st = books.get(x.book_id); if (st) st.inFlight = false; });
+    console.log('[scalp-ws] entries →', notesOf(r).slice(0, 300));
+    await refreshUniverse();
+  }
+  const anyOpenToday = [...books.values()].some((b) => b.session && b.session.is_open);
+  // 2.5 Event A — once a trading morning from 08:30; retried while a previous close is missing (A16)
+  if (daily.advanceDay !== day) { daily.advanceDay = day; daily.advanceDone = false; daily.advanceTryMs = 0; }
+  if (anyOpenToday && !daily.advanceDone && sec >= ADVANCE_AT_S && sec <= ADVANCE_UNTIL_S && Date.now() - daily.advanceTryMs >= ADVANCE_RETRY_MS) {
+    daily.advanceTryMs = Date.now();
+    const r = await callEngine({ action: 'advance' }, 'Event A advance');
+    const n = notesOf(r);
+    console.log('[scalp-ws] Event A →', n.slice(0, 300));
+    if (r && !/A16|no previous close/.test(n)) daily.advanceDone = true;
+  }
+  // 2.5 the scheduled roll — once at each roll_time; retried only while the engine waits for the open
+  const byTime = new Map();
+  for (const st of books.values()) if (st.rollMin != null && st.session && st.session.is_open) byTime.set(st.rollMin, [...(byTime.get(st.rollMin) || []), st.bookId]);
+  for (const [min, ids] of byTime) {
+    const key = `${day}@${min}`;
+    if (daily.rollDone[key] || sec < min * 60 || Date.now() - (daily.rollTryMs[key] || 0) < ROLL_RETRY_MS) continue;
+    daily.rollTryMs[key] = Date.now();
+    const r = await callEngine({ action: 'roll', book_ids: ids }, 'roll');
+    const n = notesOf(r);
+    console.log('[scalp-ws] roll →', n.slice(0, 300));
+    if (r && !/waits for an open market|within 30 s/.test(n)) daily.rollDone[key] = true;
+  }
+}
+
+async function beat() {
+  try { await pool.query('select public.scalp_ws_beat($1::jsonb)', [JSON.stringify({ ...state, at: new Date().toISOString() })]); }
+  catch (e) { console.error('[scalp-ws] heartbeat failed:', String(e && e.message || e)); }
 }
 
 async function start() {
@@ -200,14 +219,12 @@ async function start() {
   try { u = await universe(); }
   catch (e) { state.lastError = 'universe: ' + String(e && e.message || e); console.error('[scalp-ws]', state.lastError); return void setTimeout(start, 30000); }
   if (!u.token) { console.log('[scalp-ws] no token yet — retry 60s'); return void setTimeout(start, 60000); }
-  if (!u.strategies.length) { console.log('[scalp-ws] no enabled scalp strategies — idle, recheck in 60s'); liveToken = u.token; return void setTimeout(start, 60000); }
-  liveToken = u.token;
-  applyStrategies(u.strategies);
-  console.log(`[scalp-ws] connecting Fyers Data WS — ${state.symbols.length} contract(s): ${state.symbols.join(', ')}`);
-
+  liveToken = u.token; killSwitch = u.killSwitch;
+  applyBooks(u.books);
+  if (!books.size) { console.log('[scalp-ws] no enabled scalp books — idle, recheck in 60s'); return void setTimeout(start, 60000); }
+  console.log(`[scalp-ws] connecting Fyers Data WS — ${books.size} book(s) on ${state.symbols.length} contract(s): ${state.symbols.join(', ')} → engine ${ENGINE}`);
   try { socket = fyersDataSocket.getInstance(`${FYERS_APP_ID}:${liveToken}`, LOG_PATH); }
   catch (e) { state.lastError = 'getInstance: ' + String(e && e.message || e); console.error('[scalp-ws]', state.lastError); return void setTimeout(start, 30000); }
-
   socket.on('connect', () => {
     state.connected = true; state.lastError = null;
     console.log('[scalp-ws] CONNECTED — subscribing');
@@ -221,16 +238,18 @@ async function start() {
   try { socket.connect(); } catch (e) { state.lastError = 'connect: ' + String(e && e.message || e); setTimeout(start, 30000); }
 }
 
-// Re-derive the universe and reconcile the live subscription. Token rotation
-// still forces a clean restart (the socket must re-auth); a symbol-set change is
-// now applied INCREMENTALLY (no restart). Called instantly by the LISTEN handler
-// on any wms_ws_refresh, and every 60s as a safety net.
+// Re-read the books (LISTEN → instant; also after every poke and every 30 min). Token rotation restarts.
 async function refreshUniverse() {
   let u;
   try { u = await universe(); } catch (e) { return; }
   if (u.token && liveToken && u.token !== liveToken) { console.log('[scalp-ws] token rotated — restarting'); process.exit(1); }
-  const { added, removed } = applyStrategies(u.strategies);
-  if (added.length || removed.length) console.log(`[scalp-ws] universe refresh: +${added.length} -${removed.length} -> ${state.symbols.length} live`);
+  if (!socket && u.books.length) { applyBooks(u.books); return; }
+  const was = killSwitch; killSwitch = u.killSwitch;
+  if (was === true && killSwitch === false) {                         // 2.7 kill switch turned off → one poke
+    const r = await callEngine({ action: 'kill_off' }, 'kill switch off'); console.log('[scalp-ws] kill_off →', notesOf(r).slice(0, 300));
+  }
+  const { added, removed } = applyBooks(u.books);
+  if (added.length || removed.length) console.log(`[scalp-ws] books refresh: +${added.length} -${removed.length} contracts -> ${books.size} book(s)`);
 }
 let _refreshInFlight = false;
 function scheduleRefresh() {
@@ -240,7 +259,7 @@ function scheduleRefresh() {
     if (_refreshInFlight) { scheduleRefresh(); return; }
     _refreshInFlight = true;
     try { await refreshUniverse(); } finally { _refreshInFlight = false; }
-  }, 600);   // debounce a burst (e.g. multi-rung open) into one refresh
+  }, 600);
 }
 // ── LISTEN-PROBE BEGIN ─ identical copy in wms-live/index.js, wms-mosl.js, wms-scalp-ws.js (test: listen-probe.test.mjs) ──
 // WHY (26-Nov-2026): on 25-Nov ~22:52 IST the Supabase database crashed and restarted.
@@ -287,10 +306,8 @@ function armListenProbe(client, channel, onDead, opts = {}) {
 
 const PROBE_CHANNEL = 'wms_probe_scalp';   // private to this program (26-Nov-2026)
 
-// Event-driven: LISTEN on a dedicated pg client; migration 108 NOTIFYs on
-// at2_strategy(enabled) / at2_trade(status) changes. Reconnects on drop.
-// 26-Nov-2026: also reconnects when the LISTEN-PROBE finds the line dead, or the
-// connection ends without an error (one restart per connection, never two).
+// Event-driven: LISTEN on a dedicated pg client (wms_ws_refresh — book arm / contract / settings, rung status,
+// strategy on/off, kill switch: migrations 108, 194). Reconnects on drop or when the LISTEN-PROBE finds it dead.
 function startListener() {
   const client = new pg.Client({
     host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432,
@@ -316,27 +333,26 @@ function startListener() {
     .then(() => client.query('LISTEN wms_ws_refresh'))
     .then(() => client.query(`LISTEN ${PROBE_CHANNEL}`))
     .then(() => {
-      console.log('[scalp-ws] LISTEN wms_ws_refresh — event-driven re-subscribe armed');
+      console.log('[scalp-ws] LISTEN wms_ws_refresh — event-driven re-read armed');
       probe = armListenProbe(client, PROBE_CHANNEL, (why) => restart('listen probe: ' + why));
       probe.tick();
-      scheduleRefresh();   // re-derive on (re)connect: recover any NOTIFY missed during a drop (D6)
+      scheduleRefresh();
     })
     .catch((e) => restart('connect failed: ' + String(e && e.message || e)));
 }
-// stale-feed watchdog window (also the coarse market-hours gate used by onTick).
-function istActiveHours() {
-  const d = new Date(Date.now() + 5.5 * 3600 * 1000);
-  if (d.getUTCDay() === 0 || d.getUTCDay() === 6) return false;
-  const m = d.getUTCHours() * 60 + d.getUTCMinutes();
-  return m >= 540 && m <= 1415;
+
+// Any watched book's market open now (calendar) — for the stale-feed watchdog.
+function anySessionOpenNow() {
+  const { sec } = ist();
+  return [...books.values()].some((b) => b.session && b.session.is_open && sec >= hmsToSec(b.session.open_time) && sec <= hmsToSec(b.session.close_time));
 }
 
-// Runtime side effects — skipped when the module is imported for tests (SCALP_WS_IMPORT_ONLY=1).
 function main() {
-  setInterval(refreshUniverse, SAFETY_REDERIVE_MS);   // slow silent-stall catch (D6); LISTEN is the instant path + reconnect re-derives
-  setInterval(rollScheduler, 30000);                  // roll-window scheduler (spec v8): Event A advance + Event B roll nudge
+  setInterval(refreshUniverse, SAFETY_REDERIVE_MS);
+  setInterval(() => { scheduler().catch((e) => console.error('[scalp-ws] scheduler:', String(e && e.message || e))); }, 15000);
+  setInterval(beat, 60000); beat();
   setInterval(() => {
-    if (state.connected && istActiveHours() && lastTickMs && (Date.now() - lastTickMs) > 120000) {
+    if (state.connected && anySessionOpenNow() && lastTickMs && (Date.now() - lastTickMs) > 120000) {
       console.log('[scalp-ws] no ticks >120s during market hours — restarting'); process.exit(1);
     }
   }, 30000);
