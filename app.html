@@ -306,8 +306,10 @@
                 });
                 if (_phoneTimer) clearTimeout(_phoneTimer);
                 if (wres.ok) {
-                    window.__priceWorkerOk();
                     const _j = await wres.json();
+                    // Green only when prices actually came back (08-Dec-2026): an empty "OK" reply kept the
+                    // time stamp green while nothing was updating.
+                    if (_j && Array.isArray(_j.d) && _j.d.some(function (x) { return x && x.v && x.v.lp > 0; })) window.__priceWorkerOk();
                     try { if (typeof wmsTrace === 'function') { const _d = (_j && _j.d) || []; wmsTrace('quotes reply HTTP ' + wres.status + ' s=' + (_j && _j.s) + ' asked=' + ((payload.symbols || []).length) + ' got=' + _d.length + ' priced=' + _d.filter(function (x) { return x && x.v && x.v.lp > 0; }).length + (_j && (_j.message || _j.error) ? ' msg=' + String(_j.message || _j.error).slice(0, 80) : '')); } } catch (_e) {}
                     return _j;
                 }

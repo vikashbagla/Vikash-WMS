@@ -3424,6 +3424,11 @@ var wmsLivePrices = {};       // shortSymbol → { lp, ch, chp, high, low, resol
 var WMS_PX_KEY = 'wms_px_cache_v1';
 window.wmsPxState = { savedAt: 0, lastLiveAt: 0 };
 function wmsPxLive(p) { return !!(p && p.lp > 0 && !p._saved); }
+// "Has this symbol ever been priced?" (live OR saved). Used only by the symbol-resolution steps (Stage 2+3),
+// which try ~28 other spellings per symbol: a saved price means the symbol already resolved earlier, so it
+// must NOT be sent through resolution again (08-Dec-2026 fix — saved prices sent every holding through it
+// on each opening, ~100 quote calls in a few seconds, and Fyers refused all price requests: HTTP 429).
+function wmsPxKnown(p) { return !!(p && p.lp > 0); }
 window.wmsPxLive = wmsPxLive;
 (function _wmsPxRestore() {
     try {
@@ -3670,7 +3675,7 @@ async function wmsFetchEquityPrices(items, forceRefresh) {
 
     // Identify unresolved items (no response or lp=0)
     var unresolved = toFetch.filter(function(it) {
-        return !wmsPxLive(wmsLivePrices[it.shortSymbol]);
+        return !wmsPxKnown(wmsLivePrices[it.shortSymbol]);
     });
 
     if (unresolved.length === 0) {
@@ -3730,6 +3735,8 @@ async function wmsFetchEquityPrices(items, forceRefresh) {
 
             try {
                 var data2 = await window.fyersCall({ action: 'quotes', symbols: candidates });
+                // Price server refused (e.g. too many requests, HTTP 429): stop trying more spellings now.
+                if (data2 && data2.s === 'error') { console.warn('wmsLivePrices: resolution stopped —', data2.code, data2.message); break; }
                 if (data2 && data2.d && data2.d.length > 0) {
                     for (var m = 0; m < data2.d.length; m++) {
                         var q = data2.d[m];
@@ -3758,7 +3765,7 @@ async function wmsFetchEquityPrices(items, forceRefresh) {
 
     // Refresh unresolved list after Stage 2
     unresolved = unresolved.filter(function(it) {
-        return !wmsPxLive(wmsLivePrices[it.shortSymbol]);
+        return !wmsPxKnown(wmsLivePrices[it.shortSymbol]);
     });
 
     // ── Stage 3: Yahoo Finance fallback ──
@@ -3802,7 +3809,7 @@ async function wmsFetchEquityPrices(items, forceRefresh) {
                             if (!yData || !yData.regularMarketPrice || yData.regularMarketPrice <= 0) return;
                             var mappedItems = yahooSymbolMap[ySym];
                             mappedItems.forEach(function(mIt) {
-                                if (wmsPxLive(wmsLivePrices[mIt.shortSymbol])) return;
+                                if (wmsPxKnown(wmsLivePrices[mIt.shortSymbol])) return;
                                 wmsLivePrices[mIt.shortSymbol] = {
                                     lp: yData.regularMarketPrice,
                                     ch: yData.regularMarketChange || 0,
@@ -4236,6 +4243,7 @@ function wmsBuildRefreshSymbols() {
  */
 async function wmsStandardRefresh(forceRefresh, opts) {
     opts = opts || {};
+    var _wmsMainGotPrices = false;   // set when the main request returns at least one price
     wmsTrace('standardRefresh start force=' + !!forceRefresh + ' token=' + !!window.fyersToken + ' ' + wmsTracePx());
     if (!window.fyersToken || !window.fyersCall) return;
     if (wmsRefreshSymbols.length === 0) return;
@@ -4269,6 +4277,7 @@ async function wmsStandardRefresh(forceRefresh, opts) {
             var data = await window.fyersCall({ action: 'quotes', symbols: fyersKeys, lean: true });
             // Live prices for the app's own list arrived → time stamp green (Phone Prices Plan v1).
             if (data && data.s !== 'error' && data.d && data.d.length) window.wmsPxState.lastLiveAt = Date.now();
+            _wmsMainGotPrices = !!(data && data.d && data.d.some(function (x) { return x && x.v && x.v.lp > 0; }));
             if (data && data.d) {
                 data.d.forEach(function(item) {
                     if (!item.v) return;
@@ -4300,12 +4309,14 @@ async function wmsStandardRefresh(forceRefresh, opts) {
     }
 
     // 3. First-load only: run Stage 2+3 resolution for unresolved equity symbols
-    if (!wmsRefreshFirstDone && !opts.mcxOnly && typeof wmsFetchEquityPrices === 'function') {
+    // Only after the main price request actually returned prices — if the price server gave nothing (busy /
+    // refused), resolving every symbol one by one would only make it worse; try again on the next refresh.
+    if (!wmsRefreshFirstDone && !opts.mcxOnly && typeof wmsFetchEquityPrices === 'function' && _wmsMainGotPrices) {
         var unresolvedEquity = [];
         wmsRefreshSymbols.forEach(function(s) {
             // Only equity (has -EQ suffix in fyersKey)
             if (s.fyersKey.indexOf('-EQ') < 0) return;
-            if (wmsPxLive(wmsLivePrices[s.cacheKey])) return;
+            if (wmsPxKnown(wmsLivePrices[s.cacheKey])) return;
             unresolvedEquity.push({ shortSymbol: s.cacheKey, securityId: null });
         });
         if (unresolvedEquity.length > 0) {
