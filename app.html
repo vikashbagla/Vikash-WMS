@@ -265,7 +265,6 @@
     // Clear the error state once the feed recovers (only touches DOM if it was red).
     window.__priceWorkerOk = function() {
         window.__priceWorkerFailSince = 0;
-        if (!window.__wmsTrLive && typeof wmsTrace === 'function') { window.__wmsTrLive = 1; wmsTrace('first live price reply'); }
         if (window.wmsPxState) window.wmsPxState.lastLiveAt = Date.now();   // live prices arrived (time stamp → green)
         if (window.__priceWorkerLastError && window.wmsAccess && !window.wmsAccess.isOwner) {
             window.__priceWorkerLastError = null; wmsViewerPriceStatus(); return;
@@ -288,7 +287,6 @@
         // still use the Supabase EF below.
         if (payload && payload.action === 'quotes') {
             if (!window.WMS_USE_PRICE_WORKER || !window.WMS_PRICE_WORKER_URL || !_wmsAuthToken) {
-                try { if (typeof wmsTrace === 'function') wmsTrace('quotes NOT SENT: sign-in pass missing=' + !_wmsAuthToken); } catch (_e) {}
                 console.error('[price] Worker path unavailable (flag/url/login missing) — NOT falling back to EF');
                 window.__priceWorkerError({ reason: 'unconfigured' });
                 return { s: 'error', code: -1, message: 'price worker unavailable', d: [] };
@@ -310,10 +308,8 @@
                     // Green only when prices actually came back (08-Dec-2026): an empty "OK" reply kept the
                     // time stamp green while nothing was updating.
                     if (_j && Array.isArray(_j.d) && _j.d.some(function (x) { return x && x.v && x.v.lp > 0; })) window.__priceWorkerOk();
-                    try { if (typeof wmsTrace === 'function') { const _d = (_j && _j.d) || []; wmsTrace('quotes reply HTTP ' + wres.status + ' s=' + (_j && _j.s) + ' asked=' + ((payload.symbols || []).length) + ' got=' + _d.length + ' priced=' + _d.filter(function (x) { return x && x.v && x.v.lp > 0; }).length + (_j && (_j.message || _j.error) ? ' msg=' + String(_j.message || _j.error).slice(0, 80) : '')); } } catch (_e) {}
                     return _j;
                 }
-                try { if (typeof wmsTrace === 'function') wmsTrace('quotes reply HTTP ' + wres.status + ' (not ok)'); } catch (_e) {}
                 // 401 because WMS's sign-in pass was refused (e.g. expired while the app was paused — not a
                 // Fyers-login problem): renew it and retry ONCE before showing red (25-Nov-2026).
                 if (wres.status === 401 && typeof wmsEnsureFreshAuth === 'function' && !payload.__authRetried
@@ -326,7 +322,6 @@
                 window.__priceWorkerError({ status: wres.status, body: body.slice(0, 200) });
                 return { s: 'error', code: wres.status, message: 'price worker error', d: [] };
             } catch (e) {
-                try { if (typeof wmsTrace === 'function') wmsTrace('quotes FAILED: ' + String(e && e.message || e).slice(0, 80)); } catch (_e) {}
                 console.error('[price] Worker call failed:', e && e.message);
                 window.__priceWorkerError({ error: String(e && e.message || e) });
                 return { s: 'error', code: -2, message: 'price worker unreachable', d: [] };
@@ -506,7 +501,6 @@
         }
         window.__wmsLoginRows = rows;
         wmsRenderLoginStatus(rows);
-        if (typeof wmsTrace === 'function') wmsTrace('login status: fyersToken=' + window.fyersToken + (rows ? '' : ' (status unreadable)'));
         // Not logged in (before 08:00 / failed login): show the nightly saved last-close prices (Phone Prices Plan v1, Phase 2).
         if (window.fyersToken === null && typeof wmsPxLoadNightly === 'function') wmsPxLoadNightly();
         console.log(window.fyersToken ? '✅ Fyers logged in today (default data account)' : '⚠️ Fyers not logged in today',
@@ -1076,7 +1070,6 @@
 
         // checkAuth is now async — must await before loading data
         var authOk = await checkAuth();
-        if (typeof wmsTrace === 'function') wmsTrace('boot: sign-in ' + (authOk ? 'ok' : 'NOT ok') + ' online=' + navigator.onLine);
         if (!authOk) return;
 
         // Access control (Phase 1): load the user's grants and gate the nav. No grants → stop.
@@ -1099,7 +1092,6 @@
         // already on the device and check with the server straight after (wms-shared.js). Off elsewhere.
         var _wmsShownFirst = false;
         try { _wmsShownFirst = (typeof wmsShowFirstPrime === 'function') && await wmsShowFirstPrime(); } catch (e) { _wmsShownFirst = false; }
-        if (typeof wmsTrace === 'function') wmsTrace('boot: device copies used=' + _wmsShownFirst);
 
         // Load all master data before activating any module
         if (!_wmsShownFirst) try {
@@ -1151,11 +1143,9 @@
         try { if (window._wmsPrefsReady) await Promise.race([window._wmsPrefsReady, new Promise(function (r) { setTimeout(r, 4000); })]); } catch (e) { console.warn('Could not load user preferences:', e); }
         if (typeof wmsIsOffline === 'function' && wmsIsOffline()) {
             window.__wmsBootedOffline = true;
-            if (typeof wmsTrace === 'function') wmsTrace('boot: OFFLINE — opening read-only from this device');
             if (typeof _wmsOfflineWatch === 'function') _wmsOfflineWatch();
             if (typeof wmsUpdateFyersTime === 'function') wmsUpdateFyersTime();
         }
-        if (typeof wmsTrace === 'function') wmsTrace('boot: preferences done');
 
         // Fade out and remove startup loader
         loaderEl.classList.add('fade-out');
@@ -1271,7 +1261,6 @@
         // and a saved preference the user can no longer access is ignored.
         var lastModule = localStorage.getItem('wms_last_module') || (window.wmsAccess.isOwner ? 'reports' : wmsAllowed[0]);
         if (lastModule === 'portfolio') lastModule = 'reports'; // migrate old preference
-        if (typeof wmsTrace === 'function') wmsTrace('boot: landing');
         if (wmsAllowed.indexOf(lastModule) === -1) lastModule = wmsAllowed[0];
 
         // Phone landing (open Trading → Portfolio) lives in the phone layer (m-trading.js, D.13.5);
