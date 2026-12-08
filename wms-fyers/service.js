@@ -309,13 +309,30 @@ function codePrint() {
   return h.digest('hex');
 }
 const BOOT_PRINT = codePrint();
+function chasingNow() {
+  const e = engine || (shadow && shadow.engine);
+  return !!e && [...e.orders.values()].some((o) => ['stage1', 'stage2', 'gap'].includes(o.phase) && !['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status));
+}
 setInterval(() => {
   const now = codePrint();
   if (!now || now === BOOT_PRINT) return;
-  const e = engine || (shadow && shadow.engine);
-  const chasing = e && [...e.orders.values()].some((o) => ['stage1', 'stage2', 'gap'].includes(o.phase) && !['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status));
-  if (chasing) return log('code_changed_waiting', {});
+  if (chasingNow()) return log('code_changed_waiting', {});
   stop('code-changed');
+}, 60000);
+
+// Daily Fyers session (fix 08-Dec: the price socket kept last night's session, Fyers expired it in the morning,
+// the feed died and a Scalp MARKET entry was refused NO_PRICE at 09:15). Every minute: if the session in the
+// database is newer than the one the price socket was opened with, stop cleanly (never mid-chase) and systemd
+// restarts the service — the start reads the new session for the price socket and restart recovery (R9.3)
+// reopens each account's order feed with it. Same approach as wms-scalp-ws ("token rotated — restarting").
+setInterval(async () => {
+  if (MODE === 'test' || !prices) return;
+  let token = null;
+  try { token = await priceSession(); } catch (_) { return; }
+  if (!token || token === prices.token) return;
+  if (chasingNow()) return log('session_rotated_waiting', {});
+  log('session_rotated', {});
+  stop('session-rotated');
 }, 60000);
 
 process.on('SIGTERM', () => stop('SIGTERM'));
