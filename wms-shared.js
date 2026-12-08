@@ -17,17 +17,6 @@
 /** Auth token — set after OAuth login, null = fall back to anon key */
 var _wmsAuthToken = null;
 
-// ── Opening trace (diagnostic, 07-Dec-2026 — phone banner jump). Records what the app does while it
-// opens (prices, views, banner figures). Tap the price time stamp (under the broker dots) to see it.
-// Records only on this device, in memory; nothing is sent anywhere. To be removed once the jump is fixed.
-var __wmsT0 = Date.now(), __wmsTraceBuf = [], __wmsTraceTail = [];
-function wmsTrace(msg) {
-    try {
-        var line = ((Date.now() - __wmsT0) / 1000).toFixed(2) + 's ' + msg;
-        if (__wmsTraceBuf.length < 200) __wmsTraceBuf.push(line);        // the opening is kept in full
-        else { __wmsTraceTail.push(line); if (__wmsTraceTail.length > 60) __wmsTraceTail.shift(); }   // then the latest 60
-    } catch (e) {}
-}
 // ── Offline (Phone Prices Plan v1, Phase 3, 07-Dec-2026) ─────────────────────────────────────────────
 // The app is offline when the phone says so (Airplane mode), when the start-up could not reach the server,
 // or in the computer test switch (app.html). Offline, it opens read-only from what is on this device.
@@ -47,7 +36,6 @@ function _wmsOfflineWatch() {
         busy = true;
         fetch(window.SUPABASE_URL + '/auth/v1/health', { headers: { apikey: window.SUPABASE_ANON_KEY } })
             .then(function () {
-                wmsTrace('back online → reopening');
                 try { if (typeof showAlert === 'function') showAlert('Back online — loading fresh data', 'info', 1500); } catch (e) {}
                 setTimeout(function () { location.reload(); }, 800);
             }, function () { busy = false; });
@@ -74,58 +62,6 @@ if (typeof window.fetch === 'function' && typeof window.addEventListener === 'fu
             return _f.apply(this, arguments);
         };
     })();
-}
-function wmsTraceCaller() {
-    try {
-        var lines = (new Error().stack || '').split('\n'), out = [];
-        for (var i = 0; i < lines.length && out.length < 4; i++) {
-            var m = lines[i].match(/at (?:async )?([\w$.<>]+)/) || lines[i].match(/^([\w$.<>]+)@/);
-            var n = m && m[1];
-            if (!n || n === 'wmsTraceCaller' || n === 'Error' || n === 'trUpdateDayPLBanner') continue;
-            out.push(n);
-        }
-        return out.join('<') || '?';
-    } catch (e) { return '?'; }
-}
-function wmsTracePx() {
-    try {
-        var sv = 0, lv = 0;
-        for (var k in wmsLivePrices) { var p = wmsLivePrices[k]; if (!p || !(p.lp > 0)) continue; if (p._saved) sv++; else lv++; }
-        return 'px live=' + lv + ' saved=' + sv;
-    } catch (e) { return 'px ?'; }
-}
-function wmsTraceShow() {
-    try {
-        var old = document.getElementById('wmsTracePanel'); if (old) { old.remove(); return; }
-        var d = document.createElement('div');
-        d.id = 'wmsTracePanel';
-        d.style.cssText = 'position:fixed;inset:8px;z-index:99999;background:#fff;color:#111;border:2px solid #0e7c8c;border-radius:8px;display:flex;flex-direction:column;font:11px/1.35 Menlo,monospace;box-shadow:0 8px 30px rgba(0,0,0,.35)';
-        var head = document.createElement('div');
-        head.style.cssText = 'display:flex;gap:8px;align-items:center;padding:8px;border-bottom:1px solid #ddd;font:600 13px system-ui';
-        head.innerHTML = '<span style="flex:1">Opening trace · ' + (window.__wmsV || '') + '</span>';
-        var cp = document.createElement('button'); cp.textContent = 'Copy';
-        var cl = document.createElement('button'); cl.textContent = 'Close';
-        [cp, cl].forEach(function (b) { b.style.cssText = 'font:600 13px system-ui;padding:6px 12px;border:1px solid #0e7c8c;border-radius:6px;background:#d3ebef;color:#0a5c68'; head.appendChild(b); });
-        var pre = document.createElement('pre');
-        pre.style.cssText = 'flex:1;overflow:auto;margin:0;padding:8px;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text';
-        pre.textContent = __wmsTraceBuf.join('\n') + (__wmsTraceTail.length ? '\n… later …\n' + __wmsTraceTail.join('\n') : '');
-        cp.onclick = function () {
-            var t = pre.textContent;
-            try { navigator.clipboard.writeText(t).then(function () { cp.textContent = 'Copied'; }, function () { cp.textContent = 'Select text'; }); }
-            catch (e) { cp.textContent = 'Select text'; }
-        };
-        cl.onclick = function () { d.remove(); };
-        d.appendChild(head); d.appendChild(pre); document.body.appendChild(d);
-    } catch (e) {}
-}
-if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
-    document.addEventListener('click', function (e) {
-        try {
-            var t = e.target;
-            if (!t || !t.closest || t.closest('a')) return;               // the broker dots keep their own taps
-            if (t.closest('#fyers-indicator')) wmsTraceShow();
-        } catch (err) {}
-    });
 }
 
 // Small per-user copies of slow-changing settings (saved views, default filters) kept on this device
@@ -892,7 +828,6 @@ function wmsShowFirstSaveSnapshot() {
 // Try to put everything in memory from the phone's own copies. Returns true only if ALL of it was
 // available and consistent; on false nothing has been changed and the normal start-up runs.
 async function wmsShowFirstPrime() {
-    wmsTrace('showFirst prime');
     if (!wmsShowFirstEnabled() || !wmsSecuritiesCacheMode() || !wmsTxnCacheMode()) return false;
     var snap = null;
     try { snap = JSON.parse(localStorage.getItem(_WMS_SNAPSHOT_KEY) || 'null'); } catch (e) { snap = null; }
@@ -924,7 +859,6 @@ async function wmsShowFirstPrime() {
 }
 // The background check: one server call; updates whatever changed and re-draws the screen if needed.
 async function wmsShowFirstVerify() {
-    wmsTrace('showFirst verify start');
     _wmsUpdatingMark(true);
     var changed = false;
     try {
@@ -3445,7 +3379,6 @@ window.wmsPxLive = wmsPxLive;
             n++;
         }
         if (n) { window.wmsPxState.savedAt = o.at; window.wmsPxState.openedWithSaved = true; }
-        wmsTrace('device prices restored n=' + n + ' savedAt=' + new Date(o.at).toTimeString().slice(0, 8));
     } catch (e) { /* no saved prices — screens load as before */ }
 })();
 var _wmsPxLastSaveAt = 0;
@@ -3517,7 +3450,6 @@ async function wmsPxLoadNightly() {
         if (!n) return false;
         st.savedAt = at;
         st.openedWithSaved = true;
-        wmsTrace('NIGHTLY last-close loaded n=' + n + ' day=' + top.price_date + ' ' + wmsTracePx());
         if (typeof wmsRefreshRender === 'function') wmsRefreshRender();
         console.log('Saved prices: loaded', n, 'last-close prices from', top.price_date);
         return true;
@@ -3545,7 +3477,6 @@ var wmsLivePriceFirstFetch = false;  // Stage 2+3 only on first load
  */
 async function wmsFetchFnoContractPrices(symbols, forceRefresh) {
     if (!symbols || symbols.length === 0) return;
-    wmsTrace('fnoContractPrices ask=' + symbols.length + ' force=' + !!forceRefresh + ' token=' + !!window.fyersToken + ' via ' + wmsTraceCaller());
     if (!window.fyersToken || !window.fyersCall) return;
 
     // Filter out already-cached symbols (unless forceRefresh)
@@ -4244,7 +4175,6 @@ function wmsBuildRefreshSymbols() {
 async function wmsStandardRefresh(forceRefresh, opts) {
     opts = opts || {};
     var _wmsMainGotPrices = false;   // set when the main request returns at least one price
-    wmsTrace('standardRefresh start force=' + !!forceRefresh + ' token=' + !!window.fyersToken + ' ' + wmsTracePx());
     if (!window.fyersToken || !window.fyersCall) return;
     if (wmsRefreshSymbols.length === 0) return;
 
@@ -4326,7 +4256,6 @@ async function wmsStandardRefresh(forceRefresh, opts) {
         wmsRefreshFirstDone = true;
     }
 
-    wmsTrace('standardRefresh fetched ' + wmsTracePx());
     // 3b. Keep the latest live prices on this device (Phone Prices Plan v1)
     if (window.wmsPxState.lastLiveAt) wmsPxSave(false);
 
@@ -4346,7 +4275,6 @@ async function wmsStandardRefresh(forceRefresh, opts) {
  * Detects which module/tab is active and renders accordingly.
  */
 function wmsRefreshRender() {
-    wmsTrace('refreshRender ' + wmsTracePx() + ' via ' + wmsTraceCaller());
     // Always update the global Fyers refresh time indicator (in app header)
     wmsUpdateFyersTime();
 
@@ -4543,7 +4471,6 @@ function _wmsTxnModalIsOpen() {
 // Re-render whatever module is currently showing transaction-derived data,
 // mirroring each module's post-write afterChange. No-op while a modal is open.
 function wmsRenderActiveModuleAfterTxn() {
-    wmsTrace('renderAfterTxn (data changed) via ' + wmsTraceCaller());
     if (_wmsTxnModalIsOpen() || _wmsTxnRenderInFlight) return;
     _wmsTxnRenderInFlight = true;
     try {
@@ -8832,16 +8759,14 @@ function wmsViewManager(cfg) {
         if (Array.isArray(cached)) {
             var prevDefault = (cached.find(function(v) { return v.is_default; }) || {}).id || null;
             var dv0 = showList(cached);
-            wmsTrace(cfg.label + ' views: from device n=' + cached.length + ' active=' + (vm.activeViewId || '-'));
             if (!vm.activeViewId) applyDefault(dv0);          // auto-apply default view on first load
             fetchViews().then(function(data) {
-                if (JSON.stringify(data) === JSON.stringify(cached)) { wmsTrace(cfg.label + ' views: DB same as device'); return; }   // unchanged — nothing to do
-                wmsTrace(cfg.label + ' views: DB CHANGED → re-apply');
+                if (JSON.stringify(data) === JSON.stringify(cached)) return;   // unchanged — nothing to do
                 wmsLocalSet(cacheKey, data);
                 var stillOnDefault = !vm.activeViewId || vm.activeViewId === prevDefault;
                 var dv1 = showList(data);
                 if (stillOnDefault) { vm.activeViewId = null; applyDefault(dv1); }
-            }).catch(function(err) { wmsTrace(cfg.label + ' views: check failed'); console.warn(cfg.label + ': views check failed (using the copy on this device):', err.message); });
+            }).catch(function(err) { console.warn(cfg.label + ': views check failed (using the copy on this device):', err.message); });
             return;
         }
 
@@ -8849,7 +8774,6 @@ function wmsViewManager(cfg) {
         try { data = await fetchViews(); wmsLocalSet(cacheKey, data); }
         catch (err) { console.warn(cfg.label + ': Failed to load views:', err.message); data = []; }
         var defaultView = showList(data);
-        wmsTrace(cfg.label + ' views: from DB (no device copy) n=' + data.length);
         // Auto-apply default view on first load
         if (!vm.activeViewId) applyDefault(defaultView);
     };

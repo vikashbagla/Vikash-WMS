@@ -160,7 +160,6 @@ function trUpdateDayPLBanner() {
     var portfolioInvested = window._trPortfolioInvested || 0;
     var portfolioTotalPL = window._trPortfolioTotalPL;
     var portfolioTotalPLPct = window._trPortfolioTotalPLPct;
-    try { if (typeof wmsTrace === 'function') wmsTrace('BANNER stocks=' + (stocksPL == null ? '-' : Math.round(stocksPL)) + ' fno=' + (fnoPL == null ? '-' : Math.round(fnoPL)) + ' fnoFilters=' + (trDefaultFnoViewFilters ? 'set' : 'NONE') + ' pfView=' + (window.trPortfolioVM && trPortfolioVM.activeViewId || '-') + ' ' + wmsTracePx() + ' via ' + wmsTraceCaller()); } catch (_e) {}
 
     // Don't show banner until at least one source has data
     if (stocksPL == null && fnoPL == null) {
@@ -551,7 +550,6 @@ async function trFnoBannerRefreshFromDefault(forceRefresh) {
     }
 
     var positions = trFnoCalcPositions(f);
-    try { if (typeof wmsTrace === 'function') { var _sv = 0, _lv = 0, _no = 0; symList.forEach(function (s) { var p = wmsLivePrices[s]; if (!p || !(p.lp > 0)) _no++; else if (p._saved) _sv++; else _lv++; }); wmsTrace('fnoBanner filters=' + (trDefaultFnoViewFilters ? 'set' : 'NONE') + ' contracts=' + symList.length + ' live=' + _lv + ' saved=' + _sv + ' none=' + _no + ' positions=' + (positions || []).length); } } catch (_e) {}
     var totDayPnl = 0, totExposure = 0;
     (positions || []).forEach(function(p) {
         totDayPnl += p.totalDayPnl || 0;
@@ -582,10 +580,8 @@ async function trLoadFnoDefaultFilters() {
     var cached = (typeof wmsLocalGet === 'function') ? wmsLocalGet('fno_default_filters') : null;
     if (cached && typeof cached === 'object') {
         trDefaultFnoViewFilters = cached;
-        if (typeof wmsTrace === 'function') wmsTrace('fno default filters: from device');
         fetchDefault().then(function (f) {
-            if (!f || JSON.stringify(f) === JSON.stringify(cached)) { if (typeof wmsTrace === 'function') wmsTrace('fno default filters: DB same'); return; }
-            if (typeof wmsTrace === 'function') wmsTrace('fno default filters: DB CHANGED');
+            if (!f || JSON.stringify(f) === JSON.stringify(cached)) return;
             wmsLocalSet('fno_default_filters', f);
             trDefaultFnoViewFilters = f;
             if (typeof trFnoBannerRefreshFromDefault === 'function') trFnoBannerRefreshFromDefault();
@@ -609,7 +605,6 @@ async function trLoadFnoDefaultFilters() {
 // ============================================================================
 
 async function initTrading() {
-    if (typeof wmsTrace === 'function') wmsTrace('initTrading start token=' + window.fyersToken + ' openedWithSaved=' + !!(window.wmsPxState && window.wmsPxState.openedWithSaved));
     showLoading(true);
     trSetupEventHandlers();
     trRestoreTab();
@@ -646,7 +641,6 @@ async function initTrading() {
         // The saved views (default view filters) load FIRST, so the very first figures on screen already use
         // your default view — no brief wrong totals while the live prices load (owner report 07-Dec-2026).
         var _wmsPxOpenSaved = !!(window.wmsPxState && window.wmsPxState.openedWithSaved);
-        if (typeof wmsTrace === 'function') wmsTrace('initTrading data loaded; openSaved=' + _wmsPxOpenSaved + ' token=' + window.fyersToken);
         if (!_wmsPxOpenSaved) await wmsStandardRefresh(false);
 
         // Load saved views (may update default view filters → banner recompute)
@@ -655,7 +649,7 @@ async function initTrading() {
         if (_wmsPxOpenSaved) {
             wmsRefreshRender();                                     // saved prices, with the views applied
             try { _wmsRefreshBusy = true; } catch (_e) {}
-            wmsStandardRefresh(false).catch(function () {}).then(function () { try { _wmsRefreshBusy = false; } catch (_e) {} if (typeof wmsTrace === 'function') wmsTrace('initTrading background live refresh done ' + wmsTracePx()); });
+            wmsStandardRefresh(false).catch(function () {}).then(function () { try { _wmsRefreshBusy = false; } catch (_e) {} });
         }
 
         // Re-init sub-modules if already loaded (pills need data that may not have been ready)
