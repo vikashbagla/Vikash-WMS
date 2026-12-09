@@ -2370,7 +2370,7 @@ function wmsMatchTagsFilter(txnTags, selectedTags, logic) {
 //   • "AT2 MS007|SCALP|PAIR …"          -> auto  (new note format)
 //   • "AT2 <digits> — booked by the engine" (old note, no family) -> use tags
 //   • anything else                     -> use tags
-// Tags counted as auto: at2, at2GS*, at2_scalp, atGS*, at_KH / at_kh*, atPair.
+// Tags counted as auto: at2, at2GS*, at2_scalp, scalp (wms-scalp, 07-Dec-2026), atGS*, at_KH / at_kh*, atPair.
 // Deliberately NOT auto: manual, at_manual, at_test, adv*, trading, yield.
 // See CONTEXT/HISTORY 2026-09-03 (trade-source markers).
 function wmsIsAutoTradeSource(txn) {
@@ -2380,6 +2380,10 @@ function wmsIsAutoTradeSource(txn) {
     var kh = notes.match(/^Katalysthive LIVE fill \(([^)]*)\)/i);
     if (kh) return kh[1].toLowerCase().indexOf('manual') < 0;
     if (/^Backfill: Katalysthive LIVE fill/i.test(notes)) return true;
+
+    // Rebuilt scalp engine `wms-scalp` (07-Dec-2026): notes "Scalp entry · …", "Scalp take-profit · …",
+    // "Scalp close · …", "Scalp roll exit · …"; tag `scalp` (fallback below).
+    if (/^Scalp (entry|take-profit|close|roll)\b/.test(notes)) return true;
 
     if (/booked by the engine/i.test(notes)) {
         if (/^AT2\s+MANUAL\b/i.test(notes)) return false;
@@ -2398,7 +2402,8 @@ function wmsTagsLookAuto(tags) {
         return /^at2(gs|_scalp|$|_|gs)/.test(t)   // at2, at2gs, at2gs_advna, at2_scalp
             || /^atgs/.test(t)                    // atgs, atgs_advna (old GS)
             || /^at_?kh/.test(t)                  // at_kh, at_kh_sh_v1
-            || /^atpair/.test(t);                 // atpair
+            || /^atpair/.test(t)                  // atpair
+            || t === 'scalp';                     // rebuilt scalp engine wms-scalp (07-Dec-2026)
     });
 }
 
