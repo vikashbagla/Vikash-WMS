@@ -25,7 +25,7 @@ import http from 'node:http';
 import pg from 'pg';
 import fyers from 'fyers-api-v3';
 const { fyersDataSocket } = fyers;
-import { decidePoke, bookPokeState, tickWindowOpen, decideSessionPokes, hmsToSec } from './scalp-poke.js';
+import { decidePoke, bookPokeState, tickWindowOpen, decideSessionPokes, hmsToSec, decideOldPaperPoke } from './scalp-poke.js';
 
 const FYERS_APP_ID      = process.env.FYERS_APP_ID;
 const SUPABASE_URL      = process.env.SUPABASE_URL;
@@ -72,7 +72,7 @@ async function universe() {
   return { token: u.token || null, killSwitch: !!u.kill_switch, books: Array.isArray(u.books) ? u.books : [] };
 }
 
-const symbolsOf = () => [...new Set([...books.values()].map((b) => b.symbol).filter(Boolean))];
+const symbolsOf = () => [...new Set([...books.values()].flatMap((b) => [b.symbol, b.oldSymbol]).filter(Boolean))];   // + a paper book's old contract on roll day (mig 203)
 
 // Reconcile books + the live subscription WITHOUT a restart; a book that stays keeps its poke memory.
 function applyBooks(list) {
@@ -147,10 +147,19 @@ function evaluate(bookIds) {
   const crossed = [];
   for (const id of bookIds) {
     const st = books.get(id); if (!st || st.inFlight) continue;
-    const price = lastPrice.get(st.symbol); if (!(price > 0)) continue;
-    const d = decidePoke(st, price, now, FIRST_ENTRY_COOLDOWN_MS, tickWindowOpen(st.session, sec));
+    const price = lastPrice.get(st.symbol); if (!(price > 0) && !(st.oldSymbol && lastPrice.get(st.oldSymbol) > 0)) continue;
+    const open = tickWindowOpen(st.session, sec);
+    const d = price > 0 ? decidePoke(st, price, now, FIRST_ENTRY_COOLDOWN_MS, open) : { poke: false };
     if (d.set) Object.assign(st, d.set);
-    if (d.poke) crossed.push(d.why === 'parked-near' ? { book_id: id, price, reason: 'near_parked' } : { book_id: id, price });
+    // roll day, paper: a target on the OLD contract reached at the old contract's price (§3.8 1.2, mig 203)
+    const oldPrice = st.oldSymbol ? lastPrice.get(st.oldSymbol) : undefined;
+    const o = decideOldPaperPoke(st, oldPrice, open);
+    if (o.set) Object.assign(st, o.set);
+    if (d.poke || o.poke) {
+      const x = d.poke && d.why === 'parked-near' ? { book_id: id, price, reason: 'near_parked' } : { book_id: id, price };
+      if (o.poke) x.old_price = oldPrice;
+      crossed.push(x);
+    }
   }
   if (crossed.length) pokeBooks(crossed);
 }
@@ -161,7 +170,7 @@ function onTick(msg) {
   if (!Number.isFinite(price) || price <= 0) return;
   lastPrice.set(msg.symbol, price);
   state.ticks++; lastTickMs = Date.now();
-  evaluate([...books.values()].filter((b) => b.symbol === msg.symbol).map((b) => b.bookId));
+  evaluate([...books.values()].filter((b) => b.symbol === msg.symbol || b.oldSymbol === msg.symbol).map((b) => b.bookId));
 }
 
 // ── the clock: session open, Event A, the roll (every 15 s) ─────────────────────────────────

@@ -126,6 +126,9 @@ export function bookPokeState(b, prev = {}) {
     trigger: num(b.arm), armEpoch: num(b.arm_epoch), firstEntry: !!b.first_entry,
     rearm: num(b.rearm_trigger), target: b.mode === 'paper' ? num(b.paper_target) : null,
     parkedNear: b.mode === 'live' ? num(b.parked_near) : null,
+    // roll day, PAPER books (09-Dec-2026, Redo §3.8 1.2, mig 203): the nearest target of rungs still on the OLD contract
+    oldSymbol: b.mode === 'paper' && b.paper_old ? (b.paper_old.symbol || null) : null,
+    oldTarget: b.mode === 'paper' && b.paper_old ? num(b.paper_old.target) : null,
     session: b.session || null, rollMin: hhmmToMin(b.roll_time),
   };
 }
@@ -158,4 +161,15 @@ export function decideSessionPokes(st, todayIst, secNow, startedSec, startedDay)
   if (secNow >= o && st.bellDay !== todayIst) { out.bell = true; out.set.bellDay = todayIst; }
   if (secNow >= o + ENTRY_DELAY_S && st.entriesDay !== todayIst) { out.entries = true; out.set.entriesDay = todayIst; }
   return out;
+}
+
+/** Roll day, PAPER books only (Redo §3.8 1.2 — each paper target checked against its OWN contract's price; 09-Dec-2026,
+ *  mig 203). Between 08:30 (the book moved to the new contract) and the roll, rungs still on the old contract have no
+ *  order anywhere, so the driver watches the old contract's price for the nearest of their targets. One poke per
+ *  target level (de-duped on lastOldTarget); the next old rung's target re-arms it. Market hours only. */
+export function decideOldPaperPoke(st, oldPrice, inHours) {
+  if (!inHours || st.mode !== 'paper' || st.oldTarget == null || !(oldPrice > 0)) return { poke: false };
+  const hit = st.direction === 'short' ? oldPrice <= st.oldTarget : oldPrice >= st.oldTarget;
+  if (hit && st.lastOldTarget !== st.oldTarget) return { poke: true, set: { lastOldTarget: st.oldTarget } };
+  return { poke: false };
 }
