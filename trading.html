@@ -449,7 +449,12 @@
    plain. Symbol (underlying) rows are NOT tinted; contract rows are tinted only
    when the WHOLE position is auto-sourced, and individual legs by their own
    opening trade. */
-.trFno-auto td:nth-child(n+3) { background-color: rgba(13, 148, 136, 0.04); }
+.trFno-auto td:nth-child(n+3) { background-color: rgba(13, 148, 136, 0.08); }
+/* per strategy (09-Dec-2026): MS007 teal · Scalp amber · Katalysthive purple · Pairs blue; other engine trades keep teal */
+.trFno-fam-ms007 td:nth-child(n+3) { background-color: rgba(13, 148, 136, 0.08); }
+.trFno-fam-scalp td:nth-child(n+3) { background-color: rgba(217, 119, 6, 0.10); }
+.trFno-fam-kh td:nth-child(n+3)    { background-color: rgba(124, 58, 237, 0.08); }
+.trFno-fam-pair td:nth-child(n+3)  { background-color: rgba(37, 99, 235, 0.08); }
 .trFno-detail-row:not(.trFno-detail-open) td span { color: #a0aec0 !important; }
 .trFno-total-row { background: #edf2f7; border-bottom: 2px solid #cbd5e0; }
 .trFno-total-row td { padding: 8px 8px; font-size: 12px; font-weight: 600; background: #edf2f7; }

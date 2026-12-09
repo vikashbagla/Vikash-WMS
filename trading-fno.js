@@ -502,7 +502,8 @@ function trFnoCalcPositions(filtersOverride) {
                     var dp = wmsCalcFnoClosedTodayPnl(gain.qty, rowIsShort, openerDate, openerPpu, closerPpu, contractCache, todayStr);
                     if (dp !== 0) mRow.dayPnl = dp;
                 }
-                mRow._auto = wmsIsAutoTradeSource(_byId[rowIsShort ? gain.sellTxnId : gain.buyTxnId] || _byId[gain.buyTxnId] || _byId[gain.sellTxnId]);
+                mRow._fam = wmsTradeSourceFamily(_byId[rowIsShort ? gain.sellTxnId : gain.buyTxnId] || _byId[gain.buyTxnId] || _byId[gain.sellTxnId]);
+                mRow._auto = mRow._fam !== null;
                 matchedRows.push(mRow);
             });
 
@@ -537,7 +538,8 @@ function trFnoCalcPositions(filtersOverride) {
                     var tradePrice = lotIsShort ? row.sellAvg  : row.buyAvg;
                     var dpO = wmsCalcFnoDayPnl(absQty, lotIsShort, tradeDate, tradePrice, contractCache);
                     if (dpO !== 0) row.dayPnl = dpO;
-                    row._auto = wmsIsAutoTradeSource(_byId[lot.txnId]);
+                    row._fam = wmsTradeSourceFamily(_byId[lot.txnId]);
+                    row._auto = row._fam !== null;
                     matchedRows.push(row);
                 });
             });
@@ -615,7 +617,8 @@ function trFnoCalcPositions(filtersOverride) {
                 totalQty: totalQty, totalBuyAmt: totalBuyAmt, totalSellAmt: totalSellAmt,
                 totalPnl: totalPnl, openQty: openQty, openCost: openCost,
                 unrealisedPnl: unrealisedPnl, dayPnl: dayPnl,
-                autoAll: g.txns.length > 0 && g.txns.every(wmsIsAutoTradeSource)
+                autoAll: g.txns.length > 0 && g.txns.every(wmsIsAutoTradeSource),
+                famAll: trFnoCommonFamily(g.txns)   // one strategy for the whole position → its tint (09-Dec-2026)
             });
         });
 
@@ -1066,7 +1069,7 @@ function trFnoRenderGrouped(positions) {
                 var cgSellPrice = (cg.isShort && cgAvgPrice) ? cgAvgPrice : '';
 
                 // Sub-group header row (clickable to expand detail rows)
-                html += '<tr class="trFno-detail-header trFno-group-row ra-row' + (cg.autoAll ? ' trFno-auto' : '') + '" data-ra-key="grp|' + wmsEsc(groupKey) + '" data-fno-group="' + wmsEsc(groupKey) + '">' +
+                html += '<tr class="trFno-detail-header trFno-group-row ra-row' + (cg.autoAll ? ' trFno-auto' + (cg.famAll ? ' trFno-fam-' + cg.famAll : '') : '') + '" data-ra-key="grp|' + wmsEsc(groupKey) + '" data-fno-group="' + wmsEsc(groupKey) + '">' +
                     '<td style="padding-left:24px;">' + wmsEsc(cg.groupLabel) + '</td>' +
                     '<td>' + wmsEsc(cg.contractLabel) + shortLabel + '</td>' +
                     '<td class="text-right">' + formatQuantity(cg.openQty) + '</td>' +
@@ -1151,7 +1154,7 @@ function trFnoRenderFlat(positions) {
         var isOpen = r.type === 'open';
         var rowClass = 'trFno-detail-row';
         if (isOpen) rowClass += ' trFno-detail-open';
-        if (r._auto) rowClass += ' trFno-auto';
+        if (r._auto) rowClass += ' trFno-auto trFno-fam-' + r._fam;
 
         var buyDateHtml = r.buyDate ? formatDate(r.buyDate) : '-';
         var sellDateHtml = r.sellDate ? formatDate(r.sellDate) : '-';
@@ -1222,11 +1225,19 @@ function trFnoRenderFlat(positions) {
 // Cols: Underlying | Contract | Qty | Buy Date | Buy Price | Sell Date | Sell Price | Exposure | Realised | Unrealised | Net
 // ============================================================================
 
+/** The one strategy family shared by every trade of a position, or null (09-Dec-2026 — per-strategy tints). */
+function trFnoCommonFamily(txns) {
+    if (!txns || !txns.length) return null;
+    var f = wmsTradeSourceFamily(txns[0]);
+    for (var i = 1; i < txns.length; i++) if (wmsTradeSourceFamily(txns[i]) !== f) return null;
+    return f;
+}
+
 function trFnoRenderDetailRow(r, cg) {
     var isOpen = r.type === 'open';
     var rowClass = 'trFno-detail-row';
     if (isOpen) rowClass += ' trFno-detail-open';
-    if (r._auto) rowClass += ' trFno-auto';   // auto-trading-module trade tint
+    if (r._auto) rowClass += ' trFno-auto trFno-fam-' + r._fam;   // auto-trading-module trade tint, per strategy (09-Dec-2026)
 
     var buyDateHtml = r.buyDate ? formatDate(r.buyDate) : '-';
     var sellDateHtml = r.sellDate ? formatDate(r.sellDate) : '-';
