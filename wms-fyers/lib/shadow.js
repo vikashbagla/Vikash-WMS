@@ -28,6 +28,7 @@ class Shadow {
     this.byLiveId = new Map();      // live row id → shadow row
     this.byLiveBrokerId = new Map(); // live broker order id → shadow row
     this.stats = { seen: 0, replayed: 0, compared: 0 };
+    this.firstQuote = new Map();    // symbol → live row id waiting for its first new quote (log only)
   }
 
   write(kind, data) {
@@ -62,6 +63,8 @@ class Shadow {
 
   /** A quote from the live price feed: feeds both the engine and the paper book. */
   onQuote(symbol, q) {
+    const waiting = this.firstQuote.get(symbol);
+    if (waiting) { this.firstQuote.delete(symbol); this.write('first_quote', { id: waiting, symbol, ...quoteView(q) }); }
     this.paper.setQuote(symbol, q);
     this.engine.onQuote(symbol, q);
   }
@@ -94,9 +97,27 @@ class Shadow {
     this.byLiveId.set(r.id, row);
     this.stats.replayed += 1;
     this.write('live_row', { id: r.id, source: r.signal_source, leg: r.leg_role, symbol: p.symbol, type, side: row.payload.side, lots, trigger: row.payload.trigger ?? null });
+    // check 09-Dec (Build Plan 2.6.6): log the quote already in hand and the first new quote, with Fyers' own feed
+    // time, so a stale price (the same 160,061 on 07-Dec and 08-Dec) can be seen
+    const held = this.paper.quotes.get(p.symbol);
+    this.write('quote_at_row', { id: r.id, symbol: p.symbol, ...(held ? quoteView(held) : { none: true }) });
+    this.firstQuote.set(p.symbol, r.id);
     this.engine.handle(row);
     setTimeout(() => this._learnBrokerId(r.id), 10000).unref?.();
-    setTimeout(() => this._compare(r.id), 10 * 60000).unref?.();
+    this._watchUntilDone(r.id, Date.now());
+  }
+
+  /** Fix 09-Dec (Build Plan 2.6.5): compare when the live order FINISHES (filled, cancelled, rejected, expired),
+   *  not once at 10 minutes — a stop that triggers hours later was never compared. First look at 10 minutes,
+   *  then every 5 minutes (one read of the row each), for at most 24 hours; a last compare at 24 h either way. */
+  _watchUntilDone(id, startedAt) {
+    const look = async () => {
+      let r; try { r = (await this.gate.peek(id)).row; } catch (_) { r = null; }
+      const done = r && FINAL.has(String(r.broker_status || '').toUpperCase());
+      if (done || Date.now() - startedAt >= 24 * 3600e3) return this._compare(id, r, done ? 'finished' : 'still_open_24h');
+      setTimeout(look, 5 * 60000).unref?.();
+    };
+    setTimeout(look, 10 * 60000).unref?.();
   }
 
   async _learnBrokerId(id) {
@@ -117,19 +138,22 @@ class Shadow {
   }
 
   /** Ten minutes after the live row: log its real fill next to the paper fill. */
-  async _compare(id) {
-    let r; try { r = (await this.gate.peek(id)).row; } catch (_) { return; }
+  async _compare(id, row, why) {
+    let r = row; if (!r) { try { r = (await this.gate.peek(id)).row; } catch (_) { return; } }
     const o = this.engine.orders.get(id);
     if (!r || !o) return;
     this.stats.compared += 1;
     this.write('compare', {
-      id, symbol: o.symbol, side: o.side, trigger: o.trigger,
+      id, why, symbol: o.symbol, side: o.side, trigger: o.trigger,
       live: { status: r.broker_status, filled: r.filled_qty, avg: r.avg_fill_price },
       paper: { status: o.status, filled_lots: o.filled, avg: o.avg, moves: o.moves, start: o.start, last_limit: o.limit },
     });
   }
 }
 
+const FINAL = new Set(['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED']);
+const quoteView = (q) => ({ bid: q.bid ?? null, ask: q.ask ?? null, last: q.last ?? null, feed_time: q.feed_time ?? null,
+  feed_age_s: q.feed_time ? Math.round(Date.now() / 1000 - q.feed_time) : null });
 const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
 
 module.exports = { Shadow, realClock };

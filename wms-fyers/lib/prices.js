@@ -35,6 +35,7 @@ class FyersPrices {
       bid: num(m.bid_price),
       ask: num(m.ask_price),
       band: (num(m.lower_ckt) && num(m.upper_ckt)) ? { low: num(m.lower_ckt), high: num(m.upper_ckt) } : undefined,
+      feed_time: num(m.exch_feed_time) || num(m.last_traded_time),   // Fyers' own time of the quote (seconds) — logged by the shadow
     };
     this.onQuote(m.symbol, q);
   }
