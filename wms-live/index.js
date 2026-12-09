@@ -183,7 +183,7 @@ const brokerOrderIdToCommandId = new Map();   // broker_order_id → command_id
 // that id is registered, replay it. Last event wins — Fyers sends PENDING then
 // FILLED, and the terminal one is the one that matters.
 const pendingWsEvents = new Map();   // broker_order_id → { fields, at }
-const PENDING_WS_EVENT_TTL_MS = 60_000;
+const PENDING_WS_EVENT_TTL_MS = 120_000;   // 09-Dec-2026: above EXTERNAL_FORWARD_DELAY_MS (60 s), so a waiting fill is never dropped early
 let totalWsEventsBuffered = 0;
 let totalWsEventsReplayed = 0;
 
@@ -237,7 +237,10 @@ function registerBrokerOrder(brokerOrderId, commandId) {
 // so git is the enable lever. Kill switch = set BOOK_EXTERNAL_FILLS=false in the
 // droplet .env, or revert this commit (auto-deploys within ~60s).
 const BOOK_EXTERNAL_FILLS       = String(process.env.BOOK_EXTERNAL_FILLS ?? 'true').toLowerCase() !== 'false';
-const EXTERNAL_FORWARD_DELAY_MS = Number(process.env.EXTERNAL_FORWARD_DELAY_MS) || 20_000;
+// 09-Dec-2026: 20 s → 60 s. cmd-complete now checks the filled order numbers against
+// WMS's own order list before importing; a fired Scalp take-profit's number lands on
+// that list a few seconds after it fires, so the longer wait keeps that check safe.
+const EXTERNAL_FORWARD_DELAY_MS = Number(process.env.EXTERNAL_FORWARD_DELAY_MS) || 60_000;
 let totalExternalFillsForwarded = 0;
 
 // 2026-07-20 — the WS event is now ONLY A TRIGGER. We do not parse it for booking.
@@ -263,13 +266,15 @@ let totalExternalFillsForwarded = 0;
 // read-then-write overlap risk.
 let lastExternalTriggerAt   = 0;
 let externalTriggerPending  = false;
+const externalTriggerIds    = new Set();   // 09-Dec-2026: every filled order number waiting for the next trigger
 const EXTERNAL_TRIGGER_MIN_GAP_MS = Number(process.env.EXTERNAL_TRIGGER_MIN_GAP_MS) || 60_000;
 
-async function triggerTradebookImport(sampleOrderId) {
+async function triggerTradebookImport(sampleOrderId, orderIds) {
   await callCmdComplete({
     external_fill_trigger: {
-      broker_order_id: sampleOrderId,          // for the log trail only — NOT used to book
-      detected_at:     new Date().toISOString(),
+      broker_order_id:  sampleOrderId,         // for the log trail only — NOT used to book
+      broker_order_ids: orderIds,              // 09-Dec-2026: cmd-complete skips the import when all are WMS orders (e.g. Scalp's)
+      detected_at:      new Date().toISOString(),
     },
   });
   totalExternalFillsForwarded++;
@@ -281,8 +286,11 @@ function maybeFireExternalTrigger(sampleOrderId) {
   if (Date.now() - lastExternalTriggerAt < EXTERNAL_TRIGGER_MIN_GAP_MS) return;  // too soon — a later sweep retries
   externalTriggerPending = false;
   lastExternalTriggerAt  = Date.now();
-  triggerTradebookImport(sampleOrderId).catch((e) => {
+  const orderIds = [...externalTriggerIds];
+  externalTriggerIds.clear();
+  triggerTradebookImport(sampleOrderId ?? orderIds[0] ?? null, orderIds).catch((e) => {
     externalTriggerPending = true;    // put it back; the next sweep retries. 23:55 is the backstop.
+    for (const x of orderIds) externalTriggerIds.add(x);
     console.error('[external-fill] trigger failed:', e.message);
   });
 }
@@ -301,6 +309,7 @@ function sweepExternalFills() {
       pendingWsEvents.delete(id);                                                       // consume it either way
       if (!isFill) continue;                                                            // nothing to book (unfilled / cancelled)
       externalTriggerPending = true;
+      externalTriggerIds.add(id);
       if (!sampleId) sampleId = id;
     }
   }
