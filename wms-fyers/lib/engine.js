@@ -629,9 +629,14 @@ class Engine {
   }
 
   async _quoteFor(o) {
-    for (let i = 0; i < 50; i++) {                                   // up to ~5 s for a first tick
+    // up to ~5 s for a first tick; up to ~15 s while the price socket is reconnecting (fix 09-Dec: Fyers closes a
+    // price socket with no data for ~2 min and it reconnects in ~5 s — an order arriving then must not be refused)
+    const feedUp = typeof this.priceFeedUp === 'function' ? this.priceFeedUp : () => true;
+    for (let i = 0, upFor = 0; i < 150; i++) {                      // upFor: 100-ms steps with the socket connected
       const q = this.quotes.get(o.symbol);
       if (q && (q.bid != null || q.ask != null || q.last != null)) return q;
+      upFor = feedUp() ? upFor + 1 : 0;
+      if (upFor > 50) break;                                         // connected ~5 s and still no tick
       await this.clock.sleep(100);
     }
     throw new T.RefuseBeforeSend('NO_PRICE', 'no live price for this contract — managed market not sent');

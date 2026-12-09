@@ -161,6 +161,7 @@ async function gapFill(account) {                         // R7.4: read the book
 
 function makeEngine() {
   return new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions,
+    priceFeedUp: () => !!(prices && prices.connected),
     foreignOrders: process.env.WMS_FYERS_FOREIGN === 'nudge' ? 'nudge' : 'ignore',   // parallel run with wms-live
     bandWaitMs: 2000,                                                                  // day's band before the first send (T3, 07-Dec)
     pacer: new Pacer({ clock: realClock, onHigh: (a, k) => gate.call('alert', { event: { code: 'RATE_HIGH', account: a, text: `Order calls above 80% of the budget (${k.sec}/s, ${k.min}/min)` } }).catch(() => {}) }),
@@ -263,7 +264,9 @@ function beatState() {
   const okAt = st && st.probe && st.probe.okAt;
   const listen = { ok: !!(st && st.connected && okAt && Date.now() - okAt < 180000), ok_at: okAt ? new Date(okAt).toISOString() : null,
     checks: st && st.probe ? st.probe.checks : 0, reconnects: st ? st.reconnects : 0, last_fail: st ? st.lastFail : null };
-  const priceUp = !!(h.price_feed && h.price_feed.connected);
+  // a reconnect of a few seconds is not an outage (fix 09-Dec: Fyers drops a price socket with no data every ~2 min
+  // and it is back in ~5 s); 'down' only after 30 s down without a break
+  const priceUp = !!(prices && (prices.connected || (prices.downSince && Date.now() - prices.downSince < 30000)));
   const feeds = Object.values(h.order_feeds);
   // an account's order feed opens on its first claim (ensureFeed); live with no account yet = idle, not down
   // (owner 07-Dec, go-live night). Once any feed exists, every feed must be open.

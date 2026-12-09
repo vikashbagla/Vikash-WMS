@@ -10,19 +10,20 @@ class FyersPrices {
     Object.assign(this, { appId, token, fyersDataSocket, logPath, onQuote, onState, log });
     this.symbols = new Set();
     this.connected = false;
+    this.downSince = Date.now();               // null while connected
     this.ticks = 0;
   }
 
   start() {
     this.socket = this.fyersDataSocket.getInstance(`${this.appId}:${this.token}`, this.logPath);
     this.socket.on('connect', () => {
-      this.connected = true; this.onState('up');
+      this.connected = true; this.downSince = null; this.onState('up');
       if (this.symbols.size) this.socket.subscribe([...this.symbols]);
       try { this.socket.autoreconnect(6); } catch (_) {}
     });
     this.socket.on('message', (m) => this._tick(m));
     this.socket.on('error', (e) => { this.log('price_feed_error', { err: typeof e === 'string' ? e : JSON.stringify(e) }); });
-    this.socket.on('close', () => { this.connected = false; this.onState('down'); });
+    this.socket.on('close', () => { this.connected = false; this.downSince = Date.now(); this.onState('down'); });
     this.socket.connect();
   }
 
