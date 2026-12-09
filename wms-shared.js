@@ -2370,7 +2370,7 @@ function wmsMatchTagsFilter(txnTags, selectedTags, logic) {
 //   • "AT2 MS007|SCALP|PAIR …"          -> auto  (new note format)
 //   • "AT2 <digits> — booked by the engine" (old note, no family) -> use tags
 //   • anything else                     -> use tags
-// Tags counted as auto: at2, at2GS*, at2_scalp, scalp (wms-scalp, 07-Dec-2026), atGS*, at_KH / at_kh*, atPair.
+// Tags counted as auto: at2, at2_*, at2GS*, atGS*, ms007*, scalp*, at_KH / at_kh*, atPair (any case). Owner 09-Dec-2026: ms007* and scalp* are strategy trades.
 // wmsTradeSourceFamily (below) also says WHICH strategy — used for per-strategy row tints.
 // Deliberately NOT auto: manual, at_manual, at_test, adv*, trading, yield.
 // See CONTEXT/HISTORY 2026-09-03 (trade-source markers).
@@ -2415,8 +2415,8 @@ function wmsTagsFamily(tags) {
     var fam = null;
     tags.some(function(t) {
         t = String(t || '').toLowerCase();
-        if (t === 'scalp' || t === 'at2_scalp') fam = 'scalp';       // wms-scalp (07-Dec-2026) / old at2-scalp
-        else if (/^at2gs/.test(t) || /^atgs/.test(t)) fam = 'ms007'; // at2gs, at2gs_advna, atgs (old GS)
+        if (/^scalp/.test(t) || t === 'at2_scalp') fam = 'scalp';   // scalp* — wms-scalp (07-Dec-2026) / old at2-scalp (owner, 09-Dec)
+        else if (/^ms007/.test(t) || /^at2gs/.test(t) || /^atgs/.test(t)) fam = 'ms007'; // ms007* (e.g. MS007_Silver), at2gs*, atgs* (old GS)
         else if (/^at_?kh/.test(t)) fam = 'kh';                       // at_kh, at_kh_sh_v1
         else if (/^atpair/.test(t)) fam = 'pair';                     // atpair
         return fam !== null;
