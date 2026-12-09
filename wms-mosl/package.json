@@ -1,8 +1,8 @@
 {
   "name": "wms-mosl",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "WMS MOSL order service (Order Service Rulebook v4). Starter build: idle \u2014 no MOSL calls, no orders, no database writes.",
+  "description": "WMS MOSL order service (Order Service Rulebook v4). 0.2.0: no orders \u2014 runs the no-order tests of test campaign 2.",
   "main": "service.js",
   "engines": {
     "node": ">=22.0.0"

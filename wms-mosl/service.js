@@ -1,9 +1,10 @@
 // wms-mosl — the MOSL order service (Order Service Rulebook v4; MOSL Order Build Plan v3).
 //
-// STARTER BUILD (0.1.0, 09-Dec-2026): installed early so later code reaches the Droplet by itself
-// (the auto-deploy pulls `dev`; this service restarts on its own code change, as wms-fyers does).
-// This version is IDLE: no MOSL calls, no orders, no database writes. It only answers its health page.
-// The MOSL connection piece and test mode come next (MOSL Plan tracker 2.1.1).
+// 0.2.0 (09-Dec-2026): still no orders. Runs the NO-ORDER tests of test campaign 2 listed in run.json
+// (MOSL Plan 2.2–2.6, owner's OK 09-Dec): login, contract lists, market-data feed, connections, session
+// life — findings recorded in the test area (osr_test.gate_events, code mosl_…). No order path exists in
+// this version (lib/mosl.js allows only login / report / book calls). Installed 0.1.0 09-Dec; later code
+// arrives by the auto-deploy and the service restarts itself on its own code change.
 //
 // Packages: the same exact versions as wms-fyers (dotenv, pg, ws, fyers-api-v3 — the last for the
 // Fyers price-feed fallback, MOSL Plan D1). They are installed once by deploy/install.sh; new code must
@@ -21,9 +22,11 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 
 const VERSION = 'wms-mosl/' + require('./package.json').version;
-const MODE = (process.env.WMS_MOSL_MODE || 'idle').toLowerCase();
+const MODE = (process.env.WMS_MOSL_MODE || 'idle').toLowerCase();   // idle = no orders
 const PORT = Number(process.env.WMS_MOSL_PORT) || 3011;
 const STARTED = Date.now();
+const LOG_DIR = process.env.WMS_MOSL_LOG_DIR || path.join(__dirname, 'logs');
+const CFG = { supabaseUrl: process.env.SUPABASE_URL, anonKey: process.env.SUPABASE_ANON_KEY, hmacSecret: process.env.WMS_LIVE_HMAC_SECRET };
 
 function log(event, data) { console.log(JSON.stringify({ at: new Date().toISOString(), service: 'wms-mosl', event, ...(data || {}) })); }
 
@@ -58,3 +61,9 @@ process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 
 server.listen(PORT, '127.0.0.1', () => log('started', { version: VERSION, mode: MODE, port: PORT }));
+
+// no-order tests (run.json); skipped without settings (e.g. the unit test) or when the plan has expired
+let plan = null; try { plan = JSON.parse(fs.readFileSync(path.join(__dirname, 'run.json'), 'utf8')); } catch (_) {}
+if (plan && CFG.supabaseUrl && CFG.hmacSecret) {
+  setTimeout(() => require('./probes/run').runAll({ cfg: CFG, logDir: LOG_DIR, plan, log }).catch((e) => log('probes_failed', { error: String(e.message).slice(0, 200) })), 20000);
+}

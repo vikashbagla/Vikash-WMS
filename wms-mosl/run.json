@@ -1,0 +1,7 @@
+{
+  "run_id": "2026-12-09-noorder-1",
+  "login_key": "VEINS",
+  "until": "2026-12-13T18:30:00Z",
+  "probes": ["T10", "T1", "T2", "T3"],
+  "note": "MOSL Plan 2.2–2.6, owner's OK 09-Dec-2026: no-order tests only (login, contract lists, prices, connections)."
+}
