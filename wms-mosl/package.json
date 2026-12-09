@@ -1,0 +1,20 @@
+{
+  "name": "wms-mosl",
+  "version": "0.1.0",
+  "private": true,
+  "description": "WMS MOSL order service (Order Service Rulebook v4). Starter build: idle \u2014 no MOSL calls, no orders, no database writes.",
+  "main": "service.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node service.js",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "dotenv": "16.6.1",
+    "fyers-api-v3": "2.1.0",
+    "pg": "8.21.0",
+    "ws": "8.21.0"
+  }
+}
