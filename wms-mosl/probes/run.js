@@ -23,7 +23,7 @@ function expiryOf(row) {
   const m = /(\d{1,2})-([A-Za-z]{3})-(\d{4})/.exec(String(row.scripname || '') + ' ' + String(row.expirydate || ''));
   return m && MON[m[2].toUpperCase()] != null ? Date.UTC(+m[3], MON[m[2].toUpperCase()], +m[1]) : null;
 }
-const isFut = (r) => /FUT/i.test(String(r.instrumentname || ''));
+const isFut = (r) => /^FUT/i.test(String(r.instrumentname || ''));   // FUTCOM / FUTIDX / FUTSTK — not OPTFUT (options on futures)
 
 // ── T10 contract lists ────────────────────────────────────────────────────────────────────────
 async function t10(cfg, ctx, out, recordIt = true) {
@@ -42,8 +42,8 @@ async function t10(cfg, ctx, out, recordIt = true) {
       by_instrument: byInstr, with_isin: withIsin, sample: rows.slice(0, 3) });
     // compact rows for the trial match (done on the database side): futures for MCX / NSEFO, equity for NSE / BSE
     const pick = (ex === 'MCX' || ex === 'NSEFO')
-      ? rows.filter(isFut).map((x) => [x.scripcode, x.scripshortname, x.scripname, x.expirydate, x.marketlot, x.instrumentname, x.ticksize])
-      : rows.filter((x) => String(x.scripisinno || '').trim().length === 12).map((x) => [x.scripcode, String(x.scripisinno).trim(), x.scripshortname, x.marketlot, x.instrumentname, x.ticksize]);
+      ? rows.filter(isFut).map((x) => [x.scripcode, x.scripshortname, x.scripname, x.expirydate, x.marketlot, x.instrumentname, x.ticksize, x.maxqtyperorder])
+      : rows.filter((x) => String(x.scripisinno || '').trim().length === 12).map((x) => [x.scripcode, String(x.scripisinno).trim(), x.scripshortname, x.marketlot, x.instrumentname, x.ticksize, x.maxqtyperorder]);
     for (let i = 0; i < pick.length; i += 1500) {
       await record(cfg, 'mosl_T10_rows', { exchange: ex, part: i / 1500 + 1, parts: Math.ceil(pick.length / 1500), rows: pick.slice(i, i + 1500) });
     }
