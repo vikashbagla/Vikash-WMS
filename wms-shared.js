@@ -2371,41 +2371,60 @@ function wmsMatchTagsFilter(txnTags, selectedTags, logic) {
 //   • "AT2 <digits> — booked by the engine" (old note, no family) -> use tags
 //   • anything else                     -> use tags
 // Tags counted as auto: at2, at2GS*, at2_scalp, scalp (wms-scalp, 07-Dec-2026), atGS*, at_KH / at_kh*, atPair.
+// wmsTradeSourceFamily (below) also says WHICH strategy — used for per-strategy row tints.
 // Deliberately NOT auto: manual, at_manual, at_test, adv*, trading, yield.
 // See CONTEXT/HISTORY 2026-09-03 (trade-source markers).
 function wmsIsAutoTradeSource(txn) {
-    if (!txn) return false;
+    return wmsTradeSourceFamily(txn) !== null;
+}
+
+// Which strategy booked the trade (09-Dec-2026 — per-strategy row tints): 'ms007' (GS), 'scalp', 'kh',
+// 'pair', 'auto' (an engine trade with no family), or null (a hand trade). Same rules as above.
+function wmsTradeSourceFamily(txn) {
+    if (!txn) return null;
     var notes = String(txn.notes || '');
 
     var kh = notes.match(/^Katalysthive LIVE fill \(([^)]*)\)/i);
-    if (kh) return kh[1].toLowerCase().indexOf('manual') < 0;
-    if (/^Backfill: Katalysthive LIVE fill/i.test(notes)) return true;
+    if (kh) {
+        var src = kh[1].toLowerCase();
+        if (src.indexOf('manual') >= 0) return null;
+        if (/pair/.test(src)) return 'pair';
+        if (/gold_mini|silver_mini/.test(src)) return 'ms007';
+        return 'kh';
+    }
+    if (/^Backfill: Katalysthive LIVE fill/i.test(notes)) return 'kh';
 
     // Rebuilt scalp engine `wms-scalp` (07-Dec-2026): notes "Scalp entry · …", "Scalp take-profit · …",
     // "Scalp close · …", "Scalp roll exit · …"; tag `scalp` (fallback below).
-    if (/^Scalp (entry|take-profit|close|roll)\b/.test(notes)) return true;
+    if (/^Scalp (entry|take-profit|close|roll)\b/.test(notes)) return 'scalp';
 
     if (/booked by the engine/i.test(notes)) {
-        if (/^AT2\s+MANUAL\b/i.test(notes)) return false;
-        if (/^AT2\s+(MS007|SCALP|PAIR)/i.test(notes)) return true;
-        return wmsTagsLookAuto(txn.tags);   // old "AT2 <id>" note — no family
+        if (/^AT2\s+MANUAL\b/i.test(notes)) return null;
+        if (/^AT2\s+MS007/i.test(notes)) return 'ms007';
+        if (/^AT2\s+SCALP/i.test(notes)) return 'scalp';
+        if (/^AT2\s+PAIR/i.test(notes)) return 'pair';
+        return wmsTagsFamily(txn.tags);     // old "AT2 <id>" note — no family
     }
-    return wmsTagsLookAuto(txn.tags);
+    return wmsTagsFamily(txn.tags);
 }
 
-// Tag-only heuristic used as the fallback by wmsIsAutoTradeSource. Matches the
-// in-house auto-strategy + KH tag families ONLY — never adv*/manual/at_test.
-function wmsTagsLookAuto(tags) {
-    if (!Array.isArray(tags)) return false;
-    return tags.some(function(t) {
+// Tag-only heuristic used as the fallback. Matches the in-house auto-strategy + KH tag families ONLY —
+// never adv*/manual/at_test.
+function wmsTagsFamily(tags) {
+    if (!Array.isArray(tags)) return null;
+    var fam = null;
+    tags.some(function(t) {
         t = String(t || '').toLowerCase();
-        return /^at2(gs|_scalp|$|_|gs)/.test(t)   // at2, at2gs, at2gs_advna, at2_scalp
-            || /^atgs/.test(t)                    // atgs, atgs_advna (old GS)
-            || /^at_?kh/.test(t)                  // at_kh, at_kh_sh_v1
-            || /^atpair/.test(t)                  // atpair
-            || t === 'scalp';                     // rebuilt scalp engine wms-scalp (07-Dec-2026)
+        if (t === 'scalp' || t === 'at2_scalp') fam = 'scalp';       // wms-scalp (07-Dec-2026) / old at2-scalp
+        else if (/^at2gs/.test(t) || /^atgs/.test(t)) fam = 'ms007'; // at2gs, at2gs_advna, atgs (old GS)
+        else if (/^at_?kh/.test(t)) fam = 'kh';                       // at_kh, at_kh_sh_v1
+        else if (/^atpair/.test(t)) fam = 'pair';                     // atpair
+        return fam !== null;
     });
+    if (fam) return fam;
+    return tags.some(function(t) { return /^at2($|_)/.test(String(t || '').toLowerCase()); }) ? 'auto' : null;   // at2, at2_*
 }
+function wmsTagsLookAuto(tags) { return wmsTagsFamily(tags) !== null; }
 
 // ============================================================================
 // DISPLAY NET AMOUNT (Rule E.14)
