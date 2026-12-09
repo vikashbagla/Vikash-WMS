@@ -1,5 +1,5 @@
 // scalp-poke.test.mjs — the level-aware poke decision (mig 114). Run: node wms-live/scalp-poke.test.mjs
-import { decidePoke } from './scalp-poke.js';
+import { decidePoke, bookPokeState, PARKED_RETRY_MS } from './scalp-poke.js';
 let pass=0, fail=0;
 const T=(n,f)=>{ try{ f(); console.log('PASS  '+n); pass++; }catch(e){ console.error('FAIL  '+n+'\n      '+e.message); fail++; } };
 const eq=(a,b,m)=>{ if(a!==b) throw new Error((m||'')+' expected '+JSON.stringify(b)+' got '+JSON.stringify(a)); };
@@ -52,6 +52,17 @@ T('entry level-cross still wins over rearm when price is at the arm', ()=>{ cons
 
 T('legacy (no band): pokes on a move >= threshold', ()=>{ const d=decidePoke({levelAware:false,threshold:5,lastPokePrice:100}, 106, 1e6, CD, HRS); eq(d.poke,true); eq(d.why,'legacy-move'); eq(d.set.lastPokePrice,106); });
 T('legacy: no poke on a small move', ()=>{ eq(decidePoke({levelAware:false,threshold:5,lastPokePrice:100}, 102, 1e6, CD, HRS).poke, false); });
+
+// --- PARKED-NEAR (09-Dec-2026, Scalp S10): a take-profit parked for "price range" retried when price nears it ---
+T('long parked: price reaches parkedNear (target − interval) -> poke parked-near', ()=>{ const d=decidePoke(longSt({parkedNear:368}), 368, 1e6, CD, HRS); eq(d.poke,true); eq(d.why,'parked-near'); eq(d.set.lastParkedLevel,368); });
+T('long parked: fires above the entry band (not band-gated)', ()=>{ eq(decidePoke(longSt({parkedNear:368}), 370, 1e6, CD, HRS).why, 'parked-near'); });
+T('long parked: price still below parkedNear -> no parked poke', ()=>{ eq(decidePoke(longSt({parkedNear:368}), 359, 1e6, CD, HRS).why!=='parked-near', true); });
+T('long parked: same level within 5 min -> no repeat', ()=>{ eq(decidePoke(longSt({parkedNear:368,lastParkedLevel:368,lastParkedMs:1e6}), 369, 1e6+60_000, CD, HRS).why!=='parked-near', true); });
+T('long parked: same level after 5 min, price still near -> retried', ()=>{ eq(decidePoke(longSt({parkedNear:368,lastParkedLevel:368,lastParkedMs:1e6}), 369, 1e6+PARKED_RETRY_MS, CD, HRS).why, 'parked-near'); });
+T('long parked: a new parked level -> pokes at once', ()=>{ eq(decidePoke(longSt({parkedNear:366,lastParkedLevel:368,lastParkedMs:1e6}), 367, 1e6+1000, CD, HRS).why, 'parked-near'); });
+T('short parked: price falls to parkedNear -> poke', ()=>{ eq(decidePoke(shortSt({parkedNear:21500}), 21480, 1e6, CD, HRS).why, 'parked-near'); });
+T('parked: out of hours -> never', ()=>{ eq(decidePoke(longSt({parkedNear:368}), 370, 1e6, CD, false).poke, false); });
+T('bookPokeState: parkedNear for live books only', ()=>{ eq(bookPokeState({book_id:'b',mode:'live',parked_near:'368'}).parkedNear, 368); eq(bookPokeState({book_id:'b',mode:'paper',parked_near:'368'}).parkedNear, null); eq(bookPokeState({book_id:'b',mode:'live',parked_near:null}).parkedNear, null); });
 
 console.log('\n  Passed: '+pass+'\n  Failed: '+fail);
 if (fail) process.exit(1);

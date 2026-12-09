@@ -3,6 +3,7 @@
 // while the driver stays untestable-in-prod. Given a symbol's cached state, the tick
 // price, now, the first-entry cooldown, and whether we're in market hours, it returns
 // { poke, why, set? } — `set` is the poke-state fields the caller merges onto the symbol.
+export const PARKED_RETRY_MS = 5 * 60_000;
 export function decidePoke(st, price, now, cooldownMs, inHours) {
   if (!inHours) return { poke: false, why: 'out-of-hours' };
   // Legacy fallback (pre-mig-114 universe: no band) — poke on move, no heartbeat.
@@ -21,6 +22,16 @@ export function decidePoke(st, price, now, cooldownMs, inHours) {
     const hit = st.direction === 'short' ? price <= st.target : price >= st.target;
     if (hit && st.lastCrossTarget !== st.target)
       return { poke: true, why: 'target-cross', set: { lastCrossTarget: st.target } };
+  }
+  // PARKED-NEAR (09-Dec-2026, Scalp S10 — owner's choice b): LIVE books only. A take-profit refused for "price range"
+  // (outside the day's band) is parked; the exchange can widen the band during the day. When the price comes within
+  // one target interval of the nearest parked target (`parkedNear`, from scalp_ws_books, mig 202), poke so the engine
+  // tries it again. NOT band-gated (targets sit outside the band by definition). Re-pokes at most every
+  // PARKED_RETRY_MS while the price stays near (each refused retry costs one queue row, refused before Fyers).
+  if (st.parkedNear != null) {
+    const hitP = st.direction === 'short' ? price <= st.parkedNear : price >= st.parkedNear;
+    if (hitP && (st.lastParkedLevel !== st.parkedNear || now - (st.lastParkedMs || 0) >= PARKED_RETRY_MS))
+      return { poke: true, why: 'parked-near', set: { lastParkedLevel: st.parkedNear, lastParkedMs: now } };
   }
   if (st.bandLo != null && price < st.bandLo) return { poke: false, why: 'below-band' };
   if (st.bandHi != null && price > st.bandHi) return { poke: false, why: 'above-band' };
@@ -114,6 +125,7 @@ export function bookPokeState(b, prev = {}) {
     bandLo: num(b.band_lower), bandHi: num(b.band_upper),
     trigger: num(b.arm), armEpoch: num(b.arm_epoch), firstEntry: !!b.first_entry,
     rearm: num(b.rearm_trigger), target: b.mode === 'paper' ? num(b.paper_target) : null,
+    parkedNear: b.mode === 'live' ? num(b.parked_near) : null,
     session: b.session || null, rollMin: hhmmToMin(b.roll_time),
   };
 }

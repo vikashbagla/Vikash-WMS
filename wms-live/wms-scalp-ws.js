@@ -150,7 +150,7 @@ function evaluate(bookIds) {
     const price = lastPrice.get(st.symbol); if (!(price > 0)) continue;
     const d = decidePoke(st, price, now, FIRST_ENTRY_COOLDOWN_MS, tickWindowOpen(st.session, sec));
     if (d.set) Object.assign(st, d.set);
-    if (d.poke) crossed.push({ book_id: id, price });
+    if (d.poke) crossed.push(d.why === 'parked-near' ? { book_id: id, price, reason: 'near_parked' } : { book_id: id, price });
   }
   if (crossed.length) pokeBooks(crossed);
 }
