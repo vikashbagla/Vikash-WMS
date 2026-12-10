@@ -1,8 +1,8 @@
 {
   "name": "wms-mosl",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "WMS MOSL order service (Order Service Rulebook v4). 0.2.0: no orders \u2014 runs the no-order tests of test campaign 2.",
+  "description": "WMS MOSL order service (Order Service Rulebook v4). 0.3.0: the order part (engine, MOSL adapter, MOSL price feed) proven on a fake MOSL; orders only in test mode.",
   "main": "service.js",
   "engines": {
     "node": ">=22.0.0"

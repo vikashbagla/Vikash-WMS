@@ -1,16 +1,18 @@
 // wms-mosl — the MOSL order service (Order Service Rulebook v4; MOSL Order Build Plan v3).
 //
-// 0.2.0 (09-Dec-2026): still no orders. Runs the NO-ORDER tests of test campaign 2 listed in run.json
-// (MOSL Plan 2.2–2.6, owner's OK 09-Dec): login, contract lists, market-data feed, connections, session
-// life — findings recorded in the test area (osr_test.gate_events, code mosl_…). No order path exists in
-// this version (lib/mosl.js allows only login / report / book calls). Installed 0.1.0 09-Dec; later code
-// arrives by the auto-deploy and the service restarts itself on its own code change.
+// MODES (env WMS_MOSL_MODE, set in the service unit):
+//   idle (default) — no orders. Runs only the no-order tests listed in run.json (MOSL Plan 2.2–2.6) until they expire.
+//   test           — works the TEST queue (osr_test) through the TEST gate `osr-test-gate`, with REAL MOSL calls, for
+//                    the order tests you run (MOSL Plan 2.7–2.11). The order path in lib/mosl.js is switched on only
+//                    in this mode. Needs the test gate to hand out MOSL rows (MOSL Plan 2.1.1 — not yet).
+//   live           — not in this version (B3 / B5, with your OK).
 //
-// Packages: the same exact versions as wms-fyers (dotenv, pg, ws, fyers-api-v3 — the last for the
-// Fyers price-feed fallback, MOSL Plan D1). They are installed once by deploy/install.sh; new code must
-// not add packages without a terminal step (npm ci on the Droplet).
+// 0.3.0 (10-Dec-2026, MOSL Plan 2.1.1): the order part — engine, chase, pacing, the MOSL adapter (orders, books, order +
+// trade feed), MOSL's own price feed (D1), contract lists — proven on the fake MOSL (tests/). Nothing is sent to MOSL
+// unless the mode is test. Each service keeps its own code (D3); this one mirrors wms-fyers' test mode.
 //
-// Secrets: read from wms-live's existing .env (WMS_ENV_FILE) — nothing new to set up; never logged.
+// Packages: the same exact versions as wms-fyers (installed once by deploy/install.sh); no new package in this version.
+// Secrets: read from wms-live's existing .env (WMS_ENV_FILE) — nothing new to set up; never logged (R11.2).
 
 'use strict';
 
@@ -22,22 +24,147 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 
 const VERSION = 'wms-mosl/' + require('./package.json').version;
-const MODE = (process.env.WMS_MOSL_MODE || 'idle').toLowerCase();   // idle = no orders
+const MODE = (process.env.WMS_MOSL_MODE || 'idle').toLowerCase();
 const PORT = Number(process.env.WMS_MOSL_PORT) || 3011;
 const STARTED = Date.now();
 const LOG_DIR = process.env.WMS_MOSL_LOG_DIR || path.join(__dirname, 'logs');
 const CFG = { supabaseUrl: process.env.SUPABASE_URL, anonKey: process.env.SUPABASE_ANON_KEY, hmacSecret: process.env.WMS_LIVE_HMAC_SECRET };
 
-function log(event, data) { console.log(JSON.stringify({ at: new Date().toISOString(), service: 'wms-mosl', event, ...(data || {}) })); }
+const { scrub } = require('./lib/scrub');
+function log(event, data) { console.log(JSON.stringify({ at: new Date().toISOString(), service: 'wms-mosl', mode: MODE, event, ...scrub(data || {}) })); }
+
+if (!['idle', 'test'].includes(MODE)) { log('bad_mode', { MODE, note: 'live is not in this version' }); process.exit(2); }
+
+let engine = null; let listener = null; let prices = null;
+const feeds = new Map();          // account → order + trade feed
+const sessions = new Map();       // account → MOSL login (memory only)
 
 // health page (R9.2): no secrets
-const server = http.createServer((req, res) => {
-  res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ service: 'wms-mosl', version: VERSION, mode: MODE, uptime_s: Math.round((Date.now() - STARTED) / 1000), code: BOOT_PRINT && BOOT_PRINT.slice(0, 12) }));
-});
+function health() {
+  return {
+    service: 'wms-mosl', version: VERSION, mode: MODE, uptime_s: Math.round((Date.now() - STARTED) / 1000), code: BOOT_PRINT && BOOT_PRINT.slice(0, 12),
+    listening: listener ? listener.state : null,
+    price_feed: prices ? { connected: prices.connected, ticks: prices.ticks, symbols: [...prices.symbols.keys()] } : null,
+    order_feeds: Object.fromEntries([...feeds].map(([a, f]) => [a.slice(0, 8), { state: f.state, events: f.events }])),
+    engine: engine ? engine.health() : null,
+  };
+}
+const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(health())); });
 
-// Deploys (R9.5): every minute fingerprint the service's own code; on a change, stop cleanly and
-// systemd (Restart=always) starts the new code. (Later versions also wait for a running chase.)
+// ───────────────────────── test mode (real MOSL, test queue) ─────────────────────────
+async function runTest() {
+  for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'WMS_LIVE_HMAC_SECRET', 'PG_HOST', 'PG_USER', 'PG_PASSWORD']) {
+    if (!process.env[k]) { log('missing_env', { name: k }); process.exit(2); }
+  }
+  const pg = require('pg');
+  const WebSocket = require('ws');
+  const mosl = require('./lib/mosl');
+  const { Engine } = require('./lib/engine');
+  const { Pacer } = require('./lib/pacer');
+  const { Gate } = require('./lib/gate');
+  const { startListening } = require('./lib/listen');
+  const { MoslContracts } = require('./lib/contracts-mosl');
+  const { MoslPrices } = require('./lib/prices-mosl');
+  const { MoslBroker, MoslOrderFeed } = require('./broker/mosl');
+
+  mosl.allowOrders('test');
+  const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
+  const gate = new Gate({ url: `${CFG.supabaseUrl}/functions/v1/osr-test-gate`, anonKey: CFG.anonKey, secret: CFG.hmacSecret, log });
+  const broker = new MoslBroker({ log });
+  const istDay = (ms = Date.now()) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const defaultKey = process.env.WMS_MOSL_LOGIN_KEY || 'VEINS';
+  let anyCtx = null;
+
+  // the day's MOSL session per account (MOSL ends a session between 06:13 and 06:43 IST — T3; R10.4: a new one each day)
+  async function session(account, loginKey) {
+    const have = sessions.get(account);
+    if (have && istDay(Date.parse(have.loggedInAt)) === istDay()) return have;
+    if (have) mosl.forget(have);
+    const ctx = await mosl.login(CFG, loginKey || defaultKey);
+    sessions.set(account, ctx); anyCtx = ctx;
+    broker.setSession(account, ctx);
+    const f = feeds.get(account); if (f) f.stop();        // the order socket moves to the new session
+    const feed = new MoslOrderFeed({ account, ctx, broker, WebSocket, log,
+      onOrder: (a, u) => engine.onOrderUpdate(a, u),
+      onStale: (a) => gapFill(a), onReconnect: (a) => gapFill(a) });
+    feeds.set(account, feed); feed.start();
+    if (!prices) prices = new MoslPrices({ clientCode: ctx.clientId, log, onQuote: (s, q) => engine.onQuote(s, q), onState: (s) => log('price_feed', { state: s }) });
+    log('mosl_session', { account: account.slice(0, 8) });
+    return ctx;
+  }
+  async function gapFill(account) {                       // R7.4: read the books, bring every order up to date
+    try { const book = await broker.orderBook(account); if (book.ok) for (const o of book.orders) engine.onOrderUpdate(account, o); }
+    catch (e) { log('gap_fill_failed', { err: e.message }); }
+  }
+  const contracts = new MoslContracts({ post: mosl.post, log, ctx: async () => { if (!anyCtx) throw new Error('no MOSL session yet'); return anyCtx; } });
+  const lazyPrices = { subscribe: (s) => prices && prices.subscribe(s), unsubscribe: (s) => prices && prices.unsubscribe(s) };
+  const opens = new Map();
+  const sessionsHours = {
+    openAt(exchange, nowMs) {
+      const k = opens.get(exchange); if (k && istDay(k) === istDay(nowMs)) return k;
+      return Date.parse(`${istDay(nowMs)}T${exchange === 'MCX' ? '09:00' : '09:15'}:00+05:30`);
+    },
+  };
+
+  engine = new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions: sessionsHours,
+    priceFeedUp: () => !!(prices && prices.connected), foreignOrders: 'ignore', bandWaitMs: 2000, log,
+    pacer: new Pacer({ clock: realClock, perSec: 4, perMin: 100,
+      onHigh: (a, k) => gate.call('alert', { event: { code: 'RATE_HIGH', account: a, text: `MOSL order calls above 80% of the budget (${k.sec}/s, ${k.min}/min)` } }).catch(() => {}) }) });
+
+  let draining = false; let again = false;
+  async function drainQueue(why) {
+    if (draining) { again = true; return; }
+    draining = true;
+    try {
+      do {
+        again = false;
+        for (;;) {
+          const r = await gate.claim('mosl', 'wms-mosl-test');
+          if (r.kill_switch || !r.command) break;
+          const c = r.command;
+          if (r.session && r.session.open_at) opens.set(r.contract.exchange, Date.parse(r.session.open_at));
+          const base = { ...c, account_id: c.iba_id, rule_set: r.rule_set };
+          let k = null;
+          try { await session(c.iba_id, r.broker && r.broker.login_key); k = await contracts.get(c.broker_symbol); }
+          catch (e) { log('claim_setup_failed', { id: c.id, err: e.message }); }
+          log('claimed', { id: c.id, why, action: c.action, kind: c.order_kind, validity: c.validity, symbol: c.broker_symbol, tag: c.broker_tag });
+          if (!k) { await gate.reporter().result(base, { status: 'REJECTED', error: 'NO_CONTRACT: no MOSL session or contract not in MOSL\'s list — not sent' }); continue; }
+          engine.handle({ ...base, contract: { exchange: k.exchange, segment: k.segment, wireExchange: k.wireExchange, token: k.token,
+            lot_size: (r.contract && r.contract.lot_size) || 1, tick: k.tick } });
+        }
+      } while (again);
+    } catch (e) { log('drain_failed', { err: e.message }); }
+    finally { draining = false; }
+  }
+
+  // restart recovery (R9.3): working test orders rebuilt from the test queue + MOSL's book
+  try {
+    const w = await gate.working('mosl');
+    const byAcct = new Map();
+    for (const r of (Array.isArray(w) ? w : (w.rows || []))) { if (!byAcct.has(r.iba_id)) byAcct.set(r.iba_id, []); byAcct.get(r.iba_id).push(r); }
+    for (const [account, list] of byAcct) {
+      await session(account);
+      const rows = [];
+      for (const r of list) {
+        const k = await contracts.get(r.broker_symbol);
+        if (k) rows.push({ ...r, account_id: account, contract: { exchange: k.exchange, segment: k.segment, wireExchange: k.wireExchange, token: k.token, lot_size: 1, tick: k.tick } });
+      }
+      await engine.recover(rows, account);
+      log('recovered', { account: account.slice(0, 8), orders: rows.length });
+    }
+  } catch (e) { log('recover_failed', { err: e.message }); }
+
+  const pgConfig = { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432, database: process.env.PG_DATABASE || 'postgres', user: process.env.PG_USER, password: process.env.PG_PASSWORD };
+  listener = startListening({ Client: pg.Client, pgConfig, channels: ['osr_test_commands_new'], probeChannel: 'wms_probe_mosl',
+    onNotify: () => drainQueue('notify'), onConnect: () => drainQueue('gap-fill-on-connect'), log });
+  const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
+  loop();
+  setInterval(() => log('heartbeat', health()), 60000);
+}
+
+// ───────────────────────── deploys, stop ─────────────────────────
+// Every minute fingerprint the service's own code; on a change, stop cleanly (never mid-chase, R9.5) and systemd
+// (Restart=always) starts the new code.
 function codePrint() {
   const h = crypto.createHash('sha256');
   const walk = (d) => {
@@ -51,16 +178,29 @@ function codePrint() {
   return h.digest('hex');
 }
 const BOOT_PRINT = codePrint();
+const chasingNow = () => !!engine && [...engine.orders.values()].some((o) => ['stage1', 'stage2', 'gap'].includes(o.phase)
+  && !['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status));
 
-function stop(reason) { log('stopping', { reason }); server.close(); process.exit(0); }
+async function stop(reason) {
+  log('stopping', { reason });
+  if (engine) await engine.drain(20000);                 // R9.4: a chase in progress finishes first
+  if (listener) listener.stop();
+  for (const f of feeds.values()) f.stop();
+  if (prices) prices.stop();
+  server.close(); process.exit(0);
+}
 setInterval(() => {
   const now = codePrint();
-  if (now && now !== BOOT_PRINT) stop('code-changed');
+  if (!now || now === BOOT_PRINT) return;
+  if (chasingNow()) return log('code_changed_waiting', {});
+  stop('code-changed');
 }, 60000);
 process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 
-server.listen(PORT, '127.0.0.1', () => log('started', { version: VERSION, mode: MODE, port: PORT }));
+server.listen(PORT, '127.0.0.1', () => log('started', { version: VERSION, port: PORT }));
+
+if (MODE === 'test') runTest().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
 
 // no-order tests (run.json); skipped without settings (e.g. the unit test) or when the plan has expired
 let plan = null; try { plan = JSON.parse(fs.readFileSync(path.join(__dirname, 'run.json'), 'utf8')); } catch (_) {}

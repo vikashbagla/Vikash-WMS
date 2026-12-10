@@ -1,12 +1,17 @@
 // lib/mosl.js — MOSL REST caller for wms-mosl (M1: Droplet IPv4, exact User-Agent).
-// THIS VERSION IS READ-ONLY: only /rest/login/, /rest/report/ and /rest/book/ are allowed — no order path
-// exists in this file. Order calls arrive with test mode proper (MOSL Plan 2.1.1, later version).
+// Read-only by default: only /rest/login/, /rest/report/ and /rest/book/ are allowed. Order calls (/rest/trans/)
+// are allowed only after allowOrders(mode) is called with mode 'test' (0.3.0, MOSL Plan 2.1.1) — the service
+// does that only in test mode, and only the order adapter (broker/mosl.js) sends them.
 'use strict';
 const https = require('node:https');
 const { callFn } = require('./signed');
 
 const USER_AGENT = 'MOSL/V.1.1.0';
 const ALLOWED = ['/rest/login/', '/rest/report/', '/rest/book/'];
+const ORDER_PATHS = ['/rest/trans/v2/placeorder', '/rest/trans/v5/modifyorder', '/rest/trans/v2/cancelorder'];
+let ordersAllowed = false;
+/** Switch the order path on — test mode only (live mode comes with B3, with your OK). */
+function allowOrders(mode) { ordersAllowed = mode === 'test'; return ordersAllowed; }
 const BASE = 'https://openapi.motilaloswal.com';
 
 function headers(ctx) {
@@ -22,7 +27,8 @@ function headers(ctx) {
 }
 
 function post(ctx, path, body, timeoutMs = 30000) {
-  if (!ALLOWED.some((p) => path.startsWith(p))) return Promise.reject(new Error(`wms-mosl refuses ${path} — read-only version`));
+  const ok = ALLOWED.some((p) => path.startsWith(p)) || (ordersAllowed && ORDER_PATHS.includes(path));
+  if (!ok) return Promise.reject(new Error(`wms-mosl refuses ${path} — ${ordersAllowed ? 'not an order call' : 'order calls are off (not in test mode)'}`));
   const payload = JSON.stringify(body);
   const t0 = Date.now();
   return new Promise((resolve, reject) => {
@@ -70,4 +76,4 @@ async function login(cfg, loginKey) {
 
 function forget(ctx) { if (!ctx) return; try { ctx.agent.destroy(); } catch (_) {} ctx.authToken = ctx.accessToken = ctx.apiKey = ctx.apiSecret = ''; }
 
-module.exports = { post, login, forget, BASE, USER_AGENT };
+module.exports = { post, login, forget, allowOrders, BASE, USER_AGENT };
