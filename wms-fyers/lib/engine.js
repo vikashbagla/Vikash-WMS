@@ -204,12 +204,28 @@ class Engine {
     return this._rejected(o, r);
   }
 
-  /** A GTT fired: Fyers created a new order carrying our tag (C39, C49). */
+  /** A GTT fired: Fyers created a new order carrying our tag (C39, C49).
+   *  R7.15 (10-Dec race fix): every later update for this order is HELD until WMS has the fired row,
+   *  then applied in arrival order — so a fill can never be reported before its fired row exists. */
   async _gttFired(o, upd) {
     o.brokerId = upd.id; this.byBrokerId.set(upd.id, o);
     o.ftype = Number(upd.type) || T.TYPE.LIMIT;             // a fired GTT leaves a plain limit order
     o.phase = 'sent';
-    await this.reporter.fired(o.row, upd.id);
+    o.held = [upd];                                          // the update that showed the fire goes first
+    try {
+      try { await this.reporter.fired(o.row, upd.id); }
+      catch (e) {                                            // fired row not recorded: fills still reach the GTT row (counted there)
+        this.log('fired_failed', { row: o.row.id, id: upd.id, error: String(e && e.message) });
+        this._alert('GTT_FIRED_NOT_RECORDED', o, `A WMS overnight order (GTT) fired (order ${upd.id}) but WMS could not record it — check the fill was booked`);
+      }
+      this._firedTakeover(o);
+    } finally {
+      const q = o.held; o.held = null;
+      for (const u of q) this._apply(o, u);
+    }
+  }
+
+  _firedTakeover(o) {
     if (o.kind !== 'MARKET' || o.managed === false) return;  // LIMIT, or changed outside WMS: watched only
     // MARKET + trigger: the service takes it over (decision 9)
     this._watch(o);
@@ -386,7 +402,8 @@ class Engine {
     let o = (u.tag && this.byTag.get(u.tag)) || this.byBrokerId.get(u.id);
     if (o && o.leg === 1 && u.id && o.brokerId && u.id !== o.brokerId && o.other && o.other.brokerId === u.id) o = o.other;
     if (!o) return this._unknownOrder(account, u);
-    if (o.phase === 'gtt' && u.id && u.id !== o.gttId) { this._gttFired(o, u).then(() => this._apply(o, u)); return; }
+    if (o.held) { o.held.push(u); return; }                  // R7.15: fired row not confirmed yet — hold
+    if (o.phase === 'gtt' && u.id && u.id !== o.gttId) { this._gttFired(o, u); return; }
     this._apply(o, u);
   }
 
@@ -475,7 +492,7 @@ class Engine {
         if (g.status === 2) {                                      // triggered: link the order it created
           const ob = await this._call(() => this.broker.orderBook(account));
           const x = ob && ob.ok && (ob.orders || []).find((y) => o.gttFyersId && y.fyersId === o.gttFyersId && y.id !== String(o.gttId));
-          if (x) { await this._gttFired(o, { ...x, source: 'rest' }); this._apply(o, { ...x, source: 'rest' }); }
+          if (x) await this._gttFired(o, { ...x, source: 'rest' });
           else this._alert('GTT_FIRED_UNLINKED', o, 'A WMS overnight order (GTT) triggered at Fyers but its order was not found — check the Fyers order book');
           continue;
         }
@@ -558,7 +575,7 @@ class Engine {
   _unknownOrder(account, u) {
     if (!u.id || this.unknown.has(u.id)) return;
     const g = this._matchFiredGtt(account, u);
-    if (g) { this._gttFired(g, u).then(() => this._apply(g, u)); return; }
+    if (g) { this._gttFired(g, u); return; }
     // Parallel run (Build Plan v2 §2.3.3): wms-live still places MS007 / order-window orders on the
     // same account and already nudges the trade import for them. Orders without a WMS tag of ours
     // are counted and left alone — no "outside WMS" alert, no nudge. After wms-live is retired the

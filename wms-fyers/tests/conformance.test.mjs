@@ -962,3 +962,33 @@ test('D3 our own change of trigger and lots on a day order → no outside alert'
   await h.advance(2000);
   assert.ok(!h.alerts.some((a) => a.code === 'CHANGED_OUTSIDE'));
 });
+
+// ─── R7.15 — race found live 10-Dec (GOLDM take-profit): fill arrived 0.4 s before the fired row existed ───
+test('R7.15 GTT fires and fills while WMS is still recording the fired row → fill held, reported only after the fired row exists', async () => {
+  const h = setup();
+  let release; const gate = new Promise((r) => { release = r; });
+  const order = [];
+  h.engine.reporter.fired = async (row, id) => { order.push('fired-start'); await gate; h.fired.push({ row: row.id, id }); order.push('fired-done'); };
+  const origResult = h.engine.reporter.result;
+  h.engine.reporter.result = async (row, f) => { if (f.status === 'FILLED') order.push('filled-report'); return origResult(row, f); };
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'BUY', lots: 1, price: 200100, trigger: 200020 } });
+  h.engine.handle(row); await h.advance(300);
+  h.quote(SYM, { bid: 200020, ask: 200030, last: 200025 }); await h.advance(1500);   // fires and fills at Fyers
+  assert.ok(order.includes('fired-start'));
+  assert.ok(!order.includes('filled-report'), 'no fill reported while the fired row is not confirmed');
+  release(); await h.advance(300);
+  assert.deepEqual(order.filter((x) => x !== 'fired-start'), ['fired-done', 'filled-report']);
+  assert.equal(h.statusOf(row.id), 'FILLED');
+});
+
+test('R7.15 recording the fired row fails → 🔴 GTT_FIRED_NOT_RECORDED, the fill is still reported (on the GTT row)', async () => {
+  const h = setup();
+  h.engine.reporter.fired = async () => { throw new Error('gate fired 503'); };
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'BUY', lots: 1, price: 200100, trigger: 200020 } });
+  h.engine.handle(row); await h.advance(300);
+  h.quote(SYM, { bid: 200020, ask: 200030, last: 200025 }); await h.advance(1500);
+  assert.ok(h.alerts.some((a) => a.code === 'GTT_FIRED_NOT_RECORDED'));
+  assert.ok(h.reports.some((r) => r.row === row.id && r.status === 'FILLED'));
+});
