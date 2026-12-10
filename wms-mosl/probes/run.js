@@ -60,6 +60,35 @@ async function t10(cfg, ctx, out, recordIt = true) {
   if (recordIt) await record(cfg, 'mosl_T10_done', { near_month: near });
 }
 
+// ── T10opt option codes for the one-time master load (MOSL Plan 3.2.2, your OK 10-Dec) ─────────────────
+// The 09-Dec T10 run kept only futures for NSE F&O and had no BSE F&O list. This downloads both lists and records
+// (a) each list's size and fields, (b) only the option rows WMS's master holds today (run.json `wanted_options`,
+// keys "EXCH|UNDERLYING|YYYY-MM-DD|CE|STRIKE"). Read-only.
+async function t10opt(cfg, ctx, wanted) {
+  const want = new Set((wanted || []).map((k) => String(k).toUpperCase()));
+  for (const [ex, wex] of [['NSEFO', 'NSE'], ['BSEFO', 'BSE']]) {
+    let r;
+    try { r = await mosl.post(ctx, '/rest/report/v3/getscripsbyexchangename', { clientcode: '', exchangename: ex }, 180000); }
+    catch (e) { await record(cfg, 'mosl_T10opt_list', { exchange: ex, ok: false, error: String(e.message).slice(0, 200) }); continue; }
+    const rows = Array.isArray(r.json && r.json.data) ? r.json.data : [];
+    const byInstr = {};
+    for (const x of rows) byInstr[x.instrumentname || '?'] = (byInstr[x.instrumentname || '?'] || 0) + 1;
+    await record(cfg, 'mosl_T10opt_list', { exchange: ex, ok: rows.length > 0, http: r.http, ms: r.ms, rows: rows.length,
+      status: r.json && r.json.status, message: r.json && r.json.message, fields: rows[0] ? Object.keys(rows[0]) : [], by_instrument: byInstr, sample: rows.slice(0, 3) });
+    const hits = [];
+    for (const x of rows) {
+      const e = expiryOf(x); if (!e) continue;
+      const k = (strike) => [wex, String(x.scripshortname || '').trim(), new Date(e).toISOString().slice(0, 10), String(x.optiontype || '').trim(), strike].join('|').toUpperCase();
+      const key = [k(Number(x.strikeprice)), k(Number(x.strikeprice) / 100)].find((y) => want.has(y));   // strike in rupees or paisa
+      if (key) hits.push([x.scripcode, x.scripshortname, x.scripname, x.expirydate, x.marketlot, x.instrumentname, x.ticksize, x.maxqtyperorder, x.optiontype, x.strikeprice, key]);
+    }
+    // strike format check: a few raw option rows, so a key mismatch (e.g. strike in paisa) can be seen
+    const opts = rows.filter((x) => /^OPT/i.test(String(x.instrumentname || ''))).slice(0, 5)
+      .map((x) => [x.scripcode, x.scripshortname, x.scripname, x.expirydate, x.optiontype, x.strikeprice]);
+    await record(cfg, 'mosl_T10opt_rows', { exchange: ex, wanted: want.size, found: hits.length, rows: hits, option_sample: opts });
+  }
+}
+
 // ── T1 market-data feed (10 min, MCX open) ────────────────────────────────────────────────────
 async function t1(cfg, ctx, mcx, minutes = 10) {
   while (!mcxOpen()) await sleep(60000);
@@ -166,8 +195,11 @@ async function runAll({ cfg, logDir, plan, log }) {
     ctx = await mosl.login(cfg, plan.login_key);
     await record(cfg, 'mosl_probe_login', { run_id: plan.run_id, login_key: plan.login_key, ok: true, at: ctx.loggedInAt, public_ip: ctx.publicIp });
     const out = {};
-    await t10(cfg, ctx, out, todo.includes('T10'));  // always first: gives the contract codes the others use
-    if (todo.includes('T10')) markDone(logDir, `${plan.run_id}:T10`);
+    if (todo.includes('T10opt')) { await t10opt(cfg, ctx, plan.wanted_options); markDone(logDir, `${plan.run_id}:T10opt`); }
+    if (todo.some((p) => ['T10', 'T1', 'T2', 'T3'].includes(p))) {
+      await t10(cfg, ctx, out, todo.includes('T10'));  // first: gives the contract codes the others use
+      if (todo.includes('T10')) markDone(logDir, `${plan.run_id}:T10`);
+    }
     const jobs = [];
     if (todo.includes('T3')) jobs.push(t3(cfg, ctx, out.mcx).then(() => markDone(logDir, `${plan.run_id}:T3`)));
     if (todo.includes('T1')) { await t1(cfg, ctx, out.mcx); markDone(logDir, `${plan.run_id}:T1`); }
