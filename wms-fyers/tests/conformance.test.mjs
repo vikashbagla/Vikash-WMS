@@ -963,8 +963,8 @@ test('D3 our own change of trigger and lots on a day order → no outside alert'
   assert.ok(!h.alerts.some((a) => a.code === 'CHANGED_OUTSIDE'));
 });
 
-// ─── R7.15 — race found live 10-Dec (GOLDM take-profit): fill arrived 0.4 s before the fired row existed ───
-test('R7.15 GTT fires and fills while WMS is still recording the fired row → fill held, reported only after the fired row exists', async () => {
+// ─── R7.16 — race found live 10-Dec (GOLDM take-profit): fill arrived 0.4 s before the fired row existed ───
+test('R7.16 GTT fires and fills while WMS is still recording the fired row → fill held, reported only after the fired row exists', async () => {
   const h = setup();
   let release; const gate = new Promise((r) => { release = r; });
   const order = [];
@@ -982,7 +982,7 @@ test('R7.15 GTT fires and fills while WMS is still recording the fired row → f
   assert.equal(h.statusOf(row.id), 'FILLED');
 });
 
-test('R7.15 recording the fired row fails → 🔴 GTT_FIRED_NOT_RECORDED, the fill is still reported (on the GTT row)', async () => {
+test('R7.16 recording the fired row fails → 🔴 GTT_FIRED_NOT_RECORDED, the fill is still reported (on the GTT row)', async () => {
   const h = setup();
   h.engine.reporter.fired = async () => { throw new Error('gate fired 503'); };
   h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 });

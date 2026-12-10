@@ -205,7 +205,7 @@ class Engine {
   }
 
   /** A GTT fired: Fyers created a new order carrying our tag (C39, C49).
-   *  R7.15 (10-Dec race fix): every later update for this order is HELD until WMS has the fired row,
+   *  R7.16.1 (10-Dec race fix): every later update for this order is HELD until WMS has the fired row,
    *  then applied in arrival order — so a fill can never be reported before its fired row exists. */
   async _gttFired(o, upd) {
     o.brokerId = upd.id; this.byBrokerId.set(upd.id, o);
@@ -402,7 +402,7 @@ class Engine {
     let o = (u.tag && this.byTag.get(u.tag)) || this.byBrokerId.get(u.id);
     if (o && o.leg === 1 && u.id && o.brokerId && u.id !== o.brokerId && o.other && o.other.brokerId === u.id) o = o.other;
     if (!o) return this._unknownOrder(account, u);
-    if (o.held) { o.held.push(u); return; }                  // R7.15: fired row not confirmed yet — hold
+    if (o.held) { o.held.push(u); return; }                  // R7.16.1: fired row not confirmed yet — hold
     if (o.phase === 'gtt' && u.id && u.id !== o.gttId) { this._gttFired(o, u); return; }
     this._apply(o, u);
   }
