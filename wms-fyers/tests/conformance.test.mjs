@@ -1068,9 +1068,10 @@ test('R7.17 market state unknown (gate cannot say) → treated as cancelled by y
   assert.ok(h.alerts.some((a) => a.code === 'CARRY_DROP_UNSURE'));
 });
 
-test('R7.17 part-filled, then dropped at the close → not re-armed in this version, 🔴 CARRY_PART_DROPPED', async () => {
+test('R7.17.5 part-filled, then dropped at the close → the unfilled lots go out as a linked order (new GTT, same prices); the order ends FILLED once it fills', async () => {
   const h = setup();
-  h.engine.reporter.fired = async (row, id) => { h.fired.push({ row: row.id, id }); return { ok: true, id: 'F1' }; };
+  let n = 0;
+  h.engine.reporter.fired = async (row, id) => { n += 1; h.fired.push({ row: row.id, id }); return { ok: true, id: `F${n}` }; };
   h.engine.reporter.marketOpen = async () => false;
   h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
   const row = makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'SELL', lots: 2, price: 200000 } });
@@ -1078,9 +1079,44 @@ test('R7.17 part-filled, then dropped at the close → not re-armed in this vers
   h.broker.b.partial = 1; h.broker.b.partialOnce = true;
   h.quote(SYM, { bid: 200000, ask: 200010, last: 199995 }); await h.advance(800);
   const o = h.engine.orders.get(row.id); assert.equal(o.filled, 1);
-  h.broker.dropCancelled(o.brokerId); await h.advance(500);
-  assert.equal(h.calls('placeGtt').length, 1);
-  assert.ok(h.alerts.some((a) => a.code === 'CARRY_PART_DROPPED'));
+  const deadId = o.brokerId;
+  h.broker.b.noFills = true;
+  h.quote(SYM, { bid: 200600, ask: 200610, last: 200605 }); await h.advance(300);
+  h.broker.dropCancelled(deadId); await h.advance(500);
+  assert.ok(!h.alerts.some((a) => a.code === 'CARRY_PART_DROPPED' || a.code === 'CARRY_REARM_REFUSED'), 'no alert');
+  assert.equal(h.replaced.length, 1, 'one linked order recorded');
+  assert.equal(h.replaced[0].payload.lots, 1); assert.equal(h.replaced[0].parent_command_id, row.id);
+  const g = h.calls('placeGtt');
+  assert.equal(g.length, 2, 'a new GTT for the rest');
+  assert.equal(g[1].body.orderInfo.leg1.qty, g[0].body.orderInfo.leg1.qty / 2, 'for the unfilled lot only');
+  assert.equal(g[1].body.orderInfo.leg1.price, g[0].body.orderInfo.leg1.price, 'same price');
+  const f1 = h.reports.find((r) => r.row === 'F1' && r.status === 'CANCELLED');
+  assert.ok(f1, 'the fired row ends'); assert.equal(f1.filled_lots, 1, 'keeping its own fill');
+  assert.ok(!h.reports.some((r) => r.row === row.id && ['CANCELLED', 'EXPIRED', 'FILLED'].includes(r.status)), 'the order\'s own row is not ended');
+  assert.equal(h.engine.orders.has(row.id), false, 'the old order hands over');
+  const linked = h.engine.orders.get(`${row.id}:r`);
+  assert.equal(linked.phase, 'gtt'); assert.equal(linked.lots, 1);
+  // a late copy of the dropped order changes nothing
+  h.broker.dropCancelled(deadId); await h.advance(300);
+  assert.equal(h.calls('placeGtt').length, 2);
+  // the linked GTT fires and fills → the order's own row ends FILLED, 2 lots in all
+  h.broker.b.noFills = false;
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 }); await h.advance(500);   // fires
+  h.quote(SYM, { bid: 200000, ask: 200010, last: 200000 }); await h.advance(800);   // fills at 200000
+  assert.equal(h.statusOf(`${row.id}:r`), 'FILLED');
+  const end = h.reports.find((r) => r.row === row.id && r.status === 'FILLED');
+  assert.ok(end, 'the order ends FILLED'); assert.equal(end.filled_lots, 2);
+});
+
+test('R7.17.5 restart after the hand-over → the old row is left alone; the linked order is recovered and still ends the old row', async () => {
+  const h = setup();
+  const root = { ...makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'SELL', lots: 2, price: 200000 } }), filled_qty: 1, broker_order_id: 'OLD' };
+  const child = { ...root, id: `${root.id}:r`, broker_tag: `${root.broker_tag.slice(0, 9)}R`, parent_command_id: root.id, root_command_id: root.id,
+    filled_qty: 0, broker_order_id: 'GTT-2', payload: { ...root.payload, lots: 1 }, broker_response: { id_fyers: 'x', gtt_id: 'GTT-2' } };
+  await h.engine.recover([root, child], 'acct1'); await h.advance(300);
+  assert.equal(h.engine.orders.has(root.id), false);
+  const c = h.engine.orders.get(child.id);
+  assert.ok(c, 'the linked order is managed'); assert.deepEqual(c.echoIds, [root.id]); assert.equal(c.echoBase, 1);
 });
 
 test('R7.17 restart: its GTT fired on an earlier day and that order is not in today\'s book → dropped by the close: re-armed on recovery', async () => {

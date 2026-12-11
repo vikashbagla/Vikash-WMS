@@ -447,6 +447,22 @@ class Engine {
     if (o.status === 'FILLED' && o.other && !FINAL.has(o.other.status)) this._cancelOther(o);
     if (o.status === 'FILLED' && o.other && o.other.status === 'FILLED') this._alert('BOTH_LEGS', o, 'Both legs of a two-leg order filled — no corrective order sent');  // C37
     if (FINAL.has(o.status)) this._endChase(o, o.status.toLowerCase());
+    if (FINAL.has(o.status) && o.echoIds && !o.echoed) this._echoEnd(o);
+  }
+
+  /** R7.17.5: a linked order carrying a part-filled carried order's unfilled lots has ended — its end is written
+   *  on every row before it (the order's own row last), so the engine sees the order end once, as one order
+   *  (filled → FILLED; cancelled by you → CANCELLED, its rules apply). No broker number is sent, so nothing is
+   *  copied onto a fired row; the fills stay counted once, on the rows that filled (Fill Booking rule 14). */
+  _echoEnd(o) {
+    o.echoed = true;
+    const ids = o.echoIds.slice();
+    const root = ids[ids.length - 1];
+    for (const id of ids) {
+      const f = { status: o.status, note: `ended with its linked order ${o.row.id} (R7.17.5)` };
+      if (id === root && o.echoBase != null) f.filled_lots = o.echoBase + o.filled;
+      this._report({ id }, f);
+    }
   }
 
   // ───────────────────────────── R7.17 — a fired CARRY order that ends unfilled ─────────────────────────────
@@ -477,11 +493,7 @@ class Engine {
       if (open == null) this._alert('CARRY_DROP_UNSURE', o, `A WMS overnight order's fired order (${o.brokerId}) was cancelled and WMS could not tell if the market was open — treated as cancelled by you, not placed again. Check it.`);
       return this._applyStatus(o, status, before);
     }
-    if (o.filled > 0) {                                      // part-filled, then dropped: not re-armed in this version
-      o.rearming = false;
-      this._alert('CARRY_PART_DROPPED', o, `A WMS overnight order filled ${o.filled} of ${o.lots} lots and its fired order was dropped at the close — the other ${o.lots - o.filled} lot(s) are NOT placed again. Decide by hand.`);
-      return this._applyStatus(o, status, before);
-    }
+    if (o.filled > 0) return this._carryRest(o, status, before);   // part-filled, then dropped (R7.17.5)
     const deadId = String(o.brokerId);
     o.deadIds = o.deadIds || new Set(); o.deadIds.add(deadId);
     o.brokerId = null;                                       // kept in byBrokerId, so a late copy finds this order and is ignored
@@ -507,6 +519,38 @@ class Engine {
     }
     this._alert('CARRY_REARM_REFUSED', o, `A WMS overnight order was dropped at the close; Fyers refused to place it again (${r.message || r.code}) — the order is no longer resting.`);
     return this._applyStatus(o, status, before);
+  }
+
+  /** R7.17.5 — part-filled, then dropped by the close: the unfilled lots go out as a NEW linked order (a `place` row
+   *  under the same order, R3.6.5 — the way the chase fallback does it, R4.9), carried on as a new GTT at the same
+   *  prices. Each broker order keeps its own fills on its own row, so nothing is counted twice; the order's own row
+   *  stays working (PARTIAL) until the linked order ends, then takes its end (_echoEnd). */
+  async _carryRest(o, status, before) {
+    const deadId = String(o.brokerId);
+    const left = o.lots - o.filled;
+    o.deadIds = o.deadIds || new Set(); o.deadIds.add(deadId);
+    if (o.firedRowId) this._report({ id: o.firedRowId }, { status, broker_order_id: deadId, filled_lots: o.filled,
+      note: `dropped by Fyers at the close after ${o.filled} of ${o.lots} lots — the other ${left} placed again as a linked order (R7.17.5)` });
+    let newRow = null;
+    try { newRow = await this.reporter.replace(o.row, left); } catch (e) { newRow = null; this.log('carry_rest_failed', { row: o.row.id, err: String(e && e.message) }); }
+    o.rearming = false;
+    if (!newRow) {
+      this._alert('CARRY_REARM_REFUSED', o, `A WMS overnight order filled ${o.filled} of ${o.lots} lots and was dropped at the close; WMS could not record the order for the other ${left} lot(s) — they are NOT resting. Decide by hand.`);
+      return this._applyStatus(o, status, before);
+    }
+    // the root order hands over to the linked one: it stops being managed here (late messages for the dropped order are ignored)
+    o.phase = 'handed'; o.ended = true; this._unwatch(o); this.orders.delete(o.id);
+    const p0 = o.row.payload || {};
+    const p = { ...newRow.payload, lots: left };
+    if (o.kind === 'LIMIT') { p.price = o.gttLimits ? o.gttLimits[0] : (p0.price ?? p0.limitPrice); if (p0.trigger != null) p.trigger = o.trigger; }
+    else p.trigger = o.trigger;                              // the current prices, also after a change to the GTT
+    const n = this._newOrder({ ...newRow, payload: p, rule_set: o.rs, contract: o.row.contract }, o.side, left);
+    n.echoIds = [...(o.echoIds || []).slice(0, -1), o.row.id, ...((o.echoIds || []).slice(-1))].filter((v, i, a) => a.indexOf(v) === i);
+    n.echoBase = (o.echoBase != null ? o.echoBase : 0) + o.filled;
+    this.log('carry_rest_placed', { row: o.row.id, linked: n.id, lots: left });
+    const r = await this._placeCarry(n);
+    if (!r || !r.ok) this._alert('CARRY_REARM_REFUSED', n, `The linked order for the other ${left} lot(s) of a part-filled WMS overnight order was not placed (${(r && (r.message || r.code)) || 'unclear reply'}) — check the Fyers GTT list.`);
+    return r;
   }
 
   /** A day order edited in the Fyers app (C26, extended 07-Dec): price, trigger or quantity. Management
@@ -891,8 +935,15 @@ class Engine {
     const book = await this._call(() => this.broker.orderBook(account));
     const orders = book.ok ? book.orders : [];
     for (const row of rows) {
+      // R7.17.5: an order whose unfilled lots were handed to a linked order is managed through that order
+      if (row.validity === 'CARRY' && rows.some((c) => c.parent_command_id === row.id && c.action === 'place' && c.id !== row.id)) continue;
       const p = row.payload || {};
       const o = this._newOrder(row, T.sideOf(p), Number(p.lots ?? p.qty));
+      if (row.validity === 'CARRY' && row.parent_command_id && row.parent_command_id !== row.id) {
+        o.echoIds = [row.parent_command_id, row.root_command_id].filter((v, i, a) => v && a.indexOf(v) === i);
+        const root = rows.find((r) => r.id === row.root_command_id);
+        o.echoBase = root ? Number(root.filled_qty || 0) : null;
+      }
       const fid = row.broker_response && row.broker_response.id_fyers;   // a fired GTT's order has no tag, same Fyers ID
       const mine = (y) => y.tag === row.broker_tag || (fid && y.fyersId === fid && y.id !== row.broker_order_id);
       const x = orders.find((y) => mine(y) && ![1, 5, 7].includes(Number(y.status)))
