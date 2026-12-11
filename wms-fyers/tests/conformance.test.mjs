@@ -992,3 +992,119 @@ test('R7.16 recording the fired row fails → 🔴 GTT_FIRED_NOT_RECORDED, the f
   assert.ok(h.alerts.some((a) => a.code === 'GTT_FIRED_NOT_RECORDED'));
   assert.ok(h.reports.some((r) => r.row === row.id && r.status === 'FILLED'));
 });
+
+// ─── R7.17 — a fired CARRY order that ends unfilled (11-Dec: GOLDM take-profit fired 13:38, price fell back) ───
+function tpRow() {
+  return makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'SELL', lots: 1, price: 200000 } });
+}
+async function firedTp(h, { open = false } = {}) {
+  let n = 0;
+  h.engine.reporter.fired = async (row, id) => { n += 1; h.fired.push({ row: row.id, id }); return { ok: true, id: `F${n}` }; };
+  h.engine.reporter.marketOpen = async () => open;
+  h.broker.b.noFills = true;
+  // (the fake fires a SELL GTT when the price reaches its trigger from above)
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  const row = tpRow(); h.engine.handle(row); await h.advance(300);
+  const gtt1 = h.engine.orders.get(row.id).gttId;
+  h.quote(SYM, { bid: 199990, ask: 200000, last: 199995 }); await h.advance(500);     // GTT fires; no fill at 200000
+  h.quote(SYM, { bid: 200600, ask: 200610, last: 200605 }); await h.advance(300);     // price moves away
+  const o = h.engine.orders.get(row.id);
+  return { row, gtt1, firedId: o.brokerId, o };
+}
+
+test('R7.17 fired CARRY order dropped at the close (market closed) → new GTT, same prices, same row; only the fired row ends', async () => {
+  const h = setup();
+  const { row, gtt1, firedId } = await firedTp(h, { open: false });
+  assert.equal(h.fired.length, 1);
+  assert.ok(h.reports.some((r) => r.row === row.id && r.broker_order_id === firedId && r.broker_response && r.broker_response.fired_id === String(firedId)),
+    'the fired order is reported at once, with its id kept on the GTT row');
+  h.broker.dropCancelled(firedId); await h.advance(500);
+  const g = h.calls('placeGtt');
+  assert.equal(g.length, 2, 'one new GTT');
+  assert.deepEqual([g[1].body.orderInfo.leg1.price, g[1].body.orderInfo.leg1.triggerPrice, g[1].body.orderInfo.leg1.qty],
+    [g[0].body.orderInfo.leg1.price, g[0].body.orderInfo.leg1.triggerPrice, g[0].body.orderInfo.leg1.qty]);
+  assert.ok(h.reports.some((r) => r.row === 'F1' && r.status === 'CANCELLED'), 'the fired row ends');
+  assert.ok(!h.reports.some((r) => r.row === row.id && ['CANCELLED', 'EXPIRED'].includes(r.status)), 'the GTT row is never ended — the engine sees nothing');
+  const re = h.reports.find((r) => r.row === row.id && r.broker_response && r.broker_response.rearmed_from);
+  assert.equal(re.status, 'OPEN'); assert.equal(re.broker_response.rearmed_from, String(firedId));
+  const o = h.engine.orders.get(row.id);
+  assert.equal(o.phase, 'gtt'); assert.notEqual(o.gttId, gtt1);
+  // a late copy of the dropped order's message is not taken as a new fire
+  h.broker.dropCancelled(firedId); await h.advance(300);
+  assert.equal(h.fired.length, 1); assert.equal(h.calls('placeGtt').length, 2);
+  // next session: fires again and fills → FILLED on the same row
+  h.broker.b.noFills = false;
+  h.quote(SYM, { bid: 200000, ask: 200010, last: 199995 }); await h.advance(800);
+  assert.equal(h.fired.length, 2);
+  assert.equal(h.statusOf(row.id), 'FILLED');
+  assert.ok(!h.alerts.length, JSON.stringify(h.alerts));
+});
+
+test('R7.17 drop learned on a later day (Fyers reports it next morning, market open) → still dropped by the close: re-armed', async () => {
+  const h = setup();
+  const { row, firedId } = await firedTp(h, { open: true });
+  h.clock.t += 24 * 3600e3;                                  // next day, 09:30 IST, market open
+  h.broker.dropCancelled(firedId); await h.advance(500);
+  assert.equal(h.calls('placeGtt').length, 2);
+  assert.equal(h.engine.orders.get(row.id).phase, 'gtt');
+});
+
+test('R7.17 cancelled in the Fyers app while the market is open (same day) → cancelled by you: not placed again, reported as today', async () => {
+  const h = setup();
+  const { row, firedId } = await firedTp(h, { open: true });
+  h.broker.dropCancelled(firedId); await h.advance(500);
+  assert.equal(h.calls('placeGtt').length, 1);
+  assert.equal(h.statusOf(row.id), 'CANCELLED');
+  assert.ok(h.reports.some((r) => r.row === row.id && r.status === 'CANCELLED'));
+});
+
+test('R7.17 market state unknown (gate cannot say) → treated as cancelled by you, 🔴 CARRY_DROP_UNSURE', async () => {
+  const h = setup();
+  const { row, firedId } = await firedTp(h, { open: false });
+  h.engine.reporter.marketOpen = async () => { throw new Error('gate 503'); };
+  h.broker.dropCancelled(firedId); await h.advance(500);
+  assert.equal(h.calls('placeGtt').length, 1);
+  assert.equal(h.statusOf(row.id), 'CANCELLED');
+  assert.ok(h.alerts.some((a) => a.code === 'CARRY_DROP_UNSURE'));
+});
+
+test('R7.17 part-filled, then dropped at the close → not re-armed in this version, 🔴 CARRY_PART_DROPPED', async () => {
+  const h = setup();
+  h.engine.reporter.fired = async (row, id) => { h.fired.push({ row: row.id, id }); return { ok: true, id: 'F1' }; };
+  h.engine.reporter.marketOpen = async () => false;
+  h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'SELL', lots: 2, price: 200000 } });
+  h.engine.handle(row); await h.advance(300);
+  h.broker.b.partial = 1; h.broker.b.partialOnce = true;
+  h.quote(SYM, { bid: 200000, ask: 200010, last: 199995 }); await h.advance(800);
+  const o = h.engine.orders.get(row.id); assert.equal(o.filled, 1);
+  h.broker.dropCancelled(o.brokerId); await h.advance(500);
+  assert.equal(h.calls('placeGtt').length, 1);
+  assert.ok(h.alerts.some((a) => a.code === 'CARRY_PART_DROPPED'));
+});
+
+test('R7.17 restart: its GTT fired on an earlier day and that order is not in today\'s book → dropped by the close: re-armed on recovery', async () => {
+  const h = setup();
+  h.engine.reporter.fired = async (row, id) => { h.fired.push({ row: row.id, id }); return { ok: true, id: 'F1' }; };
+  h.engine.reporter.marketOpen = async () => false;
+  const row = { ...tpRow(), broker_order_id: 'GTT-OLD', filled_qty: 0,
+    broker_response: { id_fyers: 'old-fyers-id', gtt_id: 'GTT-OLD', fired_id: '26121100316383' } };
+  await h.engine.recover([row], 'acct1'); await h.advance(300);
+  const g = h.calls('placeGtt');
+  assert.equal(g.length, 1, 'a new GTT');
+  assert.equal(g[0].body.orderInfo.leg1.price, 200000);
+  assert.ok(h.reports.some((r) => r.row === 'F1' && r.status === 'CANCELLED'));
+  assert.equal(h.engine.orders.get(row.id).phase, 'gtt');
+});
+
+test('R7.17 restart while the fired order still rests (same day) → linked, and the GTT row keeps the fired order\'s id for a later restart', async () => {
+  const h = setup();
+  h.engine.reporter.fired = async (row, id) => { h.fired.push({ row: row.id, id }); return { ok: true, id: 'F1' }; };
+  h.broker.b.noFills = true;
+  const fired = h.broker._book('acct1', { fyersId: 'fy-1', orderTag: null, symbol: SYM, side: -1, qty: 1, type: 1, limitPrice: 200000, stopPrice: 0 });
+  const row = { ...tpRow(), broker_order_id: 'GTT-1', filled_qty: 0, broker_response: { id_fyers: 'fy-1' } };
+  await h.engine.recover([row], 'acct1'); await h.advance(300);
+  const o = h.engine.orders.get(row.id);
+  assert.equal(o.brokerId, fired.id); assert.equal(o.firedRowId, 'F1');
+  assert.ok(h.reports.some((r) => r.row === row.id && r.broker_response && r.broker_response.fired_id === String(fired.id)));
+});

@@ -174,6 +174,8 @@ class FakeFyers {
   /** Simulate an order placed in the Fyers app (C25). */
   outsideOrder(account, symbol) { const o = this._book(account, { orderTag: null, symbol, side: 1, qty: 1, type: 1, limitPrice: 1, stopPrice: 0 }); return o; }
   expire(id) { const o = this.orders.get(id); o.status = 7; this._emit(o); }
+  /** An unfilled day order dropped at the close, or cancelled in the Fyers app — Fyers reports both as "Cancelled" (1). */
+  dropCancelled(id) { const o = this.orders.get(id); o.status = 1; this._emit(o); }
 
   _emit(o) {
     if (this.b.feedDead) return;

@@ -19,6 +19,7 @@ const T = require('./translate-fyers');
 
 const RANK = { PENDING: 0, OPEN: 1, PARTIAL: 2, FILLED: 9, CANCELLED: 9, REJECTED: 9, EXPIRED: 9 };
 const FINAL = new Set(['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED']);
+const istDay = (ms) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
 const BACKOFF = [2000, 5000, 10000, 20000];   // R7.10
 
 class Engine {
@@ -213,7 +214,15 @@ class Engine {
     o.phase = 'sent';
     o.held = [upd];                                          // the update that showed the fire goes first
     try {
-      try { await this.reporter.fired(o.row, upd.id); }
+      o.firedAt = this.clock.now(); o.firedRowId = null;
+      try {
+        const res = await this.reporter.fired(o.row, upd.id);
+        o.firedRowId = (res && res.id) || null;
+        // the fired order's own row shows its status from the start (11-Dec: it stayed blank until a change);
+        // the GTT row keeps which order its GTT created, so a restart can find it again (R7.17)
+        this._report(o.row, { status: o.status || 'OPEN', broker_order_id: upd.id,
+          broker_response: { id_fyers: o.gttFyersId || null, gtt_id: o.gttId || null, fired_id: String(upd.id), rearms: o.rearms || 0 } });
+      }
       catch (e) {                                            // fired row not recorded: fills still reach the GTT row (counted there)
         this.log('fired_failed', { row: o.row.id, id: upd.id, error: String(e && e.message) });
         this._alert('GTT_FIRED_NOT_RECORDED', o, `A WMS overnight order (GTT) fired (order ${upd.id}) but WMS could not record it — check the fill was booked`);
@@ -403,6 +412,7 @@ class Engine {
     if (o && o.leg === 1 && u.id && o.brokerId && u.id !== o.brokerId && o.other && o.other.brokerId === u.id) o = o.other;
     if (!o) return this._unknownOrder(account, u);
     if (o.held) { o.held.push(u); return; }                  // R7.16.1: fired row not confirmed yet — hold
+    if (o.deadIds && u.id && o.deadIds.has(String(u.id))) return;   // R7.17: a dropped fired order, already re-armed
     if (o.phase === 'gtt' && u.id && u.id !== o.gttId) { this._gttFired(o, u); return; }
     this._apply(o, u);
   }
@@ -420,6 +430,15 @@ class Engine {
       if (u.source === 'rest') this.restFillCount.set(o.account, (this.restFillCount.get(o.account) || 0) + 1);
       if (o.trigger != null && !o.triggered) this._triggered(o, 'first fill');   // R4.5
     }
+    if ((status === 'CANCELLED' || status === 'EXPIRED') && this._carryDrop(o)) {   // R7.17: a fired CARRY order ended unfilled
+      o.rearming = true;
+      this._carryDropped(o, status, before);
+      return;
+    }
+    this._applyStatus(o, status, before);
+  }
+
+  _applyStatus(o, status, before) {
     this._advance(o, status);
     if (o.status !== before.status || o.filled !== before.filled) {   // only real changes (R7.9, C80)
       this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
@@ -428,6 +447,66 @@ class Engine {
     if (o.status === 'FILLED' && o.other && !FINAL.has(o.other.status)) this._cancelOther(o);
     if (o.status === 'FILLED' && o.other && o.other.status === 'FILLED') this._alert('BOTH_LEGS', o, 'Both legs of a two-leg order filled — no corrective order sent');  // C37
     if (FINAL.has(o.status)) this._endChase(o, o.status.toLowerCase());
+  }
+
+  // ───────────────────────────── R7.17 — a fired CARRY order that ends unfilled ─────────────────────────────
+  // A GTT fires once (F4): the order it creates is a day order. If the price falls back and it is still unfilled
+  // at the close, Fyers drops it (reported "Cancelled", late — F18). CARRY means it lives until filled or cancelled
+  // by WMS, so the service places a new GTT at the same prices and keeps the same row (11-Dec, your rule):
+  //   • dropped by the close → continue: a new GTT, same row; the engine is not told anything ended;
+  //   • cancelled by you in the Fyers app → stop managing; reported as today (the engine decides, e.g. Scalp Q36).
+  // Fyers gives no flag telling the two apart (WMS GTT Engine Plan §3), so the time decides: ended on a later
+  // day than it fired, or while the market is closed → dropped by the close; otherwise → cancelled by you.
+
+  _carryDrop(o) {
+    return o.validity === 'CARRY' && o.firedAt !== undefined && !!o.brokerId && !o.cancelRequested && !o.rearming
+      && !o.other && !(o.gttLimits && o.gttLimits.length > 1) && o.managed !== false;
+  }
+
+  async _carryDropped(o, status, before) {
+    const now = this.clock.now();
+    const laterDay = o.firedAt != null && istDay(now) !== istDay(o.firedAt);
+    let open = null;
+    if (!laterDay) {
+      try { const r = this.reporter.marketOpen ? await this.reporter.marketOpen(o.row.broker_symbol || o.symbol) : null; open = r == null ? null : !!r; }
+      catch (e) { open = null; }
+    }
+    const byClose = laterDay || open === false;
+    if (!byClose) {                                          // cancelled by you (or the market state unknown)
+      o.rearming = false;
+      if (open == null) this._alert('CARRY_DROP_UNSURE', o, `A WMS overnight order's fired order (${o.brokerId}) was cancelled and WMS could not tell if the market was open — treated as cancelled by you, not placed again. Check it.`);
+      return this._applyStatus(o, status, before);
+    }
+    if (o.filled > 0) {                                      // part-filled, then dropped: not re-armed in this version
+      o.rearming = false;
+      this._alert('CARRY_PART_DROPPED', o, `A WMS overnight order filled ${o.filled} of ${o.lots} lots and its fired order was dropped at the close — the other ${o.lots - o.filled} lot(s) are NOT placed again. Decide by hand.`);
+      return this._applyStatus(o, status, before);
+    }
+    const deadId = String(o.brokerId);
+    o.deadIds = o.deadIds || new Set(); o.deadIds.add(deadId);
+    o.brokerId = null;                                       // kept in byBrokerId, so a late copy finds this order and is ignored
+    if (o.firedRowId) this._report({ id: o.firedRowId }, { status, broker_order_id: deadId, note: 'dropped by Fyers at the close (unfilled) — placed again as a new GTT (R7.17)' });
+    if (o.kind === 'MARKET') { this._unwatch(o); o.triggered = false; }
+    o.limit = o.gttLimits ? o.gttLimits[0] : o.limit;
+    o.phase = 'rearm';
+    const body = T.gttBody(o.row, { limit: o.limit, trigger: o.trigger });
+    await this.pacer.acquire(o.account, false);
+    const r = await this._call(() => this.broker.placeGtt(o.account, body));
+    o.rearming = false;
+    if (r.ok) {
+      o.gttId = r.id; o.phase = 'gtt'; o.status = 'OPEN'; o.firedAt = undefined; o.firedRowId = null;
+      o.gttFyersId = (r.raw && r.raw.id_fyers) || null;
+      o.rearms = (o.rearms || 0) + 1;
+      this.log('carry_rearmed', { row: o.row.id, dropped: deadId, gtt: r.id });
+      return this._report(o.row, { status: 'OPEN', broker_response: { ...(r.raw || {}), gtt_id: r.id, rearmed_from: deadId, rearms: o.rearms },
+        note: `fired order ${deadId} dropped at the close unfilled — new GTT ${r.id} at the same prices (R7.17)` });
+    }
+    if (r.unclear) {                                         // the new GTT may or may not exist: never sent twice (R3.8)
+      o.phase = 'gtt'; o.gttId = null;
+      return this._alert('CARRY_REARM_UNCLEAR', o, `A WMS overnight order was dropped at the close; placing it again got no clear reply — check the Fyers GTT list (it is NOT sent again).`);
+    }
+    this._alert('CARRY_REARM_REFUSED', o, `A WMS overnight order was dropped at the close; Fyers refused to place it again (${r.message || r.code}) — the order is no longer resting.`);
+    return this._applyStatus(o, status, before);
   }
 
   /** A day order edited in the Fyers app (C26, extended 07-Dec): price, trigger or quantity. Management
@@ -818,14 +897,30 @@ class Engine {
       const mine = (y) => y.tag === row.broker_tag || (fid && y.fyersId === fid && y.id !== row.broker_order_id);
       const x = orders.find((y) => mine(y) && ![1, 5, 7].includes(Number(y.status)))
             || orders.find(mine);
-      if (!x) { o.phase = 'gtt'; o.gttId = row.broker_order_id; o.gttFyersId = fid || null; o.status = 'OPEN'; continue; }
+      const br = row.broker_response || {};
+      if (!x && row.validity === 'CARRY' && br.fired_id && !(Number(row.filled_qty) > 0)) {
+        // R7.17: its GTT fired on an earlier day and that order is not in today's book (Fyers dropped it at the
+        // close; the service learns it only now, e.g. after the morning restart) → dropped by the close: re-armed
+        o.phase = 'sent'; o.status = 'OPEN'; o.gttId = br.gtt_id || row.broker_order_id; o.gttFyersId = fid || null;
+        o.trigger = o.trigger ?? Number(p.trigger ?? p.price ?? p.limitPrice);
+        if (o.kind === 'MARKET') { o.start = o.trigger; o.limit = this._stage1(o).price; } else o.limit = Number(p.price ?? p.limitPrice);
+        o.gttLimits = [o.limit]; o.brokerId = String(br.fired_id); this.byBrokerId.set(o.brokerId, o); o.firedAt = 0;
+        try { const res = await this.reporter.fired(row, br.fired_id); o.firedRowId = (res && res.id) || null; } catch (e) { o.firedRowId = null; }
+        if (this._carryDrop(o)) { o.rearming = true; await this._carryDropped(o, 'CANCELLED', { status: o.status, filled: 0 }); }
+        continue;
+      }
+      if (!x) { o.phase = 'gtt'; o.gttId = br.gtt_id || row.broker_order_id; o.gttFyersId = fid || null; o.status = 'OPEN'; continue; }
       o.brokerId = x.id; this.byBrokerId.set(x.id, o);
       o.limit = Number(x.limitPrice); o.status = 'OPEN';
       o.ftype = Number(x.type) || (Number(x.stopPrice || 0) ? T.TYPE.STOP_LIMIT : T.TYPE.LIMIT);
       if (row.validity === 'CARRY' && row.broker_order_id && x.id !== row.broker_order_id) {
         // the GTT fired while the service was down: record its `fired` row now (idempotent at the gate)
-        o.gttId = row.broker_order_id;
-        try { await this.reporter.fired(row, x.id); } catch (e) { this.log('fired_record_failed', { row: row.id, err: String(e && e.message) }); }
+        o.gttId = (row.broker_response && row.broker_response.gtt_id) || row.broker_order_id;
+        o.firedAt = this.clock.now();                        // in today's book → it fired today (R7.17)
+        try { const res = await this.reporter.fired(row, x.id); o.firedRowId = (res && res.id) || null; } catch (e) { this.log('fired_record_failed', { row: row.id, err: String(e && e.message) }); }
+        if (!br.fired_id || String(br.fired_id) !== String(x.id)) {   // keep which order the GTT created (R7.17 restart path)
+          this._report(row, { status: 'OPEN', broker_order_id: x.id, broker_response: { ...br, id_fyers: fid || null, gtt_id: o.gttId, fired_id: String(x.id) } });
+        }
       }
       this._apply(o, { ...x, source: 'rest' });
       if (o.kind === 'MARKET' && !FINAL.has(o.status)) {

@@ -50,6 +50,8 @@ class Gate {
       alert: (evt) => this.call('alert', { event: { kind: 'alert', ...evt } }),
       nudgeImport: (account, id) => this.call('alert', { event: { kind: 'nudge_import', account, broker_order_id: id } }).catch(() => {}),
       fired: (row, brokerId) => this.call('fired', { id: baseId(row.id), broker_order_id: brokerId }),
+      /** Is the market open now for this contract (R7.17)? true / false; null when the gate cannot say. */
+      marketOpen: async (symbol) => { const r = await this.call('market_open', { broker_symbol: symbol }); return r && typeof r.open === 'boolean' ? r.open : null; },
       replace: async (row, lots) => {
         const r = await this.call('replace', { id: baseId(row.id), lots });
         if (!r || !r.ok) throw new Error(`replace refused: ${r && r.error}`);
