@@ -770,7 +770,8 @@ input.au-scalp-locked, input.au-scalp-locked:disabled { background: #f1f5f9; col
   <div class="automation-family-tabs">
     <button class="au-fam-tab-btn active" data-fam="health">⚡ Health &amp; Global</button>
     <button class="au-fam-tab-btn"        data-fam="at2">🧪 AT2-MS007</button>
-    <button class="au-fam-tab-btn"        data-fam="scalp">🧪 AT2-Scalp</button>
+    <button class="au-fam-tab-btn"        data-fam="scalpdash" title="Scalp dashboard (new, Scalp Dashboard Plan v2) — Dashboard · Activity · Controls">🧪 Scalp</button>
+    <button class="au-fam-tab-btn"        data-fam="scalp" title="The old Scalp page — kept until the switch-over (dashboard tracker 8)">🧪 Scalp (old)</button>
     <button class="au-fam-tab-btn"        data-fam="gs">🥈🥇 GS</button>
     <button class="au-fam-tab-btn"        data-fam="kh">🐦 KH</button>
     <button class="au-fam-tab-btn"        data-fam="pairs">🔗 Pairs</button>
@@ -1641,6 +1642,15 @@ input.au-scalp-locked, input.au-scalp-locked:disabled { background: #f1f5f9; col
           </div>
 
         </div>
+      </div>
+    </div>
+
+    <!-- Scalp dashboard (Scalp Dashboard Plan v2): Dashboard · Activity · Controls, rendered by scalp-dash.js
+         from one read (scalp_dash_read, migration 207) and scalp-calc.js. The old AT2-Scalp panel above stays
+         until the switch-over (dashboard tracker 8). -->
+    <div id="au-fam-scalpdash" class="automation-family-panel">
+      <div class="fam-scroll">
+        <div class="fam-page" id="sd-root"></div>
       </div>
     </div>
 
