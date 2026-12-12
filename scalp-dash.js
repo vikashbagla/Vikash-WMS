@@ -236,7 +236,9 @@ function sdRenderStatus() {
     var chips = [];
     chips.push(_sdUi.mode === 'live' ? '<span class="sd-chip sd-chip-live">● LIVE</span>' : '<span class="sd-chip sd-chip-paper">● PAPER</span>');
     if (!d) { el.innerHTML = chips.join('') + (_sd.err ? '<span class="sd-chip sd-chip-crit">not loaded</span>' : '<span class="sd-chip">Loading…</span>'); return; }
-    var now = Date.now();
+    // Heartbeat ages are measured at the moment the data was read (server time), so an idle page
+    // does not drift to amber/red on its own — Refresh re-reads.
+    var now = d.now ? new Date(d.now).getTime() : Date.now();
     function hb(id) { return (d.heartbeats || []).filter(function (h) { return h.id === id; })[0]; }
     function ageDot(h, amberMin, redMin) {
         if (!h || !h.updated_at) return { cls: 'r', txt: 'no heartbeat' };
@@ -521,9 +523,13 @@ function sdCardHead(key, title, sub, extra) {
         + (sub ? '<small>' + sub + '</small>' : '') + '<span class="sd-sp"></span>' + (extra || '') + '</div>';
 }
 function sdWireToggles(scope) {
+    // The whole card header toggles (not just the small arrow); clicks on pickers / buttons inside it don't.
     (scope || document).querySelectorAll('.sd-tog').forEach(function (t) {
-        if (t.dataset.wired) return; t.dataset.wired = '1';
-        t.addEventListener('click', function () {
+        var head = t.closest('.sd-ch') || t;
+        if (head.dataset.wired) return; head.dataset.wired = '1';
+        head.style.cursor = 'pointer';
+        head.addEventListener('click', function (ev) {
+            if (ev.target.closest('.sd-pf, button, input, select, a, .sd-seg')) return;
             var k = t.dataset.key; _sdUi.collapsed[k] = !_sdUi.collapsed[k]; sdSave();
             if (k === 'c6' || k === 'c7') sdMarkViewDirty();
             sdRenderDashboard();
@@ -1006,6 +1012,7 @@ function sdRenderActivity() {
     el.querySelectorAll('.sd-tab').forEach(function (b) { b.addEventListener('click', function () { _sdUi.activityTab = b.dataset.t; sdSave(); sdRenderActivity(); }); });
     if (tab === 'alerts') { sdRenderAlerts(); return; }
     sdLoadActivity().then(function () {
+        if (_sdUi.activityTab !== tab) return;   // the user moved to another tab while this loaded
         if (tab === 'orders') sdRenderOrders(); else if (tab === 'events') sdRenderEvents(); else sdRenderLog();
     });
 }
@@ -1038,7 +1045,7 @@ function sdRenderAlerts() {
     var al = (d.alerts || []).slice().sort(function (a, b) { return (isOpenAlert(a) ? 0 : 1) - (isOpenAlert(b) ? 0 : 1) || String(b.last_seen).localeCompare(String(a.last_seen)); });
     if (!al.length) { host.innerHTML = '<div class="sd-empty">No Scalp alerts.</div>'; return; }
     var sev = { critical: 'r', warn: 'a', warning: 'a', info: 'g' };
-    host.innerHTML = '<div class="sd-tblwrap"><table class="sd-tbl sd-pt"><thead><tr><th style="width:26px"></th><th>Alert</th><th>Strategy</th><th class="r">Seen</th><th>First</th><th>Last</th><th>Escalated</th><th>State</th></tr></thead><tbody>'
+    host.innerHTML = '<div class="sd-tblwrap"><table class="sd-tbl sd-pt" style="table-layout:fixed"><colgroup><col style="width:26px"><col style="width:40%"><col style="width:13%"><col style="width:6%"><col style="width:11%"><col style="width:11%"><col style="width:11%"><col style="width:8%"></colgroup><thead><tr><th></th><th>Alert</th><th>Strategy</th><th class="r">Seen</th><th>First</th><th>Last</th><th>Escalated</th><th>State</th></tr></thead><tbody>'
         + al.map(function (a) {
             var s = d.stratById[a.strategy_id];
             return '<tr class="' + (isOpenAlert(a) ? '' : 'sd-dim') + '"><td class="c"><i class="sd-sd ' + (sev[a.severity] || 'a') + '" title="' + sdEsc(a.severity) + '"></i></td>'
@@ -1047,6 +1054,13 @@ function sdRenderAlerts() {
                 + '<td>' + (a.resolved_at ? 'resolved ' + sdDT(a.resolved_at) : (a.severity === 'info' ? 'note' : '<b>open</b>')) + '</td></tr>';
         }).join('') + '</tbody></table></div>';
 }
+/** Seconds → "6.7 s" / "12 min" / "3.1 h". Clock differences can make a few tenths negative; shown as 0. */
+function sdDur(sec) {
+    sec = Math.max(0, sec);
+    if (sec < 60) return sec.toFixed(1) + ' s';
+    if (sec < 3600) return Math.round(sec / 60) + ' min';
+    return (sec / 3600).toFixed(1) + ' h';
+}
 function sdRenderOrders() {
     var host = document.getElementById('sd-act-body'); var a = _sd.activity;
     var rows = (a.orders || []).filter(function (o) {
@@ -1054,11 +1068,11 @@ function sdRenderOrders() {
         var s = (_sd.data.strategies || []).filter(function (x) { return x.code === o.strategy_name; })[0];
         return s && f.indexOf(s.id) >= 0;
     });
-    host.innerHTML = sdActErr() + '<div class="sd-tblwrap"><table class="sd-tbl sd-pt"><thead><tr><th>Written</th><th>Strategy</th><th>Kind</th><th>Side</th><th class="r">Lots</th><th>Status</th>'
+    host.innerHTML = sdActErr() + '<div class="sd-tblwrap"><table class="sd-tbl sd-pt"><colgroup><col style="width:9%"><col style="width:10%"><col style="width:14%"><col style="width:5%"><col style="width:4%"><col style="width:8%"><col style="width:9%"><col style="width:9%"><col style="width:8%"><col style="width:8%"><col></colgroup><thead><tr><th>Written</th><th>Strategy</th><th>Kind</th><th>Side</th><th class="r">Lots</th><th>Status</th>'
         + '<th>Placed</th><th>Filled</th><th class="r">Price</th><th class="r">Time to fill</th><th>Broker reason</th></tr></thead><tbody>'
         + (rows.length ? rows.map(function (o) {
             var p = o.payload || {}; var kind = o.action === 'cancel' ? 'Cancel' : (o.order_kind === 'MARKET' ? 'Entry / exit (market)' : (o.validity === 'CARRY' ? 'Take-profit' : (o.order_kind || o.action)));
-            var t = (o.filled_at && o.created_at) ? ((new Date(o.filled_at) - new Date(o.created_at)) / 1000).toFixed(1) + ' s' : '-';
+            var t = (o.filled_at && o.created_at) ? sdDur((new Date(o.filled_at) - new Date(o.created_at)) / 1000) : '-';
             return '<tr><td>' + sdDT(o.created_at) + '</td><td>' + sdEsc(o.strategy_name) + '</td><td>' + sdEsc(kind) + (o.changed_outside ? ' <span class="sd-amber" title="changed in the Fyers app">✎</span>' : '') + '</td>'
                 + '<td>' + sdEsc(p.side || '') + '</td><td class="r">' + (p.lots || '') + '</td><td>' + sdEsc(o.broker_status || o.status) + '</td>'
                 + '<td>' + sdDT(o.placed_at) + '</td><td>' + sdDT(o.filled_at) + '</td><td class="r">' + (o.avg_fill_price ? sdPx(o.avg_fill_price, String(o.strategy_name).indexOf('reliance') >= 0 ? 'NSE' : 'MCX') : '-') + '</td>'
@@ -1071,7 +1085,16 @@ function sdRenderEvents() {
     host.innerHTML = sdActErr() + '<h4 class="sd-h4">Signals</h4><div class="sd-tblwrap"><table class="sd-tbl sd-pt"><thead><tr><th>Fired</th><th>Strategy</th><th>Intent</th><th>Detail</th></tr></thead><tbody>'
         + ((a.signals || []).map(function (s) {
             var st = d.stratById[s.strategy_id] || {};
-            return '<tr><td>' + sdDT(s.fired_at) + '</td><td>' + sdEsc(st.display_name || '') + '</td><td>' + sdEsc(s.intent) + '</td><td class="sd-wrap sd-mono">' + sdEsc(JSON.stringify(s.metrics || {})) + '</td></tr>';
+            var m = s.metrics || {}; var parts = [];
+            var bk = (d.books || []).filter(function (b) { return b.strategy_id === s.strategy_id && b.contract; })[0];
+            var sx = bk ? (bk.contract.exchange || sdExch(bk.contract.symbol)) : '';
+            if (m.ladder != null) parts.push('ladder ' + m.ladder);
+            if (m.trigger_price != null) parts.push('trigger ' + sdPx(m.trigger_price, sx));
+            if (m.decision_price != null) parts.push('decision ' + sdPx(m.decision_price, sx));
+            Object.keys(m).forEach(function (k) {
+                if (['ladder', 'trigger_price', 'decision_price'].indexOf(k) < 0 && m[k] != null && typeof m[k] !== 'object') parts.push(k.replace(/_/g, ' ') + ' ' + m[k]);
+            });
+            return '<tr><td>' + sdDT(s.fired_at) + '</td><td>' + sdEsc(st.display_name || '') + '</td><td>' + sdEsc(s.intent) + '</td><td class="sd-wrap">' + sdEsc(parts.join(' · ')) + '</td></tr>';
         }).join('') || '<tr><td colspan="4" class="sd-empty">None.</td></tr>') + '</tbody></table></div>'
         + '<h4 class="sd-h4">Rung events</h4><div class="sd-tblwrap"><table class="sd-tbl sd-pt"><thead><tr><th>At</th><th>Book · rung</th><th>Event</th><th class="r">Price</th><th class="r">Lots</th><th>Detail</th></tr></thead><tbody>'
         + ((a.events || []).map(function (e) {
@@ -1086,7 +1109,7 @@ function sdRenderLog() {
         + ((a.log || []).map(function (l) {
             var dg = l.digest || {}; var lines = Array.isArray(dg.lines) ? dg.lines : (Array.isArray(dg.notes) ? dg.notes : null);
             return '<tr><td>' + sdDT(l.run_at) + '</td><td class="sd-wrap">' + (lines ? lines.map(sdEsc).join('<br>') : '<span class="sd-mono">' + sdEsc(JSON.stringify(dg)) + '</span>') + '</td></tr>';
-        }).join('') || '<tr><td colspan="2" class="sd-empty">No runs logged.</td></tr>') + '</tbody></table></div>';
+        }).join('') || '<tr><td colspan="2" class="sd-empty">No runs logged — the Scalp engine (wms-scalp) does not write a run log yet. Orders and Signals and events hold the full history meanwhile.</td></tr>') + '</tbody></table></div>';
 }
 
 // ============================================================================
@@ -1278,7 +1301,9 @@ async function sdRollNow(bid) {
         var sc = j && j.screen;
         if (!j.ok || !sc) { body.innerHTML = '<span class="sd-errmsg">✕ ' + sdEsc(j.error || 'no check screen') + '</span>'; return; }
         var blocked = (sc.checks || []).some(function (c) { return c.blocks && !c.pass; });
-        body.innerHTML = '<table class="sd-kv"><tr><td>From → to</td><td class="r">' + sdEsc(String(sc.from || '-').replace(/^[A-Z]+:/, '')) + ' → ' + sdEsc(String(sc.to || '-').replace(/^[A-Z]+:/, '')) + '</td></tr>'
+        var toS = String(sc.to || '-').replace(/^[A-Z]+:/, '');
+        body.innerHTML = '<table class="sd-kv"><tr><td>From → to</td><td class="r">' + (sc.from ? sdEsc(String(sc.from).replace(/^[A-Z]+:/, '')) + ' → ' + sdEsc(toS)
+                : 'nothing to roll — the book is on ' + sdEsc(toS) + ' and no rungs sit on an older contract') + '</td></tr>'
             + '<tr><td>Rungs on the old contract</td><td class="r">' + (sc.rungs || []).length + ' · ' + (sc.lots || 0) + ' lots</td></tr>'
             + '<tr><td>Take-profits to cancel first</td><td class="r">' + (sc.resting_take_profits || 0) + '</td></tr>'
             + '<tr><td>How many rungs (oldest first)</td><td class="r"><input id="sd-rolln" type="number" min="1" max="' + Math.max(1, (sc.rungs || []).length) + '" value="' + Math.max(1, (sc.rungs || []).length) + '" style="width:70px"></td></tr></table>'
@@ -1398,8 +1423,12 @@ async function sdChaseModal() {
             var latest = {}; rows.forEach(function (r) { if (!latest[r.name]) latest[r.name] = r; });
             var names = Object.keys(latest); if (!names.length) { body.innerHTML = 'No SCALP rule sets found.'; return; }
             var keys = Object.keys(latest[names[0]]).filter(function (k) { return ['id', 'name', 'created_at', 'updated_at'].indexOf(k) < 0; });
-            body.innerHTML = '<table class="sd-tbl sd-pt"><thead><tr><th>Setting</th>' + names.map(function (n) { return '<th>' + sdEsc(n) + ' v' + sdEsc(latest[n].version) + '</th>'; }).join('') + '</tr></thead><tbody>'
-                + keys.filter(function (k) { return k !== 'version'; }).map(function (k) { return '<tr><td>' + sdEsc(k) + '</td>' + names.map(function (n) { var v = latest[n][k]; return '<td>' + sdEsc(typeof v === 'object' ? JSON.stringify(v) : v) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>';
+            var lab = { strategy: 'Strategy', kind: 'Order type', rest_buffer: 'Resting price buffer', rest_buffer_unit: 'Buffer unit', clock_start: 'Wait clock starts when',
+                wait_s: 'Wait before chasing (s)', after_wait: 'After the wait', step: 'Chase step', step_unit: 'Step unit', step_growth: 'Step growth (×)',
+                chase_every_s: 'Chase every (s)', alert_at_pct: 'Alert after moving (%)', max_chase_pct: 'Stop chasing after (%)', gap_wait_s: 'Wait on a gap (s)',
+                stale_price_s: 'Price counts as stale after (s)', note: 'Note', created_by: 'Created by' };
+            body.innerHTML = '<table class="sd-tbl" style="width:100%"><thead><tr><th>Setting</th>' + names.map(function (n) { return '<th>' + sdEsc(n) + ' v' + sdEsc(latest[n].version) + '</th>'; }).join('') + '</tr></thead><tbody>'
+                + keys.filter(function (k) { return k !== 'version' && !(k === 'created_by' && names.every(function (n) { return latest[n][k] == null; })); }).map(function (k) { return '<tr><td>' + sdEsc(lab[k] || k.replace(/_/g, ' ')) + '</td>' + names.map(function (n) { var v = latest[n][k]; return '<td>' + sdEsc(typeof v === 'object' ? JSON.stringify(v) : v) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>';
         } catch (e) { body.innerHTML = '<span class="sd-errmsg">✕ ' + sdEsc(e.message) + '</span>'; }
     } });
 }
