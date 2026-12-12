@@ -113,12 +113,12 @@ function sdIndex() {
     d.booksById = {}; (d.books || []).forEach(function (b) { d.booksById[b.id] = b; });
     d.stratById = {}; (d.strategies || []).forEach(function (s) { d.stratById[s.id] = s; });
     // Alerts arrive from two tables (wms_event + the engine's at2_alert). The same check can be raised in both
-    // (e.g. the contract-shared alert): show it once — same title and same open/resolved state — keeping the busier row.
+    // (e.g. the contract-shared alert): show it once — same title, same open/resolved state, other table — keeping the busier row.
     var seen = {};
     d.alerts = (d.alerts || []).filter(function (a) {
         var k = a.title + '|' + (a.resolved_at ? 'r' : 'o');
         var prev = seen[k];
-        if (!prev) { seen[k] = a; return true; }
+        if (!prev || prev.src === a.src) { if (!prev) seen[k] = a; return true; }   // only a cross-table twin is a duplicate
         if ((a.occurrences || 1) > (prev.occurrences || 1)) { Object.assign(prev, a); }
         return false;
     });
