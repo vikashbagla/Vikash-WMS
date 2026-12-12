@@ -7489,7 +7489,7 @@ async function autoAt2ConfirmClose() {
 // ── RLS ─────────────────────────────────────────────────────────────────────
 // Every at2_ table is owner-read (`auth.jwt()->>'email'`), verified 04-Aug-2026,
 // so these plain PostgREST reads work from the browser under the owner session.
-// Writes are revoked — the manual close goes through the at2-scalp EF (EX-09).
+// Writes are revoked — the manual close goes through the wms-scalp EF (EX-09).
 // ============================================================================
 
 var _auScalp = { strategies: [], books: [], trades: [], alerts: [], signals: [], events: [],
@@ -7795,8 +7795,7 @@ async function autoScalpRefresh() {
         // renderer. If the SCALP family row cannot be identified we leave the
         // data unfiltered rather than blank the page (F.13 — never show an empty
         // page that looks like "no trades").
-        var _ms007Fam = (_auScalp.families || []).find(function (f) { return f.code === 'SCALP'; })
-                     || (_auScalp.families || []).find(function (f) { return f.engine === 'at2-scalp'; });
+        var _ms007Fam = (_auScalp.families || []).find(function (f) { return f.code === 'SCALP'; });
         if (_ms007Fam) {
             var _ms007StratIds = new Set((_auScalp.strategies || [])
                 .filter(function (s) { return s.family_id === _ms007Fam.id; })
@@ -7898,7 +7897,7 @@ function auScalpRenderHeader() {
     var sub = document.getElementById('au-scalp-sub');
     if (sub) {
         var enabled = _auScalp.strategies.filter(function (s) { return s.enabled; }).length;
-        sub.textContent = 'Engine SCALP · at2-scalp · ' + _auScalp.strategies.length + ' strategy(ies), '
+        sub.textContent = 'Engine SCALP · wms-scalp · ' + _auScalp.strategies.length + ' strategy(ies), '
                         + enabled + ' enabled · state read from at2_trade';
     }
 }
@@ -8479,61 +8478,6 @@ async function auScalpCloseAllBook(mode, bookId) {
     }
 }
 
-// Manual "Reconcile covers" — fires the SAME recon action the market-open cron
-// fires (the at2-scalp EF's `recon` -> scalpReconLive): for every LIVE, enabled
-// book it verifies each rung's take-profit is actually resting at the broker and
-// re-arms any that is missing (hours-gated; skips REJECTED). No new engine code —
-// owner-token auth (wmsEdgeHeaders) is accepted by the EF's recon action.
-async function auScalpRecon(btn) {
-    var prev = btn ? btn.textContent : null;
-    if (btn) { btn.disabled = true; btn.textContent = 'Reconciling…'; }
-    try {
-        var r = await fetch(SUPABASE_URL + '/functions/v1/at2-scalp', {
-            method: 'POST',
-            headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ action: 'recon' })
-        });
-        var j = await r.json().catch(function () { return { error: 'response was not JSON' }; });
-        if (!(r.ok && j.ok)) { window.alert('Reconcile failed — ' + (j.error || ('HTTP ' + r.status))); return; }
-
-        var raw = j.notes || [];
-        console.log('[AT2-Scalp recon] raw notes:', raw);   // full engine detail lives here
-
-        // Refresh the book first so the status line reflects what recon just did.
-        try { await autoScalpRefresh(); } catch (e) { /* status falls back to pre-refresh cache */ }
-
-        // Status straight from the (refreshed) live book — robust, not parsed from text.
-        var HELD = ['open_protected', 'open_unprotected'];
-        var live = (_auScalp.trades || []).filter(function (t) { return t.mode === 'live' && HELD.indexOf(t.status) >= 0; });
-        var prot = live.filter(function (t) { return t.status === 'open_protected'; }).length;
-        var unprot = live.length - prot;
-
-        // Rung UUID -> "Book · CONTRACT"; keep only lines that describe a CHANGE
-        // (a re-arm or an alert) — drop the "already resting / no-op" chatter.
-        function labelFor(id) {
-            var t = (_auScalp.trades || []).find(function (x) { return x.id === id; });
-            if (!t) return id.slice(0, 8);
-            var bk = auScalpBookName(t.book_id) || 'book';
-            var sec = auScalpSecurity(t);
-            var sym = sec && sec.symbol ? String(sec.symbol).replace(/^(NSE|BSE|MCX):/, '').replace(/FUT$/, '') : '';
-            return bk + (sym ? ' · ' + sym : '');
-        }
-        var UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
-        var KEEP = /QUEUED|ALERT|REJECTED|NOT armed|unverifiable|could NOT|failed/i;
-        var changes = raw.filter(function (n) { return KEEP.test(n); }).map(function (n) {
-            return '• ' + n.replace(/^rung\s+/i, '').replace(UUID, labelFor);
-        });
-
-        window.alert('✓ Reconcile complete\n\n'
-            + live.length + ' live cover' + (live.length === 1 ? '' : 's') + ' — ' + prot + ' protected, ' + unprot + ' unprotected.\n\n'
-            + (changes.length ? ('Changed:\n' + changes.join('\n')) : 'No changes — every cover was already resting.'));
-    } catch (e) {
-        window.alert('Reconcile failed: ' + (e && e.message || e));
-    } finally {
-        if (btn) { btn.disabled = false; btn.textContent = prev; }
-    }
-}
-window.auScalpRecon = auScalpRecon;
 
 // Per-strategy "Poke driver" (mig 123). The \u26a1 button left of a strategy name bumps
 // armed_at on THAT strategy's enabled books via at2_scalp_request_poke(code). Only that
@@ -8567,39 +8511,6 @@ async function auScalpPoke(btn) {
 }
 window.auScalpPoke = auScalpPoke;
 
-// PAUSE / RESUME new entries for THIS strategy (params.entries_paused via
-// at2_scalp_set_entries_paused). A PAUSE, not a disable: exits, recon, roll and
-// arm-tracking keep running; only NEW entry-opens are suppressed in the engine.
-async function auScalpPauseToggle(btn) {
-    var code = btn ? btn.getAttribute('data-code') : null;
-    var paused = btn && btn.getAttribute('data-paused') === '1';
-    var next = !paused;
-    if (!code) { window.alert('Pause: no strategy code on the button.'); return; }
-    if (!window.confirm((next ? 'PAUSE new entries' : 'RESUME new entries') + ' for ' + code + '?\n\n'
-        + (next ? 'Existing rungs keep being managed (exits, recon, roll). Only NEW entries stop.'
-                : 'New entries resume on the next in-band dip.'))) return;
-    var prev = btn ? btn.textContent : null;
-    if (btn) { btn.disabled = true; btn.textContent = '\u23f3'; }
-    try {
-        var r = await fetch(SUPABASE_URL + '/rest/v1/rpc/at2_scalp_set_entries_paused', {
-            method: 'POST',
-            headers: wmsHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ p_strategy_code: code, p_paused: next })
-        });
-        var txt = await r.text();
-        if (!r.ok) { var reason = txt; try { var j = JSON.parse(txt); reason = j.message || j.hint || j.details || txt; } catch (e) {} window.alert('Pause toggle failed \u2014 ' + reason); return; }
-        var n = parseInt(txt, 10);
-        window.alert((next ? '\u23f8 Entries PAUSED for ' : '\u25b6 Entries RESUMED for ') + code
-            + ' (' + (isNaN(n) ? '?' : n) + ' strategy). '
-            + (next ? 'Exits, recon and roll keep running.' : 'Re-pokes on the next in-band dip.'));
-        if (typeof autoScalpRefresh === 'function') autoScalpRefresh();
-    } catch (e) {
-        window.alert('Pause toggle failed: ' + (e && e.message || e));
-    } finally {
-        if (btn) { btn.disabled = false; btn.textContent = prev; }
-    }
-}
-window.auScalpPauseToggle = auScalpPauseToggle;
 
 // Expand/collapse one book's CLOSED rungs (same pattern as the open table).
 function auScalpToggleClosedBook(mode, bookId) {
@@ -9227,8 +9138,7 @@ function auScalpRenderControls() {
                +   '<td>' + rollTxt + '</td>'
                +   '<td class="au-scalp-strat-actions">'
                +     '<button class="au-btn au-btn-secondary au-scalp-poke" data-code="' + auScalpEsc(s2.code) + '" title="⚡ Run now — runs the engine for this strategy\'s enabled books at the current price" onclick="event.stopPropagation();auScalpPoke(this)">⚡</button>'
-               +     ''   // ⏸ pause hidden 07-Dec-2026: wms-scalp reads the pause on each BOOK (Redo Q19); set it from chat until the dashboard redo
-               +     (false ? '<button class="au-btn au-btn-secondary au-scalp-pause' + (paused ? ' au-scalp-paused' : '') + '" data-code="' + auScalpEsc(s2.code) + '" data-paused="' + (paused ? '1' : '0') + '" title="' + (paused ? 'Resume new entries' : 'Pause NEW entries — exits, recon, roll keep running') + '" onclick="event.stopPropagation();auScalpPauseToggle(this)">' + (paused ? '▶' : '⏸') + '</button>' : '')
+               +     ''   // ⏸ strategy pause removed 12-Dec-2026 (old engine's setting; wms-scalp pauses per book — Scalp Redo 12.5)
                +     '<button class="au-btn au-btn-secondary au-scalp-edit" data-sid="' + s2.id + '" title="Edit">✏️</button>'
                +     '<button class="au-btn au-btn-primary au-scalp-save" data-sid="' + s2.id + '" style="display:none">Save</button>'
                +     '<button class="au-btn au-btn-secondary au-scalp-cancel" data-sid="' + s2.id + '" style="display:none">Cancel</button>'
@@ -9386,35 +9296,6 @@ function auScalpStrategyName(sid) {
  * where inline handlers are unreliable (CONTEXT.md §367). Re-wired on every
  * render because automation.js re-executes on module switches (D.13.14).
  */
-async function auScalpResetGrid(bid, btn) {
-    var row = (_auScalp.books || []).filter(function (x) { return x.id === bid; })[0];
-    var name = row ? (row.display_name || 'this book') : 'this book';
-    if (!window.confirm('Reset the grid for \u201C' + name + '\u201D?\n\n'
-        + 'This clears the book\u2019s grid history so it starts fresh \u2014 a first buy at market on the next scan while price is inside the band. '
-        + 'It is REFUSED if the book currently has any open position.')) return;
-    if (btn) btn.disabled = true;
-    try {
-        var r = await fetch(SUPABASE_URL + '/rest/v1/rpc/at2_scalp_reset_grid', {
-            method: 'POST',
-            headers: wmsHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ p_book_id: bid })
-        });
-        var txt = await r.text();
-        if (!r.ok) {
-            var reason = txt;
-            try { var j = JSON.parse(txt); reason = j.message || j.hint || j.details || txt; } catch (e) {}
-            window.alert('Grid reset refused:\n\n' + reason);
-            if (btn) btn.disabled = false;
-            return;
-        }
-        window.alert('\u2713 Grid reset for \u201C' + name + '\u201D.\nIt will take a fresh position on the next in-band scan.');
-        if (typeof autoScalpRefresh === 'function') autoScalpRefresh();
-    } catch (e) {
-        window.alert('Grid reset failed: ' + String(e && e.message || e));
-        if (btn) btn.disabled = false;
-    }
-}
-
 function auScalpWireControls() {
     var root = document.getElementById('au-scalp-controls-content');
     if (!root) return;
@@ -9472,7 +9353,7 @@ function auScalpWireControls() {
         });
         // Hide/Restore is hidden while editing — it re-renders the card, which
         // would throw away whatever is half-typed.
-        scope.querySelectorAll('.au-scalp-edit,.au-scalp-bedit,.au-scalp-hide,.au-scalp-bhide,.au-scalp-breset')
+        scope.querySelectorAll('.au-scalp-edit,.au-scalp-bedit,.au-scalp-hide,.au-scalp-bhide')
              .forEach(function (b) { b.style.display = editing ? 'none' : ''; });
         scope.querySelectorAll('.au-scalp-save,.au-scalp-cancel,.au-scalp-bsave,.au-scalp-bcancel')
              .forEach(function (b) { b.style.display = editing ? '' : 'none'; });
@@ -9514,10 +9395,6 @@ function auScalpWireControls() {
         b.addEventListener('click', function () {
             auScalpSetHidden('at2_book', b.dataset.bid, b.dataset.hidden !== '1', b);
         });
-    });
-
-    root.querySelectorAll('.au-scalp-breset').forEach(function (b) {
-        b.addEventListener('click', function () { auScalpResetGrid(b.dataset.bid, b); });
     });
 
     root.querySelectorAll('.au-scalp-uinput').forEach(function (inp) {
@@ -10074,7 +9951,7 @@ function auScalpNewBookModal() {
 
 // ── Manual close (EX-09) ────────────────────────────────────────────────────
 //
-// ☠️ THIS IS NOT A SECOND WAY TO CLOSE A POSITION. It calls the at2-scalp EF's
+// ☠️ THIS IS NOT A SECOND WAY TO CLOSE A POSITION. It calls the wms-scalp EF's
 // `manual_close` action, which runs cancel → exit → re-place through the SAME
 // write functions an engine exit uses. The browser never touches the order
 // queue and never calls the at2_* RPCs directly — a second implementation is
