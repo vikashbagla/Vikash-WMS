@@ -8,7 +8,7 @@ const { Engine } = require('../lib/engine.js');
 
 function engineAt({ feedUp, tickAtMs }) {
   let now = 0;
-  const e = new Engine({ clock: { sleep: async (ms) => { now += ms; if (tickAtMs != null && now >= tickAtMs) e.quotes.set('MCX:X', { last: 100 }); } },
+  const e = new Engine({ clock: { sleep: async (ms) => { now += ms; if (tickAtMs != null && now >= tickAtMs) e.quotes.set('MCX:X', { last: 100, at: now }); } },
     priceFeedUp: () => feedUp(now) });
   return { e, elapsed: () => now };
 }
@@ -29,4 +29,20 @@ test('feed never comes back → refused after ~15 s', async () => {
   const { e, elapsed } = engineAt({ feedUp: () => false });
   await assert.rejects(e._quoteFor({ symbol: 'MCX:X' }), /no live price/);
   assert.ok(elapsed() >= 14900 && elapsed() < 15300);
+});
+
+test('G1 (12-Dec): a price held from before the order is never used — waits for a fresh one', async () => {
+  let now = 10000;
+  const e = new Engine({ clock: { sleep: async (ms) => { now += ms; if (now >= 10800) e.quotes.set('MCX:X', { last: 105, at: now }); } }, priceFeedUp: () => true });
+  e.quotes.set('MCX:X', { last: 90, at: 1000 });            // 9 s old when the order arrives
+  const q = await e._quoteFor({ symbol: 'MCX:X', arrivedAt: 10000 });
+  assert.equal(q.last, 105, 'the fresh price, not the held one');
+  assert.ok(now >= 10800);
+});
+
+test('G1: only a stale held price and no new tick → refused, nothing sent on the old price', async () => {
+  let now = 10000;
+  const e = new Engine({ clock: { sleep: async (ms) => { now += ms; } }, priceFeedUp: () => true });
+  e.quotes.set('MCX:X', { last: 90, at: 9000 });
+  await assert.rejects(e._quoteFor({ symbol: 'MCX:X', arrivedAt: 10000 }), /no live price/);
 });

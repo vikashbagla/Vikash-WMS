@@ -110,6 +110,25 @@ test('C13/C68 MARKET without trigger: limit at best opposite ± buffer, never ty
   assert.equal(p.limitPrice, 199985);   // 200000 − 0.0075% (15) → tick 1, aggressive
 });
 
+test('G1/G2 (12-Dec) a price held from an earlier order is not used; the start, its age and the send times are on the row', async () => {
+  const h = setup();
+  h.engine.onQuote(SYM, { bid: 190000, ask: 190010, last: 190005 });   // held from earlier — the contract is not watched
+  h.clock.t += 600e3;                                                  // 10 minutes later the market is at 200,000
+  h.broker.setQuote(SYM, { bid: 200000, ask: 200010, last: 200005 });
+  const row = makeRow({ payload: { side: 'SELL', lots: 2 } });
+  h.engine.handle(row); await h.advance(1500);
+  const p = h.calls('place')[0].body;
+  assert.equal(p.limitPrice, 199985, 'first limit from the fresh price, not the 10-minute-old one');
+  assert.equal(h.statusOf(row.id), 'FILLED');
+  const end = h.reports.find((r) => r.row === row.id && r.final);
+  assert.ok(end, 'a chase log is reported even though it filled on its first limit');
+  const st = end.chase_log.map((m) => m.stage);
+  assert.deepEqual(st.filter((x) => ['stage1', 'sent', 'accepted'].includes(x)), ['stage1', 'sent', 'accepted']);
+  const s1 = end.chase_log.find((m) => m.stage === 'stage1');
+  assert.equal(s1.start, 200000); assert.ok(s1.price_age_ms < 1000); assert.ok(s1.waited_ms >= 0);
+  assert.ok(end.chase_log.find((m) => m.stage === 'sent').since_pickup_ms >= 0);
+});
+
 test('C13 MARKET + trigger rests as stop-limit with the stage-1 limit', async () => {
   const h = setup();
   h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });
