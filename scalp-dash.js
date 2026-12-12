@@ -133,11 +133,18 @@ function sdSubscribePrices() {
     if (typeof wmsStartRefreshTimer === 'function' && typeof wmsIsRefreshWindow === 'function'
         && wmsIsRefreshWindow() && window.fyersToken) wmsStartRefreshTimer();
 }
+/**
+ * Live prices only. A price the app saved from an earlier session (`_saved`) is NOT live — it can be days old
+ * (seen 12-Dec: the "MCX:" key held an old GOLDM price while the bare key held Friday's close). Without a live
+ * price the figures fall back to the last stored close from the database (scalp_dash_read), labelled "last close".
+ */
 function sdLtp() {
     var out = {}; var cache = window.wmsLivePrices || {};
+    function live(rec) { return rec && typeof rec.lp === 'number' && rec.lp > 0 && !rec._saved; }
     sdSymbols().forEach(function (s) {
-        var rec = cache[s] || cache[s.replace(/^[A-Z]+:/, '')];
-        if (rec && typeof rec.lp === 'number' && rec.lp > 0) out[s] = rec.lp;
+        var a = cache[s.replace(/^[A-Z]+:/, '')], b = cache[s];
+        var rec = live(a) ? a : (live(b) ? b : null);
+        if (rec) out[s] = rec.lp;
     });
     return out;
 }
@@ -186,7 +193,8 @@ async function sdEngineHealth() {
             body: JSON.stringify({ action: 'health' })
         });
         var j = await r.json();
-        _sd.engineVersion = j && j.version ? String(j.version) : '?';
+        var m = j && j.version ? String(j.version).match(/\d+\.\d+\.\d+/) : null;
+        _sd.engineVersion = m ? m[0] : (j && j.version ? String(j.version) : '?');
     } catch (e) { _sd.engineVersion = 'unreachable'; }
     sdRenderStatus();
 }
@@ -248,7 +256,8 @@ function sdRenderStatus() {
     var mk = {};
     (d.books || []).forEach(function (b) { if (b.contract) mk[b.contract.exchange || sdExch(b.contract.symbol)] = mk[b.contract.exchange || sdExch(b.contract.symbol)] || !!b.contract.market_open; });
     Object.keys(mk).sort().forEach(function (x) { chips.push('<span class="sd-chip"><i class="sd-dot ' + (mk[x] ? 'g' : 'o') + '"></i>' + x + ' ' + (mk[x] ? 'open' : 'closed') + '</span>'); });
-    var open = (d.alerts || []).filter(function (a) { return !a.resolved_at; });
+    // Open alerts = warnings and critical ones not yet resolved; info notes (fills) are history, never "open".
+    var open = (d.alerts || []).filter(function (a) { return !a.resolved_at && a.severity !== 'info'; });
     var crit = open.filter(function (a) { return a.severity === 'critical'; }).length;
     chips.push('<span class="sd-chip sd-click ' + (crit ? 'sd-chip-crit' : '') + '" id="sd-alerts-chip" title="Scalp alerts — open Activity › Alerts">'
         + (open.length ? (crit ? '⛔ ' : '⚠ ') + open.length + ' open alert' + (open.length > 1 ? 's' : '') + (crit ? ' · ' + crit + ' critical' : '') : '✓ 0 alerts') + '</span>');
@@ -1025,16 +1034,17 @@ async function sdLoadActivity() {
 function sdActErr() { return _sd.activity.err ? '<div class="sd-error">⛔ Could not load: ' + sdEsc(_sd.activity.err) + '</div>' : ''; }
 function sdRenderAlerts() {
     var host = document.getElementById('sd-act-body'); var d = _sd.data;
-    var al = (d.alerts || []).slice().sort(function (a, b) { return (a.resolved_at ? 1 : 0) - (b.resolved_at ? 1 : 0) || String(b.last_seen).localeCompare(String(a.last_seen)); });
+    function isOpenAlert(a) { return !a.resolved_at && a.severity !== 'info'; }
+    var al = (d.alerts || []).slice().sort(function (a, b) { return (isOpenAlert(a) ? 0 : 1) - (isOpenAlert(b) ? 0 : 1) || String(b.last_seen).localeCompare(String(a.last_seen)); });
     if (!al.length) { host.innerHTML = '<div class="sd-empty">No Scalp alerts.</div>'; return; }
     var sev = { critical: 'r', warn: 'a', warning: 'a', info: 'g' };
     host.innerHTML = '<div class="sd-tblwrap"><table class="sd-tbl sd-pt"><thead><tr><th style="width:26px"></th><th>Alert</th><th>Strategy</th><th class="r">Seen</th><th>First</th><th>Last</th><th>Escalated</th><th>State</th></tr></thead><tbody>'
         + al.map(function (a) {
             var s = d.stratById[a.strategy_id];
-            return '<tr class="' + (a.resolved_at ? 'sd-dim' : '') + '"><td class="c"><i class="sd-sd ' + (sev[a.severity] || 'a') + '" title="' + sdEsc(a.severity) + '"></i></td>'
+            return '<tr class="' + (isOpenAlert(a) ? '' : 'sd-dim') + '"><td class="c"><i class="sd-sd ' + (sev[a.severity] || 'a') + '" title="' + sdEsc(a.severity) + '"></i></td>'
                 + '<td>' + sdEsc(a.title) + '<div class="sd-sub">' + sdEsc(a.event_key || '') + '</div></td><td>' + sdEsc(s ? s.display_name : '') + '</td>'
                 + '<td class="r">' + (a.occurrences || 1) + '</td><td>' + sdDT(a.first_seen) + '</td><td>' + sdDT(a.last_seen) + '</td><td>' + (a.escalated_at ? sdDT(a.escalated_at) : '-') + '</td>'
-                + '<td>' + (a.resolved_at ? 'resolved ' + sdDT(a.resolved_at) : '<b>open</b>') + '</td></tr>';
+                + '<td>' + (a.resolved_at ? 'resolved ' + sdDT(a.resolved_at) : (a.severity === 'info' ? 'note' : '<b>open</b>')) + '</td></tr>';
         }).join('') + '</tbody></table></div>';
 }
 function sdRenderOrders() {
