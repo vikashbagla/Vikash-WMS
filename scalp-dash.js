@@ -1631,7 +1631,7 @@ function sdGridAssist(host, getUnderlying) {
         var P = p && p.px, lot = Number(c.lot_size) || 1;
         function set(k, txt) { if (hintEls[k]) hintEls[k].el.textContent = hintEls[k].base + (txt ? ' — ' + txt : ''); }
         var e = num('entry_interval'), t = num('target_interval'), lo = num('band_lower'), hi = num('band_upper');
-        set('entry_interval', P && e ? pct(-e / P).replace('+', '') + ' of the price · ₹' + sdInt(e * lot) + ' per lot per step' : '');
+        set('entry_interval', P && e ? (e / P * 100).toFixed(2) + '% of the price · ₹' + sdInt(e * lot) + ' per lot per step' : '');
         set('target_interval', P && t ? pct(t / P) + ' · ₹' + sdInt(t * lot) + ' gross per lot' : '');
         set('band_lower', P && lo ? pct(lo / P - 1) + ' from the price' + (P && e ? ' · ' + Math.floor((P - lo) / e) + ' levels below' : '') : '');
         set('band_upper', P && hi ? pct(hi / P - 1) + ' from the price' : '');
