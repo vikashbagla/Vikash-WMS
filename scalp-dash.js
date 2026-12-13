@@ -30,7 +30,8 @@ var _sdUi = {
     page: 'dashboard', mode: 'live', range: 'All', custom: null,
     filters: { strategies: [], books: [], direction: [] },
     collapsed: { c6: true, c7: true }, c1Books: [], c1Gran: 'day', c2Books: [], c4Books: {},
-    expanded: {}, closedExpanded: {}, activityTab: 'alerts', showRetired: false, closedDay: null
+    expanded: {}, closedExpanded: {}, activityTab: 'alerts', showRetired: false, closedDay: null,
+    stratClosed: {}   // Controls: strategy cards collapsed to their header row (owner 13-Dec)
 };
 (function sdRestore() {
     try {
@@ -1229,7 +1230,7 @@ function sdRenderControls() {
     strategies.forEach(function (s) {
         var sp = s.params || {}; var books = (d.books || []).filter(function (b) { return b.strategy_id === s.id && (_sdUi.showRetired || !b.hidden || sdOpenRungs(b.id).length); });
         var allPaused = books.length && books.every(function (b) { return b.params && b.params.scalp && b.params.scalp.paused; });
-        h += '<div class="sd-scard"><div class="sd-shead"><i class="sd-dot ' + (s.enabled ? 'g' : 'o') + '"></i><b class="sd-sn">' + sdEsc(s.display_name || s.code) + '</b>'
+        h += '<div class="sd-scard' + ((_sdUi.stratClosed || {})[s.id] ? ' closed' : '') + '"><div class="sd-shead" data-sid="' + s.id + '" title="Click to collapse / expand"><span class="sd-chev">▾</span><i class="sd-dot ' + (s.enabled ? 'g' : 'o') + '"></i><b class="sd-sn">' + sdEsc(s.display_name || s.code) + '</b>'
             + '<span class="sd-code">' + sdEsc(s.code) + '</span><span class="sd-side ' + (String(sp.direction).toLowerCase() === 'short' ? 'short' : '') + '">' + String(sp.direction || 'long').toUpperCase() + '</span>'
             + (s.hidden ? '<span class="sd-flag">retired</span>' : '')
             + '<span class="sd-skv"><span>Entry <b>' + sdPx(sp.entry_interval, sp.tick_size < 1 ? 'NSE' : 'MCX') + '</b> · target <b>' + sdPx(sp.target_interval, sp.tick_size < 1 ? 'NSE' : 'MCX') + '</b></span>'
@@ -1266,6 +1267,13 @@ function sdRenderControls() {
     document.getElementById('sd-retired').addEventListener('click', function () { _sdUi.showRetired = !_sdUi.showRetired; sdSave(); sdRenderControls(); });
     document.getElementById('sd-chase').addEventListener('click', sdChaseModal);
     document.getElementById('sd-newstrat').addEventListener('click', function () { sdNewStrategy(); });
+    el.querySelectorAll('.sd-shead[data-sid]').forEach(function (hd) {
+        hd.addEventListener('click', function () {
+            var id = hd.dataset.sid; _sdUi.stratClosed = _sdUi.stratClosed || {};
+            if (_sdUi.stratClosed[id]) delete _sdUi.stratClosed[id]; else _sdUi.stratClosed[id] = true;
+            hd.parentNode.classList.toggle('closed', !!_sdUi.stratClosed[id]); sdSave();
+        });
+    });
     el.querySelectorAll('.sd-ib').forEach(function (b) {
         b.addEventListener('click', function (e) {
             e.stopPropagation(); var act = b.dataset.act;
@@ -1838,7 +1846,7 @@ function sdInjectStyles() {
         '.sd-small{font-size:11px}',
         '.sd-ctlhead{display:flex;align-items:center;gap:8px;margin-bottom:4px}.sd-ctlhead small{color:var(--k-mut)}',
         '.sd-scard{background:#fff;border:1px solid var(--k-line);border-radius:10px;margin-top:10px;overflow:hidden}',
-        '.sd-shead{display:flex;align-items:center;gap:10px;padding:9px 12px;background:#1e3a8a;color:#fff;border-bottom:1px solid #1e3a8a}.sd-sn{font-size:13.5px}.sd-shead .sd-code{color:#c7d2fe;background:rgba(255,255,255,.1);border-color:transparent}.sd-shead .sd-flag{background:rgba(255,255,255,.15);color:#fff;border-color:transparent}.sd-shead .sd-ib{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.25);color:#fff}.sd-shead .sd-ib:hover{background:rgba(255,255,255,.25)}.sd-shead .sd-ib.on{background:#fbbf24;color:#1e3a8a}.sd-skv{display:flex;flex-wrap:wrap;gap:4px 16px;margin-left:10px;font-size:12px;color:#c7d2fe}.sd-skv b{color:#fff;font-weight:600}',
+        '.sd-shead{display:flex;align-items:center;gap:10px;padding:9px 12px;background:#1e3a8a;color:#fff;border-bottom:1px solid #1e3a8a}.sd-sn{font-size:13.5px}.sd-shead .sd-code{color:#c7d2fe;background:rgba(255,255,255,.1);border-color:transparent}.sd-shead .sd-flag{background:rgba(255,255,255,.15);color:#fff;border-color:transparent}.sd-shead .sd-ib{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.25);color:#fff}.sd-shead .sd-ib:hover{background:rgba(255,255,255,.25)}.sd-shead .sd-ib.on{background:#fbbf24;color:#1e3a8a}.sd-shead[data-sid]{cursor:pointer;user-select:none}.sd-chev{display:inline-block;font-size:11px;color:#c7d2fe;transition:transform .15s}.sd-scard.closed .sd-chev{transform:rotate(-90deg)}.sd-scard.closed>:not(.sd-shead){display:none}.sd-scard.closed .sd-shead{border-bottom:0}.sd-skv{display:flex;flex-wrap:wrap;gap:4px 16px;margin-left:10px;font-size:12px;color:#c7d2fe}.sd-skv b{color:#fff;font-weight:600}',
         '.sd-code{font-size:10px;background:#f1f5f9;color:var(--k-mut);border-radius:4px;padding:1px 5px}',
         '.sd-kvl{display:flex;gap:14px;padding:6px 12px;background:#f8fafc;border-bottom:1px solid var(--k-line);font-size:11px;color:#334155;flex-wrap:wrap}',
         '.sd-brow{display:grid;grid-template-columns:14px 210px 170px 80px 80px 70px 90px minmax(0,1fr) 84px;gap:8px;align-items:center;padding:7px 12px;border-bottom:1px solid #eef2f6}.sd-brow .r{text-align:right}',
