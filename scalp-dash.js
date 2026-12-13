@@ -1695,20 +1695,20 @@ async function sdNewBook(sid) {
     var s = _sd.data.stratById[sid]; var sp = s.params || {};
     var today = ScalpCalc.istDate(Date.now());
     var res = await Promise.all([
-        sdGet('investor_broker_accounts', 'select=id,investor_id,broker_id,margin_rate,is_active&is_active=eq.true').catch(function () { return []; }),
+        sdGet('investor_broker_accounts', 'select=id,investor_id,broker_id,margin_rate,is_active,api_auto_login&is_active=eq.true&api_auto_login=eq.true').catch(function () { return []; }),
         sdGet('securities_nfo', 'select=id,symbol,lot_size,expiry_date,exchange&underlying_symbol=eq.' + encodeURIComponent(sp.underlying || '') + '&symbol=like.*FUT&expiry_date=gte.' + today + '&order=expiry_date').catch(function () { return []; })
     ]);
     var ibas = res[0], cts = res[1];
     var R = window.wmsRefData || {}; var invName = {}, brkName = {};
     (R.investors || []).forEach(function (i) { invName[i.id] = i.name; }); (R.brokers || []).forEach(function (b) { brkName[b.id] = b.name; });
-    ibas = ibas.filter(function (a) { return /fyers/i.test(brkName[a.broker_id] || ''); });   // Scalp orders go through wms-fyers only
+    // Trading accounts: only those with live trading on (daily auto-login in Master Data) — owner 13-Dec: today Veins › Fyers and Veins › MOSL
     var acctOpts = ibas.map(function (a) { return { v: a.id, l: (invName[a.investor_id] || a.investor_id) + ' › ' + (brkName[a.broker_id] || a.broker_id) }; }).sort(function (a, b) { return a.l.localeCompare(b.l); });
     var ctOpts = cts.map(function (c) { return { v: c.id, l: String(c.symbol).replace(/^[A-Z]+:/, '') + ' · exp ' + sdD(c.expiry_date) + ' · lot ' + c.lot_size }; });
-    if (!acctOpts.length || !ctOpts.length) { sdModal('New book — ' + s.display_name, '<p>' + (!acctOpts.length ? 'No active Fyers trading account found.' : 'No open futures contract found for ' + sdEsc(sp.underlying || '?') + '.') + '</p>'); return; }
+    if (!acctOpts.length || !ctOpts.length) { sdModal('New book — ' + s.display_name, '<p>' + (!acctOpts.length ? 'No trading account with live trading on (Master Data › daily auto-login).' : 'No open futures contract found for ' + sdEsc(sp.underlying || '?') + '.') + '</p>'); return; }
     var isShort = String(sp.direction || 'long').toLowerCase() === 'short';
     var invs = (R.investors || []).map(function (i) { return { v: i.id, l: i.name }; });
     var CREATE = [
-        { sec: 'Account and contract', path: 'iba', label: 'Trading account', kind: 'select', opts: acctOpts, hint: 'Where the orders go (a Fyers account — orders run through wms-fyers)' },
+        { sec: 'Account and contract', path: 'iba', label: 'Trading account', kind: 'select', opts: acctOpts, hint: 'Accounts with live trading on only (daily auto-login in Master Data)' },
         { sec: 'Account and contract', path: 'mode', label: 'Mode', kind: 'select', opts: [{ v: 'paper', l: 'paper — simulated' }, { v: 'live', l: 'live — real orders' }], hint: 'Cannot change while rungs are open' },
         { sec: 'Account and contract', path: 'ct', label: 'Contract', kind: 'select', opts: ctOpts, hint: 'Moved only by the roll after this' }
     ];
