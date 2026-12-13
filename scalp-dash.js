@@ -1595,6 +1595,7 @@ function sdGridAssist(host, getUnderlying) {
     var anchor = host.querySelector('#sd-f-entry_interval'); if (!anchor) return;
     var row = document.createElement('div'); row.className = 'sd-fld sd-gp'; row.innerHTML = '<label>Price now</label><div class="sd-gpv" id="sd-gpv">—</div><div class="sd-hint" id="sd-gph">Pick the underlying to see its price</div>';
     anchor.closest('.sd-fld').parentNode.insertBefore(row, anchor.closest('.sd-fld'));
+    function sdMarketOpen(ex) { var b = (_sd.data.books || []).filter(function (x) { return x.contract && (x.contract.exchange || sdExch(x.contract.symbol)) === ex; })[0]; return !!(b && b.contract.market_open); }
     var hintEls = {}; ['entry_interval', 'target_interval', 'band_lower', 'band_upper', 'tick_size'].forEach(function (k) {
         var el = host.querySelector('#sd-f-' + k); if (el) hintEls[k] = { el: el.closest('.sd-fld').querySelector('.sd-hint'), base: el.closest('.sd-fld').querySelector('.sd-hint').textContent };
     });
@@ -1603,7 +1604,14 @@ function sdGridAssist(host, getUnderlying) {
         var lp = window.wmsLivePrices || {}; var rec = lp[String(c.symbol).replace(/^[A-Z]+:/, '')] || lp[c.symbol];
         var out = null;
         if (rec && typeof rec.lp === 'number' && rec.lp > 0 && !rec._saved) out = { px: rec.lp, how: 'live' };
-        else {
+        if (!out && typeof window.fyersCall === 'function') {   // the app's own Fyers quote call (as the Watchlist) — last traded price
+            try {
+                var fk = /^[A-Z]+:/.test(c.symbol) ? c.symbol : ((c.exchange || 'NSE') + ':' + c.symbol);
+                var dq = await window.fyersCall({ action: 'quotes', symbols: [fk], lean: true });
+                var it = dq && dq.d && dq.d[0] && dq.d[0].v; if (it && it.lp > 0) out = { px: Number(it.lp), how: sdMarketOpen(c.exchange || sdExch(c.symbol)) ? 'live' : 'last traded' };
+            } catch (e) { /* fall back to the last close */ }
+        }
+        if (!out) {
             var q = await sdGet('market_prices', 'select=close,price_date&resolution=eq.LC&external_symbol=eq.' + encodeURIComponent(c.symbol) + '&order=price_date.desc&limit=1').catch(function () { return []; });
             if (q[0] && Number(q[0].close) > 0) out = { px: Number(q[0].close), how: 'last close ' + sdD(q[0].price_date) };
         }
