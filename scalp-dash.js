@@ -990,7 +990,12 @@ function sdWireExportMenu() {
             var it = pop.querySelector('[data-x="' + k + '"]'); if (it) it.disabled = !n[k];
         });
     }
-    btn.addEventListener('click', function (e) { e.stopPropagation(); var show = pop.style.display === 'none'; if (show) counts(); pop.style.display = show ? '' : 'none'; btn.classList.toggle('on', show); });
+    btn.addEventListener('click', function (e) { e.stopPropagation(); var show = pop.style.display === 'none'; if (show) counts(); pop.style.display = show ? '' : 'none';
+        if (show) {   // open upwards when the menu would run off the bottom of the page
+            pop.style.top = ''; pop.style.bottom = '';
+            var sc = btn.closest('.fam-scroll'); var lim = sc ? sc.getBoundingClientRect().bottom : window.innerHeight;
+            if (pop.getBoundingClientRect().bottom > lim - 8) { pop.style.top = 'auto'; pop.style.bottom = 'calc(100% + 6px)'; }
+        } btn.classList.toggle('on', show); });
     pop.addEventListener('click', function (e) { e.stopPropagation(); });
     document.addEventListener('click', function () { pop.style.display = 'none'; btn.classList.remove('on'); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { pop.style.display = 'none'; btn.classList.remove('on'); } });
