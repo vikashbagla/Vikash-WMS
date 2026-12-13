@@ -211,7 +211,8 @@ async function sdEngineHealth() {
 
 // ── shell ──────────────────────────────────────────────────────────────────
 function sdShellHtml() {
-    return '<div class="sd-head"><h2>🧪 Scalp</h2>'
+    // Pinned block (your call 13-Dec): title + page buttons, status strip and, on the Dashboard, the filter bar and saved views
+    return '<div class="sd-pin" id="sd-pin"><div class="sd-head"><h2>🧪 Scalp</h2>'
         + '<div class="sd-pages">'
         + ['dashboard', 'activity', 'controls'].map(function (p) {
             return '<button class="sd-pagebtn" data-page="' + p + '">' + p.charAt(0).toUpperCase() + p.slice(1) + '</button>';
@@ -219,6 +220,7 @@ function sdShellHtml() {
         + '</div><span class="sd-sp"></span><span class="sd-ver">wms-scalp dashboard ' + SD_VERSION + '</span>'
         + '<button class="sd-btn" id="sd-refresh" title="Read everything again">↻ Refresh</button></div>'
         + '<div class="sd-status" id="sd-status"></div>'
+        + '<div id="sd-pinslot"><div class="sd-fbar" id="sd-fbar"></div><div class="sd-views" id="sd-views"></div></div></div>'
         + '<div class="sd-page" id="sd-page-dashboard"></div>'
         + '<div class="sd-page" id="sd-page-activity"></div>'
         + '<div class="sd-page" id="sd-page-controls"></div>'
@@ -232,6 +234,7 @@ function sdWireShell() {
 }
 function sdShowPage(p, noRender) {
     _sdUi.page = p; sdSave();
+    var slot = document.getElementById('sd-pinslot'); if (slot) slot.style.display = p === 'dashboard' ? '' : 'none';
     document.querySelectorAll('.sd-pagebtn').forEach(function (b) { b.classList.toggle('on', b.dataset.page === p); });
     ['dashboard', 'activity', 'controls'].forEach(function (x) {
         var el = document.getElementById('sd-page-' + x); if (el) el.style.display = (x === p) ? '' : 'none';
@@ -312,8 +315,6 @@ function sdRenderDashboard() {
     var el = document.getElementById('sd-page-dashboard'); if (!el) return;
     if (!el.dataset.built) {
         el.innerHTML = ''
-            + '<div class="sd-fbar" id="sd-fbar"></div>'
-            + '<div class="sd-views" id="sd-views"></div>'
             + '<div class="sd-tiles" id="sd-tiles"></div>'
             + '<div class="sd-card sd-coll" data-key="c1" id="sd-c1"></div>'
             + '<div class="sd-c4grid" id="sd-c4"></div>'
@@ -1588,7 +1589,8 @@ function sdInjectStyles() {
         '.sd-chip-live{background:#d1fae5;border-color:#a7e3c4;color:#065f46;font-weight:700}.sd-chip-paper{background:#fef3c7;border-color:#f6d98a;color:#92400e;font-weight:700}',
         '.sd-chip-amber{background:#fef3c7;border-color:#f6d98a;color:var(--k-amb);font-weight:600}.sd-chip-crit{background:#fee2e2;border-color:#fca5a5;color:var(--k-red);font-weight:700}.sd-chip-xs{padding:0 6px;font-size:9.5px}',
         '.sd-click{cursor:pointer}.sd-dot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--k-grn);flex:none}.sd-dot.a{background:#f59e0b}.sd-dot.r{background:var(--k-red)}.sd-dot.o{background:#cbd5e1}',
-        '.sd-fbar{position:sticky;top:-16px;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:1px solid var(--k-line);border-radius:9px;padding:6px 10px;box-shadow:0 -16px 0 #f9fafb,0 2px 6px rgba(15,23,42,.06)}',
+        '.sd-pin{position:sticky;top:-16px;z-index:6;background:#f9fafb;margin:-16px 0 0;padding:16px 0 6px;box-shadow:0 4px 8px -6px rgba(15,23,42,.18)}',
+        '.sd-fbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:1px solid var(--k-line);border-radius:9px;padding:6px 10px}',
         '.sd-fl{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700}',
         '.sd-seg{display:inline-flex;border:1px solid #cbd5e1;border-radius:7px;overflow:hidden}.sd-seg span{padding:3px 8px;font-weight:600;color:#475569;border-right:1px solid #e2e8f0;cursor:pointer}.sd-seg span:last-child{border-right:0}.sd-seg span.on{background:var(--k-blue);color:#fff}',
         '.sd-seg-s span{padding:2px 7px;font-size:10.5px}',
