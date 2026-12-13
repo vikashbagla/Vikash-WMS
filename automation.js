@@ -68,6 +68,11 @@ function autoSwitchFamily(fam) {
         autoScalpRefresh();
     }
 
+    if (fam === 'scalpdash') {
+        // Scalp dashboard (scalp-dash.js): one read per refresh; always fresh on entry.
+        if (typeof scalpDashOpen === 'function') scalpDashOpen();
+    }
+
     if (fam === 'gs') {
         // Phase E.1a: no mirror setup — the GS renderers write straight into this
         // page's targets (autoTarget / autoBadgeTarget).
@@ -2790,6 +2795,8 @@ function autoOnSharedRefresh() {
     // filtered/hidden behind a sub-panel toggle the way GS's Live/Paper are),
     // so a family-active check is enough — no sub-tab check needed.
     if (famAt2 && typeof auAt2RenderOpen === 'function') { auAt2RenderOpen('paper', true /* silent */); auAt2RenderOpen('live', true /* silent */); }
+    // Scalp dashboard: tiles, positions and C4 cards repaint from the shared price feed (scalp-dash.js).
+    if (typeof scalpDashOnPrices === 'function') scalpDashOnPrices();
     // NOTE: the live/paused/"mkt closed" refresh-tick indicator lived in the Legacy
     // totals bar and was NOT ported (owner call 2026-07-10 — defer to the next round
     // of page improvements). Re-add it to the GS header strip then.
@@ -10084,6 +10091,7 @@ async function autoScalpConfirmClose() {
 function autoRerenderOnUnitChange() {
     function famActive(id) { var e = document.getElementById(id); return e && e.classList.contains('active'); }
     try {
+        if (famActive('au-fam-scalpdash') && typeof scalpDashOnUnitChange === 'function') scalpDashOnUnitChange();
         if (famActive('au-fam-scalp')) {
             if (typeof auScalpRenderMetrics === 'function') auScalpRenderMetrics();
             ['paper', 'live'].forEach(function (m) {
