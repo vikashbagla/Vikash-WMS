@@ -1231,14 +1231,15 @@ function sdRenderControls() {
         var allPaused = books.length && books.every(function (b) { return b.params && b.params.scalp && b.params.scalp.paused; });
         h += '<div class="sd-scard"><div class="sd-shead"><i class="sd-dot ' + (s.enabled ? 'g' : 'o') + '"></i><b class="sd-sn">' + sdEsc(s.display_name || s.code) + '</b>'
             + '<span class="sd-code">' + sdEsc(s.code) + '</span><span class="sd-side ' + (String(sp.direction).toLowerCase() === 'short' ? 'short' : '') + '">' + String(sp.direction || 'long').toUpperCase() + '</span>'
-            + (s.hidden ? '<span class="sd-flag">retired</span>' : '') + '<span class="sd-sp"></span>'
+            + (s.hidden ? '<span class="sd-flag">retired</span>' : '')
+            + '<span class="sd-skv"><span>Entry <b>' + sdPx(sp.entry_interval, sp.tick_size < 1 ? 'NSE' : 'MCX') + '</b> · target <b>' + sdPx(sp.target_interval, sp.tick_size < 1 ? 'NSE' : 'MCX') + '</b></span>'
+            + '<span>Band <b>' + sdPx(sp.band_lower, 'MCX') + ' – ' + sdPx(sp.band_upper, 'MCX') + '</b></span><span>Gap at open <b>' + (sp.multiple_at_gap ? 'one per level' : '1 rung') + '</b></span>'
+            + '<span>Roll <b>' + (sp.roll_days_before || '-') + ' trading days · ' + sdEsc(sp.roll_time || '-') + '</b></span><span>Tick <b>' + (sp.tick_size || '-') + '</b></span></span>'
+            + '<span class="sd-sp"></span>'
             + '<span class="sd-ib" data-act="run" data-s="' + s.id + '" title="Run now — the engine for this strategy’s enabled books at the current price">⚡</span>'
             + '<span class="sd-ib ' + (allPaused ? 'on' : '') + '" data-act="spause" data-s="' + s.id + '" title="' + (allPaused ? 'Resume all books' : 'Pause all books') + '">' + (allPaused ? '▶' : '⏸') + '</span>'
             + '<span class="sd-ib" data-act="sset" data-s="' + s.id + '" title="Settings">⚙</span>'
             + '<span class="sd-ib" data-act="smore" data-s="' + s.id + '" title="More">⋯</span></div>'
-            + '<div class="sd-kvl"><span>Entry <b>' + sdPx(sp.entry_interval, sp.tick_size < 1 ? 'NSE' : 'MCX') + '</b> · target <b>' + sdPx(sp.target_interval, sp.tick_size < 1 ? 'NSE' : 'MCX') + '</b></span>'
-            + '<span>Band <b>' + sdPx(sp.band_lower, 'MCX') + ' – ' + sdPx(sp.band_upper, 'MCX') + '</b></span><span>Gap at open <b>' + (sp.multiple_at_gap ? 'one per level' : '1 rung') + '</b></span>'
-            + '<span>Roll <b>' + (sp.roll_days_before || '-') + ' trading days · ' + sdEsc(sp.roll_time || '-') + '</b></span><span>Tick <b>' + (sp.tick_size || '-') + '</b></span></div>'
             + '<div class="sd-brow sd-bh"><span></span><span>Book</span><span>Account<br>contract</span><span class="r">Lots<br>per rung</span><span class="r">Lot<br>cap</span><span class="r">TP<br>window</span><span class="r">Next<br>buy</span><span>Flags</span><span></span></div>';
         if (!books.length) h += '<div class="sd-brow"><span></span><span class="sd-meta">No ' + _sdUi.mode + ' books — ⋯ › New book</span></div>';
         books.forEach(function (b) {
@@ -1837,7 +1838,7 @@ function sdInjectStyles() {
         '.sd-small{font-size:11px}',
         '.sd-ctlhead{display:flex;align-items:center;gap:8px;margin-bottom:4px}.sd-ctlhead small{color:var(--k-mut)}',
         '.sd-scard{background:#fff;border:1px solid var(--k-line);border-radius:10px;margin-top:10px;overflow:hidden}',
-        '.sd-shead{display:flex;align-items:center;gap:10px;padding:9px 12px;background:#1e3a8a;color:#fff;border-bottom:1px solid #1e3a8a}.sd-sn{font-size:13.5px}.sd-shead .sd-code{color:#c7d2fe;background:rgba(255,255,255,.1);border-color:transparent}.sd-shead .sd-flag{background:rgba(255,255,255,.15);color:#fff;border-color:transparent}.sd-shead .sd-ib{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.25);color:#fff}.sd-shead .sd-ib:hover{background:rgba(255,255,255,.25)}.sd-shead .sd-ib.on{background:#fbbf24;color:#1e3a8a}',
+        '.sd-shead{display:flex;align-items:center;gap:10px;padding:9px 12px;background:#1e3a8a;color:#fff;border-bottom:1px solid #1e3a8a}.sd-sn{font-size:13.5px}.sd-shead .sd-code{color:#c7d2fe;background:rgba(255,255,255,.1);border-color:transparent}.sd-shead .sd-flag{background:rgba(255,255,255,.15);color:#fff;border-color:transparent}.sd-shead .sd-ib{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.25);color:#fff}.sd-shead .sd-ib:hover{background:rgba(255,255,255,.25)}.sd-shead .sd-ib.on{background:#fbbf24;color:#1e3a8a}.sd-skv{display:flex;flex-wrap:wrap;gap:4px 16px;margin-left:10px;font-size:12px;color:#c7d2fe}.sd-skv b{color:#fff;font-weight:600}',
         '.sd-code{font-size:10px;background:#f1f5f9;color:var(--k-mut);border-radius:4px;padding:1px 5px}',
         '.sd-kvl{display:flex;gap:14px;padding:6px 12px;background:#f8fafc;border-bottom:1px solid var(--k-line);font-size:11px;color:#334155;flex-wrap:wrap}',
         '.sd-brow{display:grid;grid-template-columns:14px 210px 170px 80px 80px 70px 90px minmax(0,1fr) 84px;gap:8px;align-items:center;padding:7px 12px;border-bottom:1px solid #eef2f6}.sd-brow .r{text-align:right}',
