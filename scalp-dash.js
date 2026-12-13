@@ -1413,10 +1413,22 @@ async function sdRollNow(bid) {
     } });
 }
 
+/** A read-only setting row — shown greyed with the reason it cannot be edited here. */
+function sdRo(label, value, reason) {
+    return '<div class="sd-fld lk"><label>' + sdEsc(label) + ' 🔒</label><input disabled value="' + sdEsc(value == null || value === '' ? '—' : value) + '"><div class="sd-hint">' + sdEsc(reason || '') + '</div></div>';
+}
+/** Any setting the form does not know yet is still shown (read-only), so nothing is hidden. */
+function sdOtherSettings(obj, known, title) {
+    var extra = Object.keys(obj || {}).filter(function (k) { return known.indexOf(k) < 0; });
+    if (!extra.length) return '';
+    return '<div class="sd-fg">' + title + '</div>' + extra.map(function (k) { var v = obj[k]; return sdRo(k.replace(/_/g, ' '), typeof v === 'object' ? JSON.stringify(v) : String(v), 'not editable in this form'); }).join('');
+}
 // Settings modals (plan §9.2, §9.3): sections, locked fields with the reason, a "Changes" box before Save.
 function sdField(f, val, locked, reason) {
     var id = 'sd-f-' + f.path.replace(/\./g, '_'); var inp;
     if (f.kind === 'enum') inp = '<select id="' + id + '" ' + (locked ? 'disabled' : '') + '>' + f.opts.map(function (o) { return '<option ' + (String(val) === o ? 'selected' : '') + '>' + o + '</option>'; }).join('') + '</select>';
+    else if (f.kind === 'select') inp = '<select id="' + id + '" ' + (locked ? 'disabled' : '') + '>' + f.opts.map(function (o) { return '<option value="' + sdEsc(o.v) + '" ' + (String(val) === String(o.v) ? 'selected' : '') + '>' + sdEsc(o.l) + '</option>'; }).join('') + '</select>';
+    else if (f.kind === 'tags') inp = '<input id="' + id + '" value="' + sdEsc((val || []).join(', ')) + '" ' + (locked ? 'disabled' : '') + '>';
     else if (f.kind === 'bool') inp = '<select id="' + id + '" ' + (locked ? 'disabled' : '') + '><option value="true" ' + (val === true ? 'selected' : '') + '>yes</option><option value="false" ' + (val !== true ? 'selected' : '') + '>no</option></select>';
     else inp = '<input id="' + id + '" value="' + sdEsc(val == null ? '' : val) + '" ' + (locked ? 'disabled' : '') + '>';
     return '<div class="sd-fld ' + (locked ? 'lk' : '') + '"><label for="' + id + '">' + sdEsc(f.label) + (locked ? ' 🔒' : '') + '</label>' + inp
@@ -1424,6 +1436,8 @@ function sdField(f, val, locked, reason) {
 }
 function sdReadField(host, f) {
     var el = host.querySelector('#sd-f-' + f.path.replace(/\./g, '_')); if (!el) return undefined;
+    if (f.kind === 'tags') return (el.value || '').split(',').map(function (t) { return t.trim(); }).filter(Boolean);
+    if (f.kind === 'select') return el.value;
     var raw = (el.value || '').replace(/,/g, '').trim();
     if (f.kind === 'bool') return raw === 'true';
     if (f.kind === 'num' || f.kind === 'int') return raw === '' ? null : Number(raw);
@@ -1446,13 +1460,20 @@ function sdStrategySettings(sid) {
     var reasonOpen = 'rungs are open — ' + open + ' rung' + (open === 1 ? '' : 's') + ' (Redo §3.9; tracker 11.4 would lift the interval lock)';
     var secs = {}; SD_STRAT_FIELDS.forEach(function (f) { (secs[f.sec] = secs[f.sec] || []).push(f); });
     var body = '<div class="sd-fg">Identity</div><div class="sd-fld"><label for="sd-f-dn">Display name</label><input id="sd-f-dn" value="' + sdEsc(s.display_name || '') + '"><div class="sd-hint"></div></div>'
-        + '<div class="sd-fld lk"><label>Code 🔒</label><input value="' + sdEsc(s.code) + '" disabled><div class="sd-hint">never changes</div></div>';
+        + '<div class="sd-fld lk"><label>Code 🔒</label><input value="' + sdEsc(s.code) + '" disabled><div class="sd-hint">never changes</div></div>'
+        + sdRo('Family', 'Scalp', 'set when the strategy is created')
+        + sdRo('Version', s.version, 'set by the build')
+        + sdRo('Status', s.enabled ? 'enabled' : 'disabled', 'change from the ⋯ menu (Enable / Disable strategy)')
+        + sdRo('Retired (hidden)', s.hidden ? 'yes' : 'no', 'change from the ⋯ menu');
     Object.keys(secs).forEach(function (k) {
         body += '<div class="sd-fg">' + k + '</div>' + secs[k].map(function (f) {
             var locked = f.lock === 'always' || (f.lock === 'open' && open > 0);
             return sdField(f, sp[f.path], locked, f.lock === 'always' ? 'set when the strategy is created' : reasonOpen);
         }).join('');
     });
+    body += '<div class="sd-fg">Engine rules</div>' + sdRo('Instrument type', sp.instrument_type || 'future', 'set when the strategy is created')
+        + sdRo('Take-profit must rest at the broker', s.requires_resting_stop ? 'yes' : 'no', 'engine rule — not a setting');
+    body += sdOtherSettings(sp, SD_STRAT_FIELDS.map(function (f) { return f.path; }).concat(['instrument_type']), 'Other settings');
     body += '<div class="sd-chg" id="sd-chg">No changes.</div>';
     sdModal('Strategy settings — ' + (s.display_name || s.code), body, 'Save', async function (done, host) {
         var params = JSON.parse(JSON.stringify(sp)); var patch = {};
@@ -1470,12 +1491,15 @@ function sdStrategySettings(sid) {
     }); } });
 }
 var SD_BOOK_FIELDS = [
+    { sec: 'Account and contract', path: 'trader_id', col: true, label: 'Trader', kind: 'select', lock: 'open', hint: 'Whose name new trades are booked under' },
     { sec: 'Sizing', path: 'exposure_factor', col: true, label: 'Lots per rung', kind: 'int', hint: 'New rungs only — each open rung keeps its own lots' },
+    { sec: 'Sizing', path: 'exposure_factor_short', col: true, label: 'Lots per rung (short)', kind: 'int', lock: 'long', hint: 'Used when the strategy is short' },
     { sec: 'Sizing', path: 'lot_cap', col: true, label: 'Lot cap', kind: 'int', hint: 'Entry gate only — most lots the book may hold (both contracts on roll day)' },
     { sec: 'Take-profits', path: 'scalp.tp_window', label: 'Window (how many rest)', kind: 'int', hint: 'The resting set is matched at once (the engine is poked)' },
     { sec: 'Safety', path: 'scalp.paused', label: 'Paused', kind: 'bool', hint: 'Entries stop; take-profits keep working' },
     { sec: 'Safety', path: 'scalp.roll_enabled', label: 'Roll switch', kind: 'bool', hint: 'Roll the open rungs automatically on roll day' },
-    { sec: 'Safety', path: 'scalp.in_ban', label: 'In F&O ban', kind: 'bool', hint: 'No entries, no roll while set' }
+    { sec: 'Safety', path: 'scalp.in_ban', label: 'In F&O ban', kind: 'bool', hint: 'No entries, no roll while set' },
+    { sec: 'Ledger', path: 'transaction_tags', col: true, label: 'Ledger tags (comma-separated)', kind: 'tags', hint: 'Tags on the ledger rows of new trades' }
 ];
 function sdBookVal(b, f) { if (f.col) return b[f.path]; var st = (b.params && b.params.scalp) || {}; var k = f.path.split('.')[1]; var v = st[k]; if (v == null && k === 'tp_window') v = 5; return v; }
 function sdBookSettings(bid) {
@@ -1486,13 +1510,29 @@ function sdBookSettings(bid) {
         + '<div class="sd-fld lk"><label>Trading account 🔒</label><input disabled value="' + sdEsc(b.account ? b.account.investor + ' › ' + b.account.broker : '-') + '"><div class="sd-hint">' + sdEsc(lockR) + '</div></div>'
         + '<div class="sd-fld lk"><label>Mode 🔒</label><input disabled value="' + sdEsc(b.mode) + '"><div class="sd-hint">' + sdEsc(lockR) + '</div></div>'
         + '<div class="sd-fld lk"><label>Contract 🔒</label><input disabled value="' + sdEsc(String(ct.symbol || '-').replace(/^[A-Z]+:/, '')) + '"><div class="sd-hint">moved only by the roll · lot ' + sdInt(ct.lot_size) + '</div></div>';
-    var sec = null;
-    SD_BOOK_FIELDS.forEach(function (f) { if (f.sec !== sec) { sec = f.sec; body += '<div class="sd-fg">' + sec + '</div>'; } body += sdField(f, sdBookVal(b, f), false, ''); });
+    var strat = _sd.data.stratById[b.strategy_id] || {}; var isShort = String((strat.params || {}).direction || 'long').toLowerCase() === 'short';
+    var invs = ((window.wmsRefData && wmsRefData.investors) || []).map(function (i) { return { v: i.id, l: i.name }; });
+    if (b.trader_id && !invs.some(function (o) { return o.v === b.trader_id; })) invs.unshift({ v: b.trader_id, l: b.account && b.trader_id === b.investor_id ? b.account.investor : b.trader_id });
+    function bookLocked(f) { return (f.lock === 'open' && open > 0) || (f.lock === 'long' && !isShort); }
+    function bookReason(f) { return f.lock === 'long' ? 'the strategy is long — this applies to short books only' : 'rungs are open — ' + open + ' (exits of open rungs are booked under this trader)'; }
+    var sec = 'Account and contract';
+    SD_BOOK_FIELDS.forEach(function (f) {
+        if (f.sec !== sec) { sec = f.sec; body += '<div class="sd-fg">' + sec + '</div>'; }
+        if (f.kind === 'select') f.opts = invs;
+        body += sdField(f, sdBookVal(b, f), bookLocked(f), bookReason(f));
+    });
+    body += '<div class="sd-fg">Identity and status</div>' + sdRo('Strategy', strat.display_name || strat.code, 'a book belongs to one strategy')
+        + sdRo('Status', b.enabled ? 'enabled' : 'disabled', 'change from the ⋯ menu (Enable / Disable)')
+        + sdRo('Retired (hidden)', b.hidden ? 'yes' : 'no', 'change from the ⋯ menu')
+        + '<div class="sd-fg">Set by the engine</div>' + sdRo('Next buy', sdPx(b.next_entry_level, ct.exchange || sdExch(ct.symbol)), 'moved by the engine after every fill')
+        + sdRo('Last engine poke', b.armed_at ? sdDT(b.armed_at) : '', 'set by the engine');
+    body += sdOtherSettings((b.params && b.params.scalp) || {}, SD_BOOK_FIELDS.filter(function (f) { return !f.col; }).map(function (f) { return f.path.split('.')[1]; }), 'Other settings');
     body += '<div class="sd-chg" id="sd-chg">No changes.</div>';
     sdModal('Book settings — ' + b.display_name, body, 'Save', async function (done, host) {
         var patch = {}; var sw = {};
         SD_BOOK_FIELDS.forEach(function (f) {
-            var v = sdReadField(host, f); if (v === undefined || String(v) === String(sdBookVal(b, f))) return;
+            if (bookLocked(f)) return;
+            var v = sdReadField(host, f); if (v === undefined || String(v) === String(sdBookVal(b, f) == null ? '' : sdBookVal(b, f))) return;
             if (f.col) patch[f.path] = v; else sw[f.path.split('.')[1]] = v;
         });
         if ('tp_window' in sw && !(Number.isInteger(sw.tp_window) && sw.tp_window >= 1 && sw.tp_window <= 50)) { done('✕ Window must be a whole number from 1 to 50', false); return; }
@@ -1505,7 +1545,9 @@ function sdBookSettings(bid) {
         done(r.ok ? '✓ Saved — re-read from the database' : '✕ Refused by the database — ' + r.error, r.ok); if (r.ok) sdRefresh();
     }, false, { wide: true, confirmDiscard: true, onOpen: function (host) { sdWatchChanges(host, function () {
         var out = []; var dn = host.querySelector('#sd-f-dn').value.trim(); if (dn !== (b.display_name || '')) out.push('Display name: ' + b.display_name + ' → ' + dn);
-        SD_BOOK_FIELDS.forEach(function (f) { var v = sdReadField(host, f); var o = sdBookVal(b, f); if (v !== undefined && String(v) !== String(o == null ? '' : o)) out.push(f.label + ': ' + (o == null ? '—' : o) + ' → ' + v); });
+        SD_BOOK_FIELDS.forEach(function (f) { if (bookLocked(f)) return; var v = sdReadField(host, f); var o = sdBookVal(b, f); if (v !== undefined && String(v) !== String(o == null ? '' : o)) {
+            var nm = function (x) { return f.kind === 'select' ? ((f.opts.filter(function (q) { return q.v === x; })[0] || {}).l || x) : (Array.isArray(x) ? x.join(', ') : x); };
+            out.push(f.label + ': ' + (o == null ? '—' : nm(o)) + ' → ' + nm(v)); } });
         return out;
     }); } });
 }
