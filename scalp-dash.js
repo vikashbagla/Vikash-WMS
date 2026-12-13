@@ -1264,7 +1264,7 @@ function sdRenderControls() {
     el.innerHTML = h;
     document.getElementById('sd-retired').addEventListener('click', function () { _sdUi.showRetired = !_sdUi.showRetired; sdSave(); sdRenderControls(); });
     document.getElementById('sd-chase').addEventListener('click', sdChaseModal);
-    document.getElementById('sd-newstrat').addEventListener('click', function () { sdLegacyCreate('strategy'); });
+    document.getElementById('sd-newstrat').addEventListener('click', function () { sdNewStrategy(); });
     el.querySelectorAll('.sd-ib').forEach(function (b) {
         b.addEventListener('click', function (e) {
             e.stopPropagation(); var act = b.dataset.act;
@@ -1294,7 +1294,7 @@ function sdMenu(anchor, items) {
 function sdStrategyMenu(sid) {
     var s = _sd.data.stratById[sid]; var open = sdStratOpen(sid).length;
     return [
-        { label: '＋ New book', run: function () { sdLegacyCreate('book', sid); } },
+        { label: '＋ New book', run: function () { sdNewBook(sid); } },
         s.enabled ? { label: 'Disable strategy', danger: true, disabled: !!open, title: open ? open + ' open rung(s) — close or disable the books first' : '',
                       run: function () { sdPatchConfirm('at2_strategy', sid, { enabled: false }, 'Disable strategy ' + s.display_name + '?', 'No entries for any of its books; take-profits already resting stay.'); } }
                   : { label: 'Enable strategy', run: function () { sdPatchConfirm('at2_strategy', sid, { enabled: true }, 'Enable strategy ' + s.display_name + '?', 'Its enabled books start trading at the next price crossing.'); } },
@@ -1402,8 +1402,8 @@ async function sdRollNow(bid) {
         if (!j.ok || !sc) { body.innerHTML = '<span class="sd-errmsg">✕ ' + sdEsc(j.error || 'no check screen') + '</span>'; return; }
         var blocked = (sc.checks || []).some(function (c) { return c.blocks && !c.pass; });
         var toS = String(sc.to || '-').replace(/^[A-Z]+:/, '');
-        body.innerHTML = '<table class="sd-kv"><tr><td>From → to</td><td class="r">' + (sc.from ? sdEsc(String(sc.from).replace(/^[A-Z]+:/, '')) + ' → ' + sdEsc(toS)
-                : 'nothing to roll — the book is on ' + sdEsc(toS) + ' and no rungs sit on an older contract') + '</td></tr>'
+        body.innerHTML = '<table class="sd-kv sd-kvw"><tr><td>From → to</td><td class="r">' + (sc.from ? sdEsc(String(sc.from).replace(/^[A-Z]+:/, '')) + ' → ' + sdEsc(toS)
+                : 'nothing to roll — the book is on ' + sdEsc(toS)) + '</td></tr>'
             + '<tr><td>Rungs on the old contract</td><td class="r">' + (sc.rungs || []).length + ' · ' + (sc.lots || 0) + ' lots</td></tr>'
             + '<tr><td>Take-profits to cancel first</td><td class="r">' + (sc.resting_take_profits || 0) + '</td></tr>'
             + '<tr><td>How many rungs (oldest first)</td><td class="r"><input id="sd-rolln" type="number" min="1" max="' + Math.max(1, (sc.rungs || []).length) + '" value="' + Math.max(1, (sc.rungs || []).length) + '" style="width:70px"></td></tr></table>'
@@ -1575,15 +1575,112 @@ async function sdChaseModal() {
     } });
 }
 
-// New strategy / New book: the existing create forms (automation.js), which hold the family's field rules and show
-// the database's refusal verbatim. Created OFF, as today.
-async function sdLegacyCreate(kind, sid) {
-    try {
-        if (typeof _auScalp !== 'undefined' && (!_auScalp.families || !_auScalp.families.length) && typeof autoScalpRefresh === 'function') await autoScalpRefresh();
-        if (kind === 'strategy' && typeof auScalpNewStrategyModal === 'function') auScalpNewStrategyModal();
-        else if (kind === 'book' && typeof auScalpNewBookModal === 'function') { auScalpNewBookModal(); var sel = document.querySelector('#au-scalp-nb-strategy, select[data-col="strategy_id"]'); if (sel && sid) sel.value = sid; }
-        else sdToast('Create form not available', 'error');
-    } catch (e) { sdToast('Create form failed: ' + e.message, 'error'); }
+// New strategy / New book (plan §9.4): the SAME pop-up and field list as the settings pop-ups (your call, 13-Dec) —
+// one form to learn, no drift. Created OFF; the database's refusal is shown verbatim.
+var SD_NEW_STRAT_DEFAULTS = { direction: 'long', multiple_at_gap: true, roll_days_before: 3, roll_time: '15:00', instrument_type: 'future' };
+async function sdNewStrategy() {
+    var fam = await sdGet('at2_strategy_family', 'select=id,code&code=eq.SCALP').catch(function () { return []; });
+    if (!fam.length) { sdToast('Scalp family not found', 'error'); return; }
+    var sp = Object.assign({}, SD_NEW_STRAT_DEFAULTS);
+    var secs = {}; SD_STRAT_FIELDS.forEach(function (f) { (secs[f.sec] = secs[f.sec] || []).push(f); });
+    var body = '<div class="sd-fg">Identity</div>'
+        + '<div class="sd-fld"><label for="sd-f-dn">Display name</label><input id="sd-f-dn" placeholder="Scalp CRUDEOIL"><div class="sd-hint">What every screen calls it — editable later</div></div>'
+        + '<div class="sd-fld"><label for="sd-f-code">Code</label><input id="sd-f-code" placeholder="scalp_crudeoil"><div class="sd-hint">Lower case, digits and _ only — can never change</div></div>'
+        + sdRo('Family', 'Scalp', 'the Scalp engine runs it') + sdRo('Version', '1', 'set by the build') + sdRo('Status', 'disabled', 'created OFF — enable from the ⋯ menu');
+    Object.keys(secs).forEach(function (k) {
+        body += '<div class="sd-fg">' + k + '</div>' + secs[k].map(function (f) {
+            var ff = f.path === 'underlying' ? Object.assign({}, f, { hint: 'The contract master’s underlying, e.g. GOLDM, RELIANCE' }) : f;
+            return sdField(ff, sp[f.path], false, '');
+        }).join('');
+    });
+    body += '<div class="sd-fg">Engine rules</div>' + sdRo('Instrument type', 'future', 'Scalp trades futures only') + sdRo('Take-profit must rest at the broker', 'yes', 'engine rule — not a setting');
+    body += '<div class="sd-chg" id="sd-chg">Fill in the fields — the database checks them on Create.</div>';
+    sdModal('New strategy', body, 'Create (off)', async function (done, host) {
+        var code = host.querySelector('#sd-f-code').value.trim(), dn = host.querySelector('#sd-f-dn').value.trim();
+        if (!/^[a-z0-9_]+$/.test(code)) { done('✕ Code: lower case letters, digits and _ only', false); return; }
+        if (!dn) { done('✕ Display name is required', false); return; }
+        var params = Object.assign({}, SD_NEW_STRAT_DEFAULTS);
+        SD_STRAT_FIELDS.forEach(function (f) { var v = sdReadField(host, f); if (v !== undefined && v !== '' && v !== null) params[f.path] = v; });
+        var miss = ['underlying', 'entry_interval', 'target_interval', 'band_lower', 'band_upper', 'tick_size'].filter(function (k) { return params[k] == null || params[k] === ''; });
+        if (miss.length) { done('✕ Missing: ' + miss.join(', ').replace(/_/g, ' '), false); return; }
+        params.underlying = String(params.underlying).toUpperCase();
+        var r = await fetch(SUPABASE_URL + '/rest/v1/at2_strategy', { method: 'POST', headers: wmsHeaders({ 'Content-Type': 'application/json', 'Prefer': 'return=representation' }),
+            body: JSON.stringify({ family_id: fam[0].id, code: code, display_name: dn, version: '1', params: params, enabled: false }) });
+        var txt = await r.text();
+        done(r.ok ? '✓ Created (off) — add a book from its ⋯ menu' : '✕ Refused by the database — nothing created: ' + txt.slice(0, 400), r.ok); if (r.ok) sdRefresh();
+    }, false, { wide: true, confirmDiscard: true, onOpen: function (host) { sdWatchChanges(host, function () {
+        // duplicate-settings warning (plan §9.4): same grid as an existing strategy
+        var cur = {}; SD_STRAT_FIELDS.forEach(function (f) { var v = sdReadField(host, f); cur[f.path] = v; });
+        var same = (_sd.data.strategies || []).filter(function (x) { var q = x.params || {}; return SD_STRAT_FIELDS.every(function (f) { return String(q[f.path] == null ? '' : q[f.path]) === String(cur[f.path] == null ? '' : cur[f.path]); }); });
+        return same.length ? ['⚠ Same settings as ' + same.map(function (x) { return x.code; }).join(', ') + ' — saving is still allowed'] : [];
+    }); } });
+}
+async function sdNewBook(sid) {
+    var s = _sd.data.stratById[sid]; var sp = s.params || {};
+    var today = ScalpCalc.istDate(Date.now());
+    var res = await Promise.all([
+        sdGet('investor_broker_accounts', 'select=id,investor_id,broker_id,margin_rate,is_active&is_active=eq.true').catch(function () { return []; }),
+        sdGet('securities_nfo', 'select=id,symbol,lot_size,expiry_date,exchange&underlying_symbol=eq.' + encodeURIComponent(sp.underlying || '') + '&symbol=like.*FUT&expiry_date=gte.' + today + '&order=expiry_date').catch(function () { return []; })
+    ]);
+    var ibas = res[0], cts = res[1];
+    var R = window.wmsRefData || {}; var invName = {}, brkName = {};
+    (R.investors || []).forEach(function (i) { invName[i.id] = i.name; }); (R.brokers || []).forEach(function (b) { brkName[b.id] = b.name; });
+    var acctOpts = ibas.map(function (a) { return { v: a.id, l: (invName[a.investor_id] || a.investor_id) + ' › ' + (brkName[a.broker_id] || a.broker_id) }; }).sort(function (a, b) { return a.l.localeCompare(b.l); });
+    var ctOpts = cts.map(function (c) { return { v: c.id, l: String(c.symbol).replace(/^[A-Z]+:/, '') + ' · exp ' + sdD(c.expiry_date) + ' · lot ' + c.lot_size }; });
+    if (!acctOpts.length || !ctOpts.length) { sdModal('New book — ' + s.display_name, '<p>' + (!acctOpts.length ? 'No active trading account found.' : 'No open futures contract found for ' + sdEsc(sp.underlying || '?') + '.') + '</p>'); return; }
+    var isShort = String(sp.direction || 'long').toLowerCase() === 'short';
+    var invs = (R.investors || []).map(function (i) { return { v: i.id, l: i.name }; });
+    var CREATE = [
+        { sec: 'Account and contract', path: 'iba', label: 'Trading account', kind: 'select', opts: acctOpts, hint: 'Where the orders go (a Fyers account — orders run through wms-fyers)' },
+        { sec: 'Account and contract', path: 'mode', label: 'Mode', kind: 'select', opts: [{ v: 'paper', l: 'paper — simulated' }, { v: 'live', l: 'live — real orders' }], hint: 'Cannot change while rungs are open' },
+        { sec: 'Account and contract', path: 'ct', label: 'Contract', kind: 'select', opts: ctOpts, hint: 'Moved only by the roll after this' }
+    ];
+    var defaults = { iba: acctOpts[0].v, mode: 'paper', ct: ctOpts[0].v, trader_id: '', exposure_factor: 1, exposure_factor_short: 1, lot_cap: 5, 'scalp.tp_window': 5, 'scalp.paused': false, 'scalp.roll_enabled': true, 'scalp.in_ban': false, transaction_tags: ['scalp'] };
+    var body = '<div class="sd-fg">Identity</div><div class="sd-fld"><label for="sd-f-dn">Display name</label><input id="sd-f-dn" placeholder="' + sdEsc(s.display_name) + ' · Veins · paper"><div class="sd-hint">Leave blank to build one from the account and mode</div></div>'
+        + sdRo('Strategy', s.display_name || s.code, 'a book belongs to one strategy') + sdRo('Status', 'disabled', 'created OFF — enable from the ⋯ menu');
+    var sec = null;
+    CREATE.concat(SD_BOOK_FIELDS).forEach(function (f) {
+        if (f.sec !== sec) { sec = f.sec; body += '<div class="sd-fg">' + sec + '</div>'; }
+        var ff = f; if (f.path === 'trader_id') ff = Object.assign({}, f, { opts: [{ v: '', l: '— the account holder —' }].concat(invs) });
+        var locked = f.path === 'exposure_factor_short' && !isShort;
+        body += sdField(ff, defaults[f.path], locked, 'the strategy is long — this applies to short books only');
+    });
+    body += '<div class="sd-chg" id="sd-chg"></div>';
+    function val(host, path) { var f = CREATE.concat(SD_BOOK_FIELDS).filter(function (x) { return x.path === path; })[0]; return sdReadField(host, f); }
+    sdModal('New book — ' + (s.display_name || s.code), body, 'Create (off)', async function (done, host) {
+        var a = ibas.filter(function (x) { return x.id === val(host, 'iba'); })[0];
+        var mode = val(host, 'mode'), ctId = val(host, 'ct');
+        var ef = val(host, 'exposure_factor'), cap = val(host, 'lot_cap'), win = val(host, 'scalp.tp_window');
+        if (!(Number.isInteger(ef) && ef >= 1) || !(Number.isInteger(cap) && cap >= ef)) { done('✕ Lots per rung must be a whole number ≥ 1, and the lot cap at least that', false); return; }
+        if (!(Number.isInteger(win) && win >= 1 && win <= 50)) { done('✕ Window must be a whole number from 1 to 50', false); return; }
+        var dn = host.querySelector('#sd-f-dn').value.trim() || ((s.display_name || s.code) + ' · ' + String(invName[a.investor_id] || '').split(' ')[0] + ' · ' + mode);
+        var row = { strategy_id: sid, mode: mode, investor_id: a.investor_id, broker_id: a.broker_id, trader_id: val(host, 'trader_id') || a.investor_id,
+            display_name: dn, exposure_factor: ef, exposure_factor_short: isShort ? (val(host, 'exposure_factor_short') || ef) : ef, lot_cap: cap,
+            params: { scalp: { tp_window: win, roll_enabled: val(host, 'scalp.roll_enabled'), in_ban: val(host, 'scalp.in_ban'), paused: val(host, 'scalp.paused') } },
+            transaction_tags: val(host, 'transaction_tags'), enabled: false, operating_security_id: ctId };
+        var r = await fetch(SUPABASE_URL + '/rest/v1/at2_book', { method: 'POST', headers: wmsHeaders({ 'Content-Type': 'application/json', 'Prefer': 'return=representation' }), body: JSON.stringify(row) });
+        var txt = await r.text();
+        done(r.ok ? '✓ Created (off) — enable it from its ⋯ menu' : '✕ Refused by the database — nothing created: ' + txt.slice(0, 400), r.ok); if (r.ok) sdRefresh();
+    }, false, { wide: true, confirmDiscard: true, onOpen: function (host) {
+        // margin at the lot cap (plan §9.4): lot cap × lot size × last close × the account's margin rate
+        var cache = {};
+        async function preview() {
+            var box = host.querySelector('#sd-chg'); if (!box) return;
+            var c = cts.filter(function (x) { return x.id === val(host, 'ct'); })[0]; var a = ibas.filter(function (x) { return x.id === val(host, 'iba'); })[0];
+            if (!c || !a) { box.textContent = ''; return; }
+            if (!(c.symbol in cache)) {
+                var lp = window.wmsLivePrices && window.wmsLivePrices[c.symbol];
+                var px = lp && !lp._saved && (lp.ltp || lp.price);
+                if (!px) { var q = await sdGet('market_prices', 'select=close&resolution=eq.LC&external_symbol=eq.' + encodeURIComponent(c.symbol) + '&order=price_date.desc&limit=1').catch(function () { return []; }); px = q[0] && Number(q[0].close); }
+                cache[c.symbol] = px || null;
+            }
+            var p = cache[c.symbol]; var cap = val(host, 'lot_cap') || 0; var rate = Number(a.margin_rate) || 0;
+            box.innerHTML = p ? '<b>At the lot cap</b><br>Exposure ≈ ' + sdInt(cap) + ' lots × ' + sdInt(c.lot_size) + ' × ' + sdPx(p, c.exchange || sdExch(c.symbol)) + ' = ' + sdAmt(cap * c.lot_size * p)
+                + ' · margin at ' + rate + '% ≈ ' + sdAmt(cap * c.lot_size * p * rate / 100) + ' <small>(' + sdUnitCaption() + ')</small>' : 'No recent price for this contract — margin preview not available.';
+        }
+        host.querySelectorAll('input,select').forEach(function (i) { i.addEventListener('change', preview); i.addEventListener('input', preview); });
+        preview();
+    } });
 }
 
 // ── unit change (F4) and price cycles: automation.js calls these ──────────
@@ -1637,7 +1734,7 @@ function sdInjectStyles() {
         '.sd-c4grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sd-c4grid .sd-card{margin-top:8px}',
         '.sd-snap{display:grid;grid-template-columns:.85fr 1.15fr;gap:10px;align-items:center;margin-top:6px}.sd-snap>*{min-width:0}.sd-grid{display:block;width:100%;height:auto}',
         '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-rung{cursor:help}.sd-rung:hover line{stroke-width:5}.sd-pop-r{right:0;left:auto;min-width:190px;flex-direction:column;align-items:stretch;gap:4px}.sd-pophd{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700;padding:6px 8px 2px}.sd-tile.net{border-top:3px solid #0f172a;background:#f8fafc}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
-        '.sd-kv{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}.sd-kv td{padding:4px 5px;border-bottom:1px solid #eef2f6}.sd-kv td:first-child{width:50%;white-space:nowrap}.sd-kv td.r{text-align:right;white-space:nowrap}.sd-kv small{color:var(--k-mut)}',
+        '.sd-kv{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}.sd-kv td{padding:4px 5px;border-bottom:1px solid #eef2f6}.sd-kv td:first-child{width:50%;white-space:nowrap}.sd-kv td.r{text-align:right;white-space:nowrap}.sd-kv small{color:var(--k-mut)}.sd-kvw td.r{white-space:normal}.sd-kvw td:first-child{width:42%}',
         '.sd-flag{font-size:9.5px;font-weight:700;border-radius:4px;padding:1px 5px;background:#f1f5f9;color:#475569;white-space:nowrap}.sd-flag.on{background:#d1fae5;color:#065f46}.sd-flag.a{background:#fef3c7;color:var(--k-amb)}',
         '.sd-exp{font-size:10.5px;color:#475569;font-weight:600}.sd-exp.amber{color:var(--k-amb);background:#fef3c7;border-radius:4px;padding:0 5px}',
         '.sd-ltp{display:inline-block;background:#d1fae5;color:#065f46;font-weight:800;border-radius:4px;padding:0 5px}',
