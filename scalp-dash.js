@@ -1484,7 +1484,7 @@ function sdStrategySettings(sid) {
         if (!Object.keys(patch).length) { done('Nothing changed', true); return; }
         var r = await sdPatch('at2_strategy', sid, patch);
         done(r.ok ? '✓ Saved — re-read from the database' : '✕ Refused by the database — nothing saved: ' + r.error, r.ok); if (r.ok) sdRefresh();
-    }, false, { wide: true, confirmDiscard: true, onOpen: function (host) { sdWatchChanges(host, function () {
+    }, false, { wide: true, confirmDiscard: true, onOpen: function (host) { sdGridAssist(host, function () { return sp.underlying; }); sdWatchChanges(host, function () {
         var out = []; var dn = host.querySelector('#sd-f-dn').value.trim(); if (dn !== (s.display_name || '')) out.push('Display name: ' + (s.display_name || '') + ' → ' + dn);
         SD_STRAT_FIELDS.forEach(function (f) { var v = sdReadField(host, f); if (v !== undefined && String(v) !== String(sp[f.path] == null ? '' : sp[f.path])) out.push(f.label + ': ' + (sp[f.path] == null ? '—' : sp[f.path]) + ' → ' + v); });
         return out;
@@ -1577,6 +1577,60 @@ async function sdChaseModal() {
 
 // New strategy / New book (plan §9.4): the SAME pop-up and field list as the settings pop-ups (your call, 13-Dec) —
 // one form to learn, no drift. Created OFF; the database's refusal is shown verbatim.
+
+/** Futures underlyings from the contract master (loaded app-wide): underlying → exchange, lot size, front-month contract. */
+function sdUnderlyings() {
+    var today = ScalpCalc.istDate(Date.now()); var out = {};
+    ((window.wmsRefData && wmsRefData.securitiesNfo) || []).forEach(function (c) {
+        if (!c || !/FUT$/.test(String(c.symbol)) || !c.underlying_symbol || String(c.expiry_date) < today) return;
+        var u = String(c.underlying_symbol).toUpperCase(); var cur = out[u];
+        if (!cur || String(c.expiry_date) < String(cur.expiry_date)) out[u] = c;
+    });
+    return out;
+}
+/** Grid helper for the strategy pop-ups (your call, 13-Dec): the underlying's price now (live, else last close) and,
+ *  beside each grid field, what the number means against that price — so the grid can be worked out in the form. */
+function sdGridAssist(host, getUnderlying) {
+    var unds = sdUnderlyings(); var priceCache = {}; var cur = null;
+    var anchor = host.querySelector('#sd-f-entry_interval'); if (!anchor) return;
+    var row = document.createElement('div'); row.className = 'sd-fld sd-gp'; row.innerHTML = '<label>Price now</label><div class="sd-gpv" id="sd-gpv">—</div><div class="sd-hint" id="sd-gph">Pick the underlying to see its price</div>';
+    anchor.closest('.sd-fld').parentNode.insertBefore(row, anchor.closest('.sd-fld'));
+    var hintEls = {}; ['entry_interval', 'target_interval', 'band_lower', 'band_upper', 'tick_size'].forEach(function (k) {
+        var el = host.querySelector('#sd-f-' + k); if (el) hintEls[k] = { el: el.closest('.sd-fld').querySelector('.sd-hint'), base: el.closest('.sd-fld').querySelector('.sd-hint').textContent };
+    });
+    async function priceOf(c) {
+        if (c.symbol in priceCache) return priceCache[c.symbol];
+        var lp = window.wmsLivePrices || {}; var rec = lp[String(c.symbol).replace(/^[A-Z]+:/, '')] || lp[c.symbol];
+        var out = null;
+        if (rec && typeof rec.lp === 'number' && rec.lp > 0 && !rec._saved) out = { px: rec.lp, how: 'live' };
+        else {
+            var q = await sdGet('market_prices', 'select=close,price_date&resolution=eq.LC&external_symbol=eq.' + encodeURIComponent(c.symbol) + '&order=price_date.desc&limit=1').catch(function () { return []; });
+            if (q[0] && Number(q[0].close) > 0) out = { px: Number(q[0].close), how: 'last close ' + sdD(q[0].price_date) };
+        }
+        priceCache[c.symbol] = out; return out;
+    }
+    function num(k) { var e = host.querySelector('#sd-f-' + k); var v = e ? Number(String(e.value).replace(/,/g, '')) : NaN; return isFinite(v) && e.value !== '' ? v : null; }
+    function pct(x) { return (x >= 0 ? '+' : '') + (x * 100).toFixed(2) + '%'; }
+    async function update() {
+        var u = String(getUnderlying() || '').trim().toUpperCase(); var c = unds[u];
+        var v = host.querySelector('#sd-gpv'), h = host.querySelector('#sd-gph');
+        if (!c) { cur = null; v.textContent = '—'; h.textContent = u ? 'No open futures contract for ' + u : 'Pick the underlying to see its price'; Object.keys(hintEls).forEach(function (k) { hintEls[k].el.textContent = hintEls[k].base; }); return; }
+        var ex = c.exchange || sdExch(c.symbol); var p = await priceOf(c); cur = { c: c, p: p, ex: ex };
+        v.textContent = p ? sdPx(p.px, ex) : '—';
+        h.textContent = String(c.symbol).replace(/^[A-Z]+:/, '') + ' · exp ' + sdD(c.expiry_date) + ' · lot ' + sdInt(c.lot_size) + ' · ' + (p ? p.how : 'no recent price');
+        var P = p && p.px, lot = Number(c.lot_size) || 1;
+        function set(k, txt) { if (hintEls[k]) hintEls[k].el.textContent = hintEls[k].base + (txt ? ' — ' + txt : ''); }
+        var e = num('entry_interval'), t = num('target_interval'), lo = num('band_lower'), hi = num('band_upper');
+        set('entry_interval', P && e ? pct(-e / P).replace('+', '') + ' of the price · ₹' + sdInt(e * lot) + ' per lot per step' : '');
+        set('target_interval', P && t ? pct(t / P) + ' · ₹' + sdInt(t * lot) + ' gross per lot' : '');
+        set('band_lower', P && lo ? pct(lo / P - 1) + ' from the price' + (P && e ? ' · ' + Math.floor((P - lo) / e) + ' levels below' : '') : '');
+        set('band_upper', P && hi ? pct(hi / P - 1) + ' from the price' : '');
+        set('tick_size', ex === 'MCX' ? 'MCX default 1' : 'NSE F&O default 0.05');
+    }
+    host.querySelectorAll('input,select').forEach(function (i) { i.addEventListener('input', update); i.addEventListener('change', update); });
+    update();
+    return { unds: unds };
+}
 var SD_NEW_STRAT_DEFAULTS = { direction: 'long', multiple_at_gap: true, roll_days_before: 3, roll_time: '15:00', instrument_type: 'future' };
 async function sdNewStrategy() {
     var fam = await sdGet('at2_strategy_family', 'select=id,code&code=eq.SCALP').catch(function () { return []; });
@@ -1608,7 +1662,18 @@ async function sdNewStrategy() {
             body: JSON.stringify({ family_id: fam[0].id, code: code, display_name: dn, version: '1', params: params, enabled: false }) });
         var txt = await r.text();
         done(r.ok ? '✓ Created (off) — add a book from its ⋯ menu' : '✕ Refused by the database — nothing created: ' + txt.slice(0, 400), r.ok); if (r.ok) sdRefresh();
-    }, false, { wide: true, confirmDiscard: true, onOpen: function (host) { sdWatchChanges(host, function () {
+    }, false, { wide: true, confirmDiscard: true, onOpen: function (host) {
+        // underlying: searchable list of the futures underlyings in the contract master
+        var ul = host.querySelector('#sd-f-underlying'); var unds = sdUnderlyings();
+        var dl = document.createElement('datalist'); dl.id = 'sd-ul-list';
+        dl.innerHTML = Object.keys(unds).sort().map(function (u) { var c = unds[u]; return '<option value="' + sdEsc(u) + '">' + sdEsc(u + ' · ' + (c.exchange || sdExch(c.symbol)) + ' · lot ' + c.lot_size) + '</option>'; }).join('');
+        ul.setAttribute('list', 'sd-ul-list'); ul.setAttribute('autocomplete', 'off'); ul.placeholder = 'type to search — e.g. GOLDM'; ul.parentNode.appendChild(dl);
+        // tick size: MCX 1, NSE F&O 0.05 — filled in until you type your own
+        var tk = host.querySelector('#sd-f-tick_size'); var tickAuto = true;
+        tk.addEventListener('input', function () { tickAuto = false; });
+        ul.addEventListener('input', function () { var c = unds[String(ul.value).trim().toUpperCase()]; if (c && tickAuto) { tk.value = (c.exchange || sdExch(c.symbol)) === 'MCX' ? 1 : 0.05; tk.dispatchEvent(new Event('change')); } });
+        sdGridAssist(host, function () { return ul.value; });
+        sdWatchChanges(host, function () {
         // duplicate-settings warning (plan §9.4): same grid as an existing strategy
         var cur = {}; SD_STRAT_FIELDS.forEach(function (f) { var v = sdReadField(host, f); cur[f.path] = v; });
         var same = (_sd.data.strategies || []).filter(function (x) { var q = x.params || {}; return SD_STRAT_FIELDS.every(function (f) { return String(q[f.path] == null ? '' : q[f.path]) === String(cur[f.path] == null ? '' : cur[f.path]); }); });
@@ -1673,7 +1738,7 @@ async function sdNewBook(sid) {
             if (!c || !a) { box.textContent = ''; return; }
             if (!(c.symbol in cache)) {
                 var lp = window.wmsLivePrices && window.wmsLivePrices[c.symbol];
-                var px = lp && !lp._saved && (lp.ltp || lp.price);
+                var lp2 = window.wmsLivePrices && window.wmsLivePrices[String(c.symbol).replace(/^[A-Z]+:/, '')]; if (lp2 && !lp2._saved) lp = lp2; var px = lp && !lp._saved && typeof lp.lp === 'number' && lp.lp > 0 ? lp.lp : null;
                 if (!px) { var q = await sdGet('market_prices', 'select=close&resolution=eq.LC&external_symbol=eq.' + encodeURIComponent(c.symbol) + '&order=price_date.desc&limit=1').catch(function () { return []; }); px = q[0] && Number(q[0].close); }
                 cache[c.symbol] = px || null;
             }
@@ -1736,7 +1801,7 @@ function sdInjectStyles() {
         '.sd-chart{margin-top:6px}.sd-svg{display:block;width:100%;height:auto}.sd-ax{font-size:10px;fill:#64748b}',
         '.sd-c4grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sd-c4grid .sd-card{margin-top:8px}',
         '.sd-snap{display:grid;grid-template-columns:.85fr 1.15fr;gap:10px;align-items:center;margin-top:6px}.sd-snap>*{min-width:0}.sd-grid{display:block;width:100%;height:auto}',
-        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-rung{cursor:help}.sd-rung:hover line{stroke-width:5}.sd-pop-r{right:0;left:auto;min-width:190px;flex-direction:column;align-items:stretch;gap:4px}.sd-pophd{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700;padding:6px 8px 2px}.sd-tile.net{border-top:3px solid #0f172a;background:#f8fafc}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
+        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-rung{cursor:help}.sd-rung:hover line{stroke-width:5}.sd-pop-r{right:0;left:auto;min-width:190px;flex-direction:column;align-items:stretch;gap:4px}.sd-pophd{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700;padding:6px 8px 2px}.sd-tile.net{border-top:3px solid #0f172a;background:#f8fafc}.sd-gp .sd-gpv{font-weight:700;font-size:13px;color:#1d4ed8;padding:4px 0}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
         '.sd-kv{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}.sd-kv td{padding:4px 5px;border-bottom:1px solid #eef2f6}.sd-kv td:first-child{width:50%;white-space:nowrap}.sd-kv td.r{text-align:right;white-space:nowrap}.sd-kv small{color:var(--k-mut)}.sd-kvw td.r{white-space:normal}.sd-kvw td:first-child{width:42%}',
         '.sd-flag{font-size:9.5px;font-weight:700;border-radius:4px;padding:1px 5px;background:#f1f5f9;color:#475569;white-space:nowrap}.sd-flag.on{background:#d1fae5;color:#065f46}.sd-flag.a{background:#fef3c7;color:var(--k-amb)}',
         '.sd-exp{font-size:10.5px;color:#475569;font-weight:600}.sd-exp.amber{color:var(--k-amb);background:#fef3c7;border-radius:4px;padding:0 5px}',
