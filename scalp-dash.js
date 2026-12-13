@@ -723,8 +723,14 @@ function sdGridSvg(s, g, live, exch) {
     opens.forEach(function (o, i) {
         var xx = X0 + 25 + i * dx;
         var col = o.tp === 'amber' ? '#f59e0b' : (o.tp === 'red' ? '#dc2626' : '#059669');
-        out += '<line x1="' + xx + '" x2="' + xx + '" y1="' + y(o.entry).toFixed(1) + '" y2="' + y(o.target).toFixed(1) + '" stroke="' + col + '" stroke-width="3" stroke-linecap="round"><title>#' + (o.rung_no || '') + ' ' + sdPx(o.entry, exch) + ' → ' + sdPx(o.target, exch) + '</title></line>'
-            + '<circle cx="' + xx + '" cy="' + y(o.entry).toFixed(1) + '" r="2.6" fill="#1a202c"/>';
+        var ya = Math.min(y(o.entry), y(o.target)), yb = Math.max(y(o.entry), y(o.target));
+        var tip = 'Rung #' + (o.rung_no || '?') + ' · ' + o.lots + ' lot' + (o.lots === 1 ? '' : 's') + '\nEntry ' + sdPx(o.entry, exch) + '\nTarget ' + sdPx(o.target, exch)
+            + '\nTake-profit: ' + (o.tp === 'amber' ? 'parked (price range)' : o.tp === 'red' ? 'unprotected' : 'resting');
+        // one hover group per rung, with a wide invisible hit area so the tooltip is easy to reach
+        out += '<g class="sd-rung"><title>' + sdEsc(tip) + '</title>'
+            + '<rect x="' + (xx - 6) + '" y="' + (ya - 5).toFixed(1) + '" width="12" height="' + (yb - ya + 10).toFixed(1) + '" fill="transparent"/>'
+            + '<line x1="' + xx + '" x2="' + xx + '" y1="' + y(o.entry).toFixed(1) + '" y2="' + y(o.target).toFixed(1) + '" stroke="' + col + '" stroke-width="3" stroke-linecap="round"/>'
+            + '<circle cx="' + xx + '" cy="' + y(o.entry).toFixed(1) + '" r="2.6" fill="#1a202c"/></g>';
     });
     leftLv.forEach(function (lv, j) {
         var xx = X0 + 25 + (opens.length + j) * dx;
@@ -1545,7 +1551,7 @@ function sdInjectStyles() {
         '.sd-chart{margin-top:6px}.sd-svg{display:block;width:100%;height:auto}.sd-ax{font-size:10px;fill:#64748b}',
         '.sd-c4grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sd-c4grid .sd-card{margin-top:8px}',
         '.sd-snap{display:grid;grid-template-columns:.85fr 1.15fr;gap:10px;align-items:center;margin-top:6px}.sd-snap>*{min-width:0}.sd-grid{display:block;width:100%;height:auto}',
-        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
+        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-rung{cursor:help}.sd-rung:hover line{stroke-width:5}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
         '.sd-kv{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}.sd-kv td{padding:4px 5px;border-bottom:1px solid #eef2f6}.sd-kv td:first-child{width:50%;white-space:nowrap}.sd-kv td.r{text-align:right;white-space:nowrap}.sd-kv small{color:var(--k-mut)}',
         '.sd-flag{font-size:9.5px;font-weight:700;border-radius:4px;padding:1px 5px;background:#f1f5f9;color:#475569;white-space:nowrap}.sd-flag.on{background:#d1fae5;color:#065f46}.sd-flag.a{background:#fef3c7;color:var(--k-amb)}',
         '.sd-exp{font-size:10.5px;color:#475569;font-weight:600}.sd-exp.amber{color:var(--k-amb);background:#fef3c7;border-radius:4px;padding:0 5px}',
