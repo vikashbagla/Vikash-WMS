@@ -652,17 +652,19 @@ function sdRenderC4() {
             + (allBooks.length > 1 ? '<span class="sd-pf sd-pf-s" id="sd-c4b-' + s.id + '"></span>' : '') + '</div>';
         if (_sdUi.collapsed[key]) return '<div class="sd-card sd-c4">' + head + '</div>';
         var left = g.rungsLeft;
+        var pct = g.lotCap ? Math.min(100, g.lotsUsed / g.lotCap * 100) : 0;
+        var capTxt = g.capPrice != null ? sdPx(g.capPrice, exch) : (left === 0 ? '— (cap reached)' : '— (buys blocked)');
         var rows = [
-            ['Lots used', g.lotsUsed + ' / ' + g.lotCap + ' · <span class="' + (left === 0 ? 'sd-amber' : '') + '">' + left + ' left</span>'],
-            ['Live price', '<span class="sd-ltp">' + sdPx(price.price, exch) + '</span>' + (price.live ? '' : ' <small>last close</small>')],
-            ['Next buy', sdPx(g.nextBuy, exch)],
-            ['Cap price', g.capPrice == null ? (left ? '<span class="sd-amber">below band floor</span>' : '-') : sdPx(g.capPrice, exch)],
-            ['Exposure · margin now', sdAmt(g.exposureNow) + ' · ' + sdAmt(g.marginNow)],
-            ['Exposure · margin @ cap', sdAmt(g.exposureCap) + ' · ' + sdAmt(g.marginCap)],
-            ['Net P&amp;L <small>realised + unrealised</small>', sdMoney(real.net + g.unrealised)]
+            ['Lots used', '<b>' + g.lotsUsed + ' of ' + g.lotCap + '</b> · ' + (left === 0 ? '<span class="sd-tag-amber">0 left</span>' : '<b>' + left + ' left</b>')],
+            ['<div class="sd-bar"><i style="width:' + pct.toFixed(0) + '%"></i></div>', null],
+            ['Cap reached at', capTxt],
+            ['Exp · margin now', sdAmt(g.exposureNow) + ' / ' + sdAmt(g.marginNow)],
+            ['Exp · margin @ cap', '<b>' + sdAmt(g.exposureCap) + ' / ' + sdAmt(g.marginCap) + '</b>'],
         ];
+        var net = real.net + g.unrealised;
+        var netRow = '<tr class="sd-tot"><td>Net P&amp;L<br><small>realised + unrealised</small></td><td class="r">' + sdMoney(real.net) + ' + ' + sdMoney(g.unrealised) + ' = <b>' + sdMoney(net) + '</b></td></tr>';
         return '<div class="sd-card sd-c4">' + head + '<div class="sd-snap">' + sdGridSvg(s, g, price.price, exch)
-            + '<table class="sd-kv">' + rows.map(function (r) { return '<tr><td>' + r[0] + '</td><td class="r">' + r[1] + '</td></tr>'; }).join('') + '</table></div></div>';
+            + '<table class="sd-kv sd-c4t">' + rows.map(function (r) { return r[1] == null ? '<tr><td colspan="2">' + r[0] + '</td></tr>' : '<tr><td>' + r[0] + '</td><td class="r">' + r[1] + '</td></tr>'; }).join('') + netRow + '</table></div></div>';
     }).join('');
     sdWireToggles(el);
     strategies.forEach(function (s) {
@@ -672,38 +674,79 @@ function sdRenderC4() {
         sdCardBooks('sd-c4b-' + s.id, allBooks, _sdUi.c4Books[s.id], function () { sdSave(); sdRenderC4(); });
     });
 }
-/** The grid picture: band, live price, next buy, each open rung's entry → target, levels left to the cap. */
+/** The grid picture, as plan mock-up 1 (C4): a label gutter on the left (top, target, LTP, next, cap, floor),
+ *  band edges dashed amber (a far edge drawn at the frame with a break mark), each open rung entry ● ┃ to target,
+ *  ○ the levels still left to the cap, an interval bracket, and a legend line. Long book shown; short is the mirror. */
 function sdGridSvg(s, g, live, exch) {
     var sp = s.params || {}; var lo = Number(sp.band_lower), hi = Number(sp.band_upper);
-    // Zoom to where the action is (rungs, live price, next buy, cap); a band edge far away is shown as an edge label.
-    var core = [live, g.nextBuy, g.capPrice].filter(function (v) { return v > 0; });
+    var step = Number(sp.entry_interval) || 0, tstep = Number(sp.target_interval) || 0;
+    var long = String(sp.direction || 'long').toLowerCase() !== 'short';
+    // levels still left to the cap (hollow circles), from the next buy, inside the band
+    var leftLv = [];
+    for (var k = 0; g.nextBuy && step && k < g.rungsLeft; k++) {
+        var lv = long ? g.nextBuy - k * step : g.nextBuy + k * step;
+        if (long ? (lo > 0 && lv < lo) : (hi > 0 && lv > hi)) break;
+        leftLv.push(lv);
+    }
+    var tops = g.open.map(function (o) { return o.target; });
+    var core = [live, g.nextBuy, g.capPrice].concat(leftLv).filter(function (v) { return v > 0; });
     g.open.forEach(function (o) { core.push(o.entry, o.target); });
     if (!core.length) core = [lo, hi].filter(function (v) { return v > 0; });
     if (!core.length) return '<svg class="sd-grid"></svg>';
     var cmn = Math.min.apply(null, core), cmx = Math.max.apply(null, core); var cspan = (cmx - cmn) || cmx * 0.01;
-    var showLo = lo > 0 && lo >= cmn - cspan * 1.5, showHi = hi > 0 && hi <= cmx + cspan * 1.5;
-    var pts = core.concat(showLo ? [lo] : []).concat(showHi ? [hi] : []);
-    var mn = Math.min.apply(null, pts), mx = Math.max.apply(null, pts); var pad = (mx - mn) * 0.1 || 1; mn -= pad; mx += pad;
-    var W = 220, H = 170; function y(v) { return 6 + (mx - v) / (mx - mn) * (H - 12); }
-    var out = '';
-    if (showLo) out += '<rect x="0" y="' + y(lo).toFixed(1) + '" width="' + W + '" height="' + Math.max(0, H - y(lo)).toFixed(1) + '" fill="#f1f5f9"/><line x1="0" x2="' + W + '" y1="' + y(lo).toFixed(1) + '" y2="' + y(lo).toFixed(1) + '" stroke="#b45309"/><text x="2" y="' + Math.min(H - 2, y(lo) + 10).toFixed(1) + '" class="sd-ax">floor ' + sdPx(lo, exch) + '</text>';
-    else if (lo > 0) out += '<text x="2" y="' + (H - 3) + '" class="sd-ax">floor ' + sdPx(lo, exch) + ' ↓</text>';
-    if (showHi) out += '<line x1="0" x2="' + W + '" y1="' + y(hi).toFixed(1) + '" y2="' + y(hi).toFixed(1) + '" stroke="#b45309"/><text x="2" y="' + Math.max(9, y(hi) - 2).toFixed(1) + '" class="sd-ax">top ' + sdPx(hi, exch) + '</text>';
-    else if (hi > 0) out += '<text x="2" y="10" class="sd-ax">top ' + sdPx(hi, exch) + ' ↑</text>';
-    var n = g.open.length;
-    g.open.slice().sort(function (a, b) { return b.entry - a.entry; }).forEach(function (o, i) {
-        var xx = 40 + (n === 1 ? 70 : i / Math.max(1, n - 1) * 140);
+    var nearLo = lo > 0 && lo >= cmn - cspan * 0.6, nearHi = hi > 0 && hi <= cmx + cspan * 0.6;
+    var pts = core.concat(nearLo ? [lo] : []).concat(nearHi ? [hi] : []);
+    var mn = Math.min.apply(null, pts), mx = Math.max.apply(null, pts); var pad = (mx - mn) * 0.08 || 1; mn -= pad; mx += pad;
+    var W = 300, X0 = 80, X1 = 295, T = 12, Bt = 165, H = 186;
+    // a far band edge sits on the frame edge; the plotted range runs between the break marks
+    var yTop = hi > 0 && !nearHi ? T + 14 : T, yBot = lo > 0 && !nearLo ? Bt - 14 : Bt;
+    function y(v) { return yTop + (mx - v) / (mx - mn) * (yBot - yTop); }
+    var out = '<rect x="' + X0 + '" y="' + T + '" width="' + (X1 - X0) + '" height="' + (Bt - T) + '" fill="#f8fafc"/>';
+    var labels = [];   // [y, text, colour, bold]
+    function hline(yy, col, dash, w) { return '<line x1="' + X0 + '" x2="' + X1 + '" y1="' + yy.toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="' + col + '"' + (dash ? ' stroke-dasharray="' + dash + '"' : '') + (w ? ' stroke-width="' + w + '"' : '') + '/>'; }
+    function brk(yy) { return '<path d="M' + X0 + ',' + yy + ' l6,-3 6,6 6,-6 6,3" fill="none" stroke="#94a3b8"/>'; }
+    if (hi > 0) { var yh = nearHi ? y(hi) : T; out += hline(yh, '#b45309', '4 2') + (nearHi ? '' : brk(T + 7)); labels.push([yh, 'top ' + sdPx(hi, exch), '#b45309']); }
+    if (lo > 0) {
+        var yl = nearLo ? y(lo) : Bt;
+        if (nearLo && yl < Bt) out += '<rect x="' + X0 + '" y="' + yl.toFixed(1) + '" width="' + (X1 - X0) + '" height="' + (Bt - yl).toFixed(1) + '" fill="#f1f5f9"/>';
+        out += hline(yl, '#b45309', '4 2') + (nearLo ? '' : brk(Bt - 7)); labels.push([yl, 'floor ' + sdPx(lo, exch), '#b45309']);
+    }
+    var outside = live > 0 && ((lo > 0 && live < lo) || (hi > 0 && live > hi));
+    if (live > 0) { out += hline(y(live), outside ? '#dc2626' : '#1d4ed8', null, outside ? 2 : 1.5); labels.push([y(live), 'LTP ' + sdPx(live, exch), outside ? '#dc2626' : '#1d4ed8', outside]); }
+    if (g.nextBuy) { out += hline(y(g.nextBuy), '#1d4ed8', '3 3'); labels.push([y(g.nextBuy), 'next ' + sdPx(g.nextBuy, exch), '#1d4ed8']); }
+    if (g.capPrice && leftLv.length > 1) { out += hline(y(g.capPrice), '#64748b', '1 2'); labels.push([y(g.capPrice), 'cap ' + sdPx(g.capPrice, exch), '#64748b']); }
+    if (tops.length) { var tmax = long ? Math.max.apply(null, tops) : Math.min.apply(null, tops); labels.push([y(tmax), 'tgt ' + sdPx(tmax, exch), '#059669']); }
+    if (outside && (long ? live < lo : live > hi)) out += '<text x="' + (X1 - 3) + '" y="' + (long ? Bt - 3 : T + 9).toFixed(1) + '" text-anchor="end" font-size="8" fill="#94a3b8">' + (long ? 'below' : 'above') + ' band — no buys</text>';
+    // open rungs (highest entry first) then the levels left, left to right
+    var opens = g.open.slice().sort(function (a, b) { return long ? b.entry - a.entry : a.entry - b.entry; });
+    var nPts = opens.length + leftLv.length; var dx = Math.min(17, (X1 - X0 - 90) / Math.max(1, nPts));
+    opens.forEach(function (o, i) {
+        var xx = X0 + 25 + i * dx;
         var col = o.tp === 'amber' ? '#f59e0b' : (o.tp === 'red' ? '#dc2626' : '#059669');
         out += '<line x1="' + xx + '" x2="' + xx + '" y1="' + y(o.entry).toFixed(1) + '" y2="' + y(o.target).toFixed(1) + '" stroke="' + col + '" stroke-width="3" stroke-linecap="round"><title>#' + (o.rung_no || '') + ' ' + sdPx(o.entry, exch) + ' → ' + sdPx(o.target, exch) + '</title></line>'
-            + '<circle cx="' + xx + '" cy="' + y(o.entry).toFixed(1) + '" r="2.5" fill="#1a202c"/>';
+            + '<circle cx="' + xx + '" cy="' + y(o.entry).toFixed(1) + '" r="2.6" fill="#1a202c"/>';
     });
-    if (g.nextBuy) out += '<line x1="0" x2="' + W + '" y1="' + y(g.nextBuy).toFixed(1) + '" y2="' + y(g.nextBuy).toFixed(1) + '" stroke="#1d4ed8" stroke-dasharray="3 2"><title>next buy ' + sdPx(g.nextBuy, exch) + '</title></line>';
-    if (g.capPrice) out += '<line x1="0" x2="' + W + '" y1="' + y(g.capPrice).toFixed(1) + '" y2="' + y(g.capPrice).toFixed(1) + '" stroke="#94a3b8" stroke-dasharray="1 3"><title>cap ' + sdPx(g.capPrice, exch) + '</title></line>';
-    if (live > 0) {
-        var outside = (lo > 0 && live < lo) || (hi > 0 && live > hi);
-        out += '<line x1="0" x2="' + W + '" y1="' + y(live).toFixed(1) + '" y2="' + y(live).toFixed(1) + '" stroke="' + (outside ? '#dc2626' : '#059669') + '" stroke-width="1.6"><title>live ' + sdPx(live, exch) + '</title></line>';
+    leftLv.forEach(function (lv, j) {
+        var xx = X0 + 25 + (opens.length + j) * dx;
+        out += '<circle cx="' + xx + '" cy="' + y(lv).toFixed(1) + '" r="2.6" fill="#fff" stroke="#64748b"><title>level left ' + sdPx(lv, exch) + '</title></circle>';
+    });
+    // interval bracket: between the two lowest open entries, else the next buy and the level after it
+    var ents = opens.map(function (o) { return o.entry; }).sort(function (a, b) { return a - b; });
+    var b1 = null, b2 = null;
+    if (ents.length >= 2) { b1 = ents[0]; b2 = ents[1]; } else if (g.nextBuy && step) { b1 = g.nextBuy; b2 = g.nextBuy + step; }
+    if (b1 != null && step) {
+        var ya = y(b2), yb = y(b1), bx = 230;
+        out += '<g stroke="#64748b"><line x1="' + bx + '" x2="' + bx + '" y1="' + ya.toFixed(1) + '" y2="' + yb.toFixed(1) + '"/><line x1="' + (bx - 4) + '" x2="' + (bx + 4) + '" y1="' + ya.toFixed(1) + '" y2="' + ya.toFixed(1) + '"/><line x1="' + (bx - 4) + '" x2="' + (bx + 4) + '" y1="' + yb.toFixed(1) + '" y2="' + yb.toFixed(1) + '"/></g>'
+            + '<text x="237" y="' + ((ya + yb) / 2 - 1).toFixed(1) + '" font-size="8.5" fill="#334155">entry ₹' + sdPx(step, exch) + '</text>'
+            + '<text x="237" y="' + ((ya + yb) / 2 + 9).toFixed(1) + '" font-size="8.5" fill="#334155">target ₹' + sdPx(tstep, exch) + '</text>';
     }
-    return '<svg class="sd-grid" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' + out + '</svg>';
+    // left labels, spread so they never overlap (10 px apart), kept inside the frame
+    labels.sort(function (a, b) { return a[0] - b[0]; });
+    var lastY = -99; labels.forEach(function (l) { l[4] = Math.max(l[0] + 3, lastY + 10); lastY = l[4]; });
+    var over = lastY - (H - 14); if (over > 0) labels.forEach(function (l) { l[4] -= over; });   // whole stack moves up if it runs past the legend
+    out += '<g font-size="8.5" text-anchor="end">' + labels.map(function (l) { return '<text x="76" y="' + l[4].toFixed(1) + '" fill="' + l[2] + '"' + (l[3] ? ' font-weight="700"' : '') + '>' + l[1] + '</text>'; }).join('') + '</g>';
+    out += '<text x="' + (X1 - 1) + '" y="' + (H - 5) + '" text-anchor="end" font-size="8" fill="#94a3b8">● open rung ┃ to target' + (leftLv.length ? ' · ○ rungs left to the cap' : '') + ' · dashed amber = band</text>';
+    return '<svg class="sd-grid" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet">' + out + '</svg>';
 }
 
 // ── C2 daily realised P&L (plan §5 D) ──────────────────────────────────────
@@ -1501,7 +1544,8 @@ function sdInjectStyles() {
         '.sd-ch{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.sd-ch b{font-size:12px}.sd-ch small{color:var(--k-mut);font-size:10.5px}.sd-tog{cursor:pointer;color:var(--k-mut);width:12px}',
         '.sd-chart{margin-top:6px}.sd-svg{display:block;width:100%;height:auto}.sd-ax{font-size:10px;fill:#64748b}',
         '.sd-c4grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sd-c4grid .sd-card{margin-top:8px}',
-        '.sd-snap{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr);gap:10px;align-items:stretch;margin-top:6px}.sd-snap>*{min-width:0}.sd-grid{display:block;width:100%;height:100%;min-height:170px}',
+        '.sd-snap{display:grid;grid-template-columns:.85fr 1.15fr;gap:10px;align-items:center;margin-top:6px}.sd-snap>*{min-width:0}.sd-grid{display:block;width:100%;height:auto}',
+        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-bar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-bar i{display:block;height:100%;background:#1d4ed8}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
         '.sd-kv{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}.sd-kv td{padding:4px 5px;border-bottom:1px solid #eef2f6}.sd-kv td:first-child{width:50%;white-space:nowrap}.sd-kv td.r{text-align:right;white-space:nowrap}.sd-kv small{color:var(--k-mut)}',
         '.sd-flag{font-size:9.5px;font-weight:700;border-radius:4px;padding:1px 5px;background:#f1f5f9;color:#475569;white-space:nowrap}.sd-flag.on{background:#d1fae5;color:#065f46}.sd-flag.a{background:#fef3c7;color:var(--k-amb)}',
         '.sd-exp{font-size:10.5px;color:#475569;font-weight:600}.sd-exp.amber{color:var(--k-amb);background:#fef3c7;border-radius:4px;padding:0 5px}',
