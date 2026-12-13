@@ -967,18 +967,36 @@ function sdWireClosed(el) {
 }
 /** Export choices: closed rungs as shown (filters + range + day), all closed rungs of this mode, or the open positions. */
 function sdExportMenuHtml() {
-    return '<span class="sd-ddwrap"><button class="sd-btn" id="sd-export">Export ⤓</button><div class="sd-pop sd-pop-r" id="sd-export-pop" style="display:none">'
-        + '<div class="sd-pophd">Closed rungs</div><span class="sd-wp" data-x="shown">Filtered (as shown)</span><span class="sd-wp" data-x="all">All</span>'
-        + '<div class="sd-pophd">Open positions</div><span class="sd-wp" data-x="open">Whole open book</span></div></span>';
+    var ico = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="1.5" width="12" height="13" rx="1.5" fill="#ecfdf5" stroke="#059669"/><path d="M2 5.5h12M2 9.5h12M6.5 1.5v13" stroke="#059669" stroke-width="1"/></svg>';
+    function item(x, title, sub) {
+        return '<button type="button" class="sd-xi" data-x="' + x + '"><span class="sd-xic">' + ico + '</span><span class="sd-xt"><b>' + title + '</b><small>' + sub + '</small></span><span class="sd-xn" id="sd-xn-' + x + '"></span></button>';
+    }
+    return '<span class="sd-ddwrap"><button class="sd-btn" id="sd-export">Export ⤓</button><div class="sd-xm" id="sd-export-pop" style="display:none" role="menu">'
+        + '<div class="sd-xh">Export to Excel <small>linked formulas</small></div>'
+        + '<div class="sd-xg">Closed rungs</div>'
+        + item('shown', 'As shown', 'Current filters, range and day')
+        + item('all', 'All', 'Every closed rung in this mode')
+        + '<div class="sd-xg">Open positions</div>'
+        + item('open', 'Whole open book', 'Every open rung, priced live or at last close')
+        + '</div></span>';
 }
 function sdWireExportMenu() {
     var btn = document.getElementById('sd-export'), pop = document.getElementById('sd-export-pop'); if (!btn || !pop) return;
-    btn.addEventListener('click', function (e) { e.stopPropagation(); pop.style.display = pop.style.display === 'none' ? '' : 'none'; });
+    function counts() {
+        var d = _sd.data || {}; var all = (d.rungs || []);
+        var n = { shown: sdClosedRows().length, all: all.filter(ScalpCalc.isClosed).length, open: all.filter(ScalpCalc.isOpen).length };
+        Object.keys(n).forEach(function (k) {
+            var el = document.getElementById('sd-xn-' + k); if (el) el.textContent = n[k] + (k === 'open' ? ' open' : ' rungs');
+            var it = pop.querySelector('[data-x="' + k + '"]'); if (it) it.disabled = !n[k];
+        });
+    }
+    btn.addEventListener('click', function (e) { e.stopPropagation(); var show = pop.style.display === 'none'; if (show) counts(); pop.style.display = show ? '' : 'none'; btn.classList.toggle('on', show); });
     pop.addEventListener('click', function (e) { e.stopPropagation(); });
-    document.addEventListener('click', function () { pop.style.display = 'none'; });
-    pop.querySelectorAll('.sd-wp').forEach(function (w) {
+    document.addEventListener('click', function () { pop.style.display = 'none'; btn.classList.remove('on'); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { pop.style.display = 'none'; btn.classList.remove('on'); } });
+    pop.querySelectorAll('.sd-xi').forEach(function (w) {
         w.addEventListener('click', function () {
-            pop.style.display = 'none';
+            pop.style.display = 'none'; btn.classList.remove('on');
             var d = _sd.data;
             if (w.dataset.x === 'open') return sdExportOpen();
             var rows = w.dataset.x === 'all' ? (d.rungs || []).filter(ScalpCalc.isClosed) : sdClosedRows();
@@ -1589,6 +1607,7 @@ function sdInjectStyles() {
         '.sd-chip-live{background:#d1fae5;border-color:#a7e3c4;color:#065f46;font-weight:700}.sd-chip-paper{background:#fef3c7;border-color:#f6d98a;color:#92400e;font-weight:700}',
         '.sd-chip-amber{background:#fef3c7;border-color:#f6d98a;color:var(--k-amb);font-weight:600}.sd-chip-crit{background:#fee2e2;border-color:#fca5a5;color:var(--k-red);font-weight:700}.sd-chip-xs{padding:0 6px;font-size:9.5px}',
         '.sd-click{cursor:pointer}.sd-dot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--k-grn);flex:none}.sd-dot.a{background:#f59e0b}.sd-dot.r{background:var(--k-red)}.sd-dot.o{background:#cbd5e1}',
+        '.sd-xm{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:320px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 12px 32px rgba(15,23,42,.16),0 2px 6px rgba(15,23,42,.06);padding:6px;font-family:inherit}.sd-xh{display:flex;align-items:baseline;justify-content:space-between;padding:6px 8px 8px;border-bottom:1px solid #eef2f6;margin-bottom:4px;font-size:12px;font-weight:700;color:#0f172a}.sd-xh small{font-weight:500;font-size:10.5px;color:#94a3b8}.sd-xg{padding:8px 8px 3px;font-size:9.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#94a3b8}.sd-xi{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;background:none;border-radius:7px;cursor:pointer;text-align:left;font:inherit;color:#0f172a}.sd-xi:hover:not(:disabled){background:#f1f5f9}.sd-xi:hover:not(:disabled) .sd-xic{background:#d1fae5}.sd-xi:disabled{opacity:.45;cursor:default}.sd-xic{flex:0 0 28px;height:28px;display:flex;align-items:center;justify-content:center;background:#f0fdf4;border-radius:6px}.sd-xt{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25}.sd-xt b{font-size:12px;font-weight:600}.sd-xt small{font-size:10.5px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sd-xn{font-size:10.5px;color:#475569;background:#f1f5f9;border-radius:10px;padding:1px 7px;white-space:nowrap;font-variant-numeric:tabular-nums}.sd-btn.on{border-color:#1e3a8a;color:#1e3a8a}',
         '.sd-pin{position:sticky;top:-16px;z-index:6;background:#f9fafb;margin:-16px 0 0;padding:16px 0 6px;box-shadow:0 4px 8px -6px rgba(15,23,42,.18)}',
         '.sd-fbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:1px solid var(--k-line);border-radius:9px;padding:6px 10px}',
         '.sd-fl{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700}',
