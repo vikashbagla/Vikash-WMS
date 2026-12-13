@@ -977,7 +977,7 @@ function sdExportMenuHtml() {
         + item('shown', 'As shown', 'Current filters, range and day')
         + item('all', 'All', 'Every closed rung in this mode')
         + '<div class="sd-xg">Open positions</div>'
-        + item('open', 'Whole open book', 'Every open rung, priced live or at last close')
+        + item('open', 'Whole open book', 'Priced live, or at last close')
         + '</div></span>';
 }
 function sdWireExportMenu() {
