@@ -1625,9 +1625,10 @@ async function sdNewBook(sid) {
     var ibas = res[0], cts = res[1];
     var R = window.wmsRefData || {}; var invName = {}, brkName = {};
     (R.investors || []).forEach(function (i) { invName[i.id] = i.name; }); (R.brokers || []).forEach(function (b) { brkName[b.id] = b.name; });
+    ibas = ibas.filter(function (a) { return /fyers/i.test(brkName[a.broker_id] || ''); });   // Scalp orders go through wms-fyers only
     var acctOpts = ibas.map(function (a) { return { v: a.id, l: (invName[a.investor_id] || a.investor_id) + ' › ' + (brkName[a.broker_id] || a.broker_id) }; }).sort(function (a, b) { return a.l.localeCompare(b.l); });
     var ctOpts = cts.map(function (c) { return { v: c.id, l: String(c.symbol).replace(/^[A-Z]+:/, '') + ' · exp ' + sdD(c.expiry_date) + ' · lot ' + c.lot_size }; });
-    if (!acctOpts.length || !ctOpts.length) { sdModal('New book — ' + s.display_name, '<p>' + (!acctOpts.length ? 'No active trading account found.' : 'No open futures contract found for ' + sdEsc(sp.underlying || '?') + '.') + '</p>'); return; }
+    if (!acctOpts.length || !ctOpts.length) { sdModal('New book — ' + s.display_name, '<p>' + (!acctOpts.length ? 'No active Fyers trading account found.' : 'No open futures contract found for ' + sdEsc(sp.underlying || '?') + '.') + '</p>'); return; }
     var isShort = String(sp.direction || 'long').toLowerCase() === 'short';
     var invs = (R.investors || []).map(function (i) { return { v: i.id, l: i.name }; });
     var CREATE = [
