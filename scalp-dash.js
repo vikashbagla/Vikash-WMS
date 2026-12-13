@@ -1636,7 +1636,9 @@ async function sdNewBook(sid) {
         { sec: 'Account and contract', path: 'mode', label: 'Mode', kind: 'select', opts: [{ v: 'paper', l: 'paper — simulated' }, { v: 'live', l: 'live — real orders' }], hint: 'Cannot change while rungs are open' },
         { sec: 'Account and contract', path: 'ct', label: 'Contract', kind: 'select', opts: ctOpts, hint: 'Moved only by the roll after this' }
     ];
-    var defaults = { iba: acctOpts[0].v, mode: 'paper', ct: ctOpts[0].v, trader_id: '', exposure_factor: 1, exposure_factor_short: 1, lot_cap: 5, 'scalp.tp_window': 5, 'scalp.paused': false, 'scalp.roll_enabled': true, 'scalp.in_ban': false, transaction_tags: ['scalp'] };
+    var sib = (_sd.data.books || []).filter(function (x) { return x.strategy_id === sid && x.account; })[0];   // default: the account its other books use
+    var defIba = sib ? (acctOpts.filter(function (o) { return o.v === sib.account.iba_id; })[0] || acctOpts[0]).v : acctOpts[0].v;
+    var defaults = { iba: defIba, mode: 'paper', ct: ctOpts[0].v, trader_id: '', exposure_factor: 1, exposure_factor_short: 1, lot_cap: 5, 'scalp.tp_window': 5, 'scalp.paused': false, 'scalp.roll_enabled': true, 'scalp.in_ban': false, transaction_tags: ['scalp'] };
     var body = '<div class="sd-fg">Identity</div><div class="sd-fld"><label for="sd-f-dn">Display name</label><input id="sd-f-dn" placeholder="' + sdEsc(s.display_name) + ' · Veins · paper"><div class="sd-hint">Leave blank to build one from the account and mode</div></div>'
         + sdRo('Strategy', s.display_name || s.code, 'a book belongs to one strategy') + sdRo('Status', 'disabled', 'created OFF — enable from the ⋯ menu');
     var sec = null;
