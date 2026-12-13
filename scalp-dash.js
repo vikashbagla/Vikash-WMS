@@ -1138,17 +1138,18 @@ function sdModal(title, bodyHtml, okLabel, onOk, danger, opts) {
 // ============================================================================
 // ACTIVITY PAGE (plan §5 G)
 // ============================================================================
-var SD_ACT_TABS = [['alerts', 'Alerts'], ['orders', 'Orders'], ['events', 'Signals and events'], ['log', 'Log']];
+// Signals and events, and Log, dropped 13-Dec (your call): trades show on the Dashboard, missed signals raise alerts, and the engine keeps no run log.
+var SD_ACT_TABS = [['alerts', 'Alerts'], ['orders', 'Orders']];
 function sdRenderActivity() {
     var el = document.getElementById('sd-page-activity'); if (!el || !_sd.data) return;
-    var tab = _sdUi.activityTab || 'alerts';
+    var tab = SD_ACT_TABS.some(function (t) { return t[0] === _sdUi.activityTab; }) ? _sdUi.activityTab : 'alerts';
     el.innerHTML = '<div class="sd-tabs">' + SD_ACT_TABS.map(function (t) { return '<button class="sd-tab ' + (t[0] === tab ? 'on' : '') + '" data-t="' + t[0] + '">' + t[1] + '</button>'; }).join('')
         + '<span class="sd-sp"></span><span class="sd-meta">' + _sdUi.mode + ' · Scalp only</span></div><div id="sd-act-body"><div class="sd-meta">Loading…</div></div>';
     el.querySelectorAll('.sd-tab').forEach(function (b) { b.addEventListener('click', function () { _sdUi.activityTab = b.dataset.t; sdSave(); sdRenderActivity(); }); });
     if (tab === 'alerts') { sdRenderAlerts(); return; }
     sdLoadActivity().then(function () {
         if (_sdUi.activityTab !== tab) return;   // the user moved to another tab while this loaded
-        if (tab === 'orders') sdRenderOrders(); else if (tab === 'events') sdRenderEvents(); else sdRenderLog();
+        sdRenderOrders();
     });
 }
 async function sdGet(table, q) {
@@ -1159,18 +1160,14 @@ async function sdGet(table, q) {
 /** Activity tables load only when the page is opened (not on every dashboard refresh). */
 async function sdLoadActivity() {
     var a = _sd.activity; if (a.loadedAt && Date.now() - a.loadedAt < 30000 && a.mode === _sdUi.mode) return;
-    var d = _sd.data; var sids = (d.strategies || []).map(function (s) { return s.id; });
+    var d = _sd.data;
     var codes = (d.strategies || []).map(function (s) { return s.code; });
-    var tids = (d.rungs || []).map(function (r) { return r.id; });
     try {
         var res = await Promise.all([
             sdGet('wms_live_commands', 'select=id,created_at,placed_at,filled_at,strategy_name,action,validity,order_kind,payload,status,broker_status,filled_qty,avg_fill_price,error_code,error_message,broker_order_id,parent_command_id,changed_outside'
-                + '&signal_source=eq.scalp&strategy_name=in.(' + codes.map(encodeURIComponent).join(',') + ')&order=created_at.desc&limit=300'),
-            sids.length ? sdGet('at2_signal', 'select=id,strategy_id,intent,fired_at,dedupe_key,metrics&strategy_id=in.(' + sids.join(',') + ')&order=fired_at.desc&limit=200') : [],
-            tids.length ? sdGet('at2_trade_event', 'select=id,trade_id,seq,at,kind,price,qty_lots,reason,detail&trade_id=in.(' + tids.join(',') + ')&order=at.desc&limit=300') : [],
-            sdGet('at2_run_log', 'select=id,run_at,run_ist,engine,digest&engine=eq.SCALP&order=run_at.desc&limit=200')
+                + '&signal_source=eq.scalp&strategy_name=in.(' + codes.map(encodeURIComponent).join(',') + ')&order=created_at.desc&limit=300')
         ]);
-        a.orders = res[0]; a.signals = res[1]; a.events = res[2]; a.log = res[3]; a.loadedAt = Date.now(); a.mode = _sdUi.mode; a.err = null;
+        a.orders = res[0]; a.loadedAt = Date.now(); a.mode = _sdUi.mode; a.err = null;
     } catch (e) { a.err = e.message; }
 }
 function sdActErr() { return _sd.activity.err ? '<div class="sd-error">⛔ Could not load: ' + sdEsc(_sd.activity.err) + '</div>' : ''; }
@@ -1213,38 +1210,6 @@ function sdRenderOrders() {
                 + '<td>' + sdDT(o.placed_at) + '</td><td>' + sdDT(o.filled_at) + '</td><td class="r">' + (o.avg_fill_price ? sdPx(o.avg_fill_price, String(o.strategy_name).indexOf('reliance') >= 0 ? 'NSE' : 'MCX') : '-') + '</td>'
                 + '<td class="r">' + t + '</td><td class="sd-wrap">' + sdEsc(o.error_message || '') + '</td></tr>';
         }).join('') : '<tr><td colspan="11" class="sd-empty">No Scalp orders.</td></tr>') + '</tbody></table></div>';
-}
-function sdRenderEvents() {
-    var host = document.getElementById('sd-act-body'); var a = _sd.activity; var d = _sd.data;
-    var rungById = {}; (d.rungs || []).forEach(function (r) { rungById[r.id] = r; });
-    host.innerHTML = sdActErr() + '<h4 class="sd-h4">Signals</h4><div class="sd-tblwrap"><table class="sd-tbl sd-pt"><thead><tr><th>Fired</th><th>Strategy</th><th>Intent</th><th>Detail</th></tr></thead><tbody>'
-        + ((a.signals || []).map(function (s) {
-            var st = d.stratById[s.strategy_id] || {};
-            var m = s.metrics || {}; var parts = [];
-            var bk = (d.books || []).filter(function (b) { return b.strategy_id === s.strategy_id && b.contract; })[0];
-            var sx = bk ? (bk.contract.exchange || sdExch(bk.contract.symbol)) : '';
-            if (m.ladder != null) parts.push('ladder ' + m.ladder);
-            if (m.trigger_price != null) parts.push('trigger ' + sdPx(m.trigger_price, sx));
-            if (m.decision_price != null) parts.push('decision ' + sdPx(m.decision_price, sx));
-            Object.keys(m).forEach(function (k) {
-                if (['ladder', 'trigger_price', 'decision_price'].indexOf(k) < 0 && m[k] != null && typeof m[k] !== 'object') parts.push(k.replace(/_/g, ' ') + ' ' + m[k]);
-            });
-            return '<tr><td>' + sdDT(s.fired_at) + '</td><td>' + sdEsc(st.display_name || '') + '</td><td>' + sdEsc(s.intent) + '</td><td class="sd-wrap">' + sdEsc(parts.join(' · ')) + '</td></tr>';
-        }).join('') || '<tr><td colspan="4" class="sd-empty">None.</td></tr>') + '</tbody></table></div>'
-        + '<h4 class="sd-h4">Rung events</h4><div class="sd-tblwrap"><table class="sd-tbl sd-pt"><thead><tr><th>At</th><th>Book · rung</th><th>Event</th><th class="r">Price</th><th class="r">Lots</th><th>Detail</th></tr></thead><tbody>'
-        + ((a.events || []).map(function (e) {
-            var r = rungById[e.trade_id] || {}; var b = d.booksById[r.book_id] || {};
-            return '<tr><td>' + sdDT(e.at) + '</td><td>' + sdEsc(b.display_name || '') + ' #' + (r.rung_no || '?') + '</td><td>' + sdEsc(e.kind) + '</td>'
-                + '<td class="r">' + sdPx(e.price, sdExch(r.symbol)) + '</td><td class="r">' + (e.qty_lots || '') + '</td><td class="sd-wrap sd-mono">' + sdEsc(e.reason || (e.detail && Object.keys(e.detail).length ? JSON.stringify(e.detail) : '')) + '</td></tr>';
-        }).join('') || '<tr><td colspan="6" class="sd-empty">None.</td></tr>') + '</tbody></table></div>';
-}
-function sdRenderLog() {
-    var host = document.getElementById('sd-act-body'); var a = _sd.activity;
-    host.innerHTML = sdActErr() + '<div class="sd-tblwrap"><table class="sd-tbl sd-pt"><thead><tr><th style="width:150px">Time</th><th>What happened</th></tr></thead><tbody>'
-        + ((a.log || []).map(function (l) {
-            var dg = l.digest || {}; var lines = Array.isArray(dg.lines) ? dg.lines : (Array.isArray(dg.notes) ? dg.notes : null);
-            return '<tr><td>' + sdDT(l.run_at) + '</td><td class="sd-wrap">' + (lines ? lines.map(sdEsc).join('<br>') : '<span class="sd-mono">' + sdEsc(JSON.stringify(dg)) + '</span>') + '</td></tr>';
-        }).join('') || '<tr><td colspan="2" class="sd-empty">No runs logged — the Scalp engine (wms-scalp) does not write a run log yet. Orders and Signals and events hold the full history meanwhile.</td></tr>') + '</tbody></table></div>';
 }
 
 // ============================================================================
