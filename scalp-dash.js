@@ -715,7 +715,7 @@ function sdGridSvg(s, g, live, exch) {
     if (live > 0) { out += hline(y(live), outside ? '#dc2626' : '#1d4ed8', null, outside ? 2 : 1.5); labels.push([y(live), 'LTP ' + sdPx(live, exch), outside ? '#dc2626' : '#1d4ed8', outside]); }
     if (g.nextBuy) { out += hline(y(g.nextBuy), '#1d4ed8', '3 3'); labels.push([y(g.nextBuy), 'next ' + sdPx(g.nextBuy, exch), '#1d4ed8']); }
     if (g.capPrice && leftLv.length > 1) { out += hline(y(g.capPrice), '#64748b', '1 2'); labels.push([y(g.capPrice), 'cap ' + sdPx(g.capPrice, exch), '#64748b']); }
-    if (tops.length) { var tmax = long ? Math.max.apply(null, tops) : Math.min.apply(null, tops); labels.push([y(tmax), 'tgt ' + sdPx(tmax, exch), '#059669']); }
+    if (tops.length) { var tnext = long ? Math.min.apply(null, tops) : Math.max.apply(null, tops); labels.push([y(tnext), 'next tgt ' + sdPx(tnext, exch), '#059669']); }   // the next take-profit to fill (nearest the price)
     if (outside && (long ? live < lo : live > hi)) out += '<text x="' + (X1 - 3) + '" y="' + (long ? Bt - 3 : T + 9).toFixed(1) + '" text-anchor="end" font-size="8" fill="#94a3b8">' + (long ? 'below' : 'above') + ' band — no buys</text>';
     // open rungs (highest entry first) then the levels left, left to right
     var opens = g.open.slice().sort(function (a, b) { return long ? b.entry - a.entry : a.entry - b.entry; });
