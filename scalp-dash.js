@@ -1593,8 +1593,9 @@ function sdUnderlyings() {
 function sdGridAssist(host, getUnderlying) {
     var unds = sdUnderlyings(); var priceCache = {}; var cur = null;
     var anchor = host.querySelector('#sd-f-entry_interval'); if (!anchor) return;
-    var row = document.createElement('div'); row.className = 'sd-fld sd-gp'; row.innerHTML = '<label>Price now</label><div class="sd-gpv" id="sd-gpv">—</div><div class="sd-hint" id="sd-gph">Pick the underlying to see its price</div>';
-    anchor.closest('.sd-fld').parentNode.insertBefore(row, anchor.closest('.sd-fld'));
+    // the price sits on the Grid heading line itself (your call, 13-Dec), not as a row of its own
+    var head = [].slice.call(host.querySelectorAll('.sd-fg')).filter(function (g) { return g.textContent.trim() === 'Grid'; })[0];
+    if (head) head.innerHTML = 'Grid <span class="sd-gpv" id="sd-gpv"></span> <span class="sd-gph" id="sd-gph">pick the underlying to see its price</span>';
     function sdMarketOpen(ex) { var b = (_sd.data.books || []).filter(function (x) { return x.contract && (x.contract.exchange || sdExch(x.contract.symbol)) === ex; })[0]; return !!(b && b.contract.market_open); }
     var hintEls = {}; ['entry_interval', 'target_interval', 'band_lower', 'band_upper', 'tick_size'].forEach(function (k) {
         var el = host.querySelector('#sd-f-' + k); if (el) hintEls[k] = { el: el.closest('.sd-fld').querySelector('.sd-hint'), base: el.closest('.sd-fld').querySelector('.sd-hint').textContent };
@@ -1622,10 +1623,11 @@ function sdGridAssist(host, getUnderlying) {
     async function update() {
         var u = String(getUnderlying() || '').trim().toUpperCase(); var c = unds[u];
         var v = host.querySelector('#sd-gpv'), h = host.querySelector('#sd-gph');
-        if (!c) { cur = null; v.textContent = '—'; h.textContent = u ? 'No open futures contract for ' + u : 'Pick the underlying to see its price'; Object.keys(hintEls).forEach(function (k) { hintEls[k].el.textContent = hintEls[k].base; }); return; }
+        if (!v || !h) return;
+        if (!c) { cur = null; v.textContent = ''; h.textContent = u ? 'No open futures contract for ' + u : 'Pick the underlying to see its price'; Object.keys(hintEls).forEach(function (k) { hintEls[k].el.textContent = hintEls[k].base; }); return; }
         var ex = c.exchange || sdExch(c.symbol); var p = await priceOf(c); cur = { c: c, p: p, ex: ex };
-        v.textContent = p ? sdPx(p.px, ex) : '—';
-        h.textContent = String(c.symbol).replace(/^[A-Z]+:/, '') + ' · exp ' + sdD(c.expiry_date) + ' · lot ' + sdInt(c.lot_size) + ' · ' + (p ? p.how : 'no recent price');
+        v.textContent = p ? 'price ' + sdPx(p.px, ex) : 'no recent price';
+        h.textContent = '· ' + String(c.symbol).replace(/^[A-Z]+:/, '') + ' · exp ' + sdD(c.expiry_date) + ' · lot ' + sdInt(c.lot_size) + (p ? ' · ' + p.how : '');
         var P = p && p.px, lot = Number(c.lot_size) || 1;
         function set(k, txt) { if (hintEls[k]) hintEls[k].el.textContent = hintEls[k].base + (txt ? ' — ' + txt : ''); }
         var e = num('entry_interval'), t = num('target_interval'), lo = num('band_lower'), hi = num('band_upper');
@@ -1809,7 +1811,7 @@ function sdInjectStyles() {
         '.sd-chart{margin-top:6px}.sd-svg{display:block;width:100%;height:auto}.sd-ax{font-size:10px;fill:#64748b}',
         '.sd-c4grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sd-c4grid .sd-card{margin-top:8px}',
         '.sd-snap{display:grid;grid-template-columns:.85fr 1.15fr;gap:10px;align-items:center;margin-top:6px}.sd-snap>*{min-width:0}.sd-grid{display:block;width:100%;height:auto}',
-        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-rung{cursor:help}.sd-rung:hover line{stroke-width:5}.sd-pop-r{right:0;left:auto;min-width:190px;flex-direction:column;align-items:stretch;gap:4px}.sd-pophd{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700;padding:6px 8px 2px}.sd-tile.net{border-top:3px solid #0f172a;background:#f8fafc}.sd-gp .sd-gpv{font-weight:700;font-size:13px;color:#1d4ed8;padding:4px 0}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
+        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-rung{cursor:help}.sd-rung:hover line{stroke-width:5}.sd-pop-r{right:0;left:auto;min-width:190px;flex-direction:column;align-items:stretch;gap:4px}.sd-pophd{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700;padding:6px 8px 2px}.sd-tile.net{border-top:3px solid #0f172a;background:#f8fafc}.sd-fg .sd-gpv{margin-left:10px;font-weight:700;font-size:12px;color:#1d4ed8;text-transform:none;letter-spacing:0}.sd-fg .sd-gph{font-weight:500;font-size:10.5px;color:#64748b;text-transform:none;letter-spacing:0}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
         '.sd-kv{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}.sd-kv td{padding:4px 5px;border-bottom:1px solid #eef2f6}.sd-kv td:first-child{width:50%;white-space:nowrap}.sd-kv td.r{text-align:right;white-space:nowrap}.sd-kv small{color:var(--k-mut)}.sd-kvw td.r{white-space:normal}.sd-kvw td:first-child{width:42%}',
         '.sd-flag{font-size:9.5px;font-weight:700;border-radius:4px;padding:1px 5px;background:#f1f5f9;color:#475569;white-space:nowrap}.sd-flag.on{background:#d1fae5;color:#065f46}.sd-flag.a{background:#fef3c7;color:var(--k-amb)}',
         '.sd-exp{font-size:10.5px;color:#475569;font-weight:600}.sd-exp.amber{color:var(--k-amb);background:#fef3c7;border-radius:4px;padding:0 5px}',
