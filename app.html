@@ -942,7 +942,7 @@
         if (!pane) { pane = document.createElement('div'); pane.className = 'module-pane'; pane.setAttribute('data-pane', name); c.appendChild(pane); }
         return pane;
     }
-    const _wmsModuleLabel = { 'trading': 'Trading', 'automation': 'Auto Trading', 'reports': 'Reports', 'accounting': 'Accounting', 'import-transactions': 'Import Transactions', 'master-data': 'Master Database', 'help': 'Help' };
+    const _wmsModuleLabel = { 'trading': 'Trading', 'automation': '🤖 Automated Trading', 'reports': 'Reports', 'accounting': 'Accounting', 'import-transactions': 'Import Transactions', 'master-data': 'Master Database', 'help': 'Help' };
     function _wmsSyncNav(moduleName) {
         document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
         const topBtn = document.querySelector('.nav-btn[data-module="' + moduleName + '"]');

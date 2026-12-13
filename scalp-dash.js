@@ -349,7 +349,7 @@ function sdBuildFilterBar() {
         + '<div class="sd-custom" id="sd-custom" style="display:none"><input type="date" id="sd-cfrom"> – <input type="date" id="sd-cto"><button class="sd-btn" id="sd-capply">Apply</button></div>'
         + '</div></span>'
         + '<span class="sd-pf" id="sd-pf-strategy"></span><span class="sd-pf" id="sd-pf-books"></span><span class="sd-pf" id="sd-pf-direction"></span>'
-        + '<span class="sd-caption" id="sd-caption"></span>';
+        + '';
     el.querySelectorAll('#sd-mode span').forEach(function (s) {
         s.addEventListener('click', async function () {
             if (_sdUi.mode === s.dataset.v) return;
@@ -411,7 +411,6 @@ function sdSyncFilterBar() {
     document.querySelectorAll('#sd-range span').forEach(function (s) { s.classList.toggle('on', s.dataset.v === _sdUi.range); });
     var o = document.getElementById('sd-others');
     if (o) { o.textContent = (_sdUi.range === 'FY' ? 'FY' : (_sdUi.range === 'custom' ? sdRangeLabel() : 'Others')); o.classList.toggle('on', _sdUi.range === 'FY' || _sdUi.range === 'custom'); }
-    var cap = document.getElementById('sd-caption'); if (cap) cap.textContent = 'Amounts in ' + sdUnitCaption();
     // the book list follows the mode: rebuild the pills when the data changed underneath
     var d = _sd.data || {};
     var sig = (d.books || []).map(function (b) { return b.id; }).join(',') + '|' + (d.strategies || []).map(function (s) { return s.id; }).join(',');
@@ -499,6 +498,8 @@ function sdRenderTiles() {
     var cum = 0; var sp = spark.map(function (x) { cum += x.net; return cum; });
     var priced = ob.priced ? '' : ' · some at last close';
     var tiles = [
+        { cls: 'net', l: 'Net MTM', tip: 'Your P&L now: Realised P&L in the range + Unrealised on the whole open book at the live price (last close when the market is shut).',
+          v: sdMoney(real.net + ob.unrealised), s: 'realised ' + sdAmt(real.net) + ' + unrealised ' + sdAmt(ob.unrealised) },
         { cls: 'perf', l: 'Realised P&amp;L', tip: 'Closed rungs in the range after their booked charges (Q3). Gross − charges.',
           v: sdMoney(real.net), s: 'gross ' + sdAmt(real.gross) + ' · chg ' + sdAmt(real.charges), spark: sp },
         { cls: 'open', l: 'Unrealised', tip: 'Open rungs at the live price (whole open book; never filtered).',
@@ -788,7 +789,9 @@ function sdRenderC2() {
     host.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="sd-svg">' + out + '</svg>';
     host.querySelectorAll('.sd-bar').forEach(function (b) {
         b.addEventListener('click', function () {
-            _sdUi.closedDay = (_sdUi.closedDay === b.dataset.day) ? null : b.dataset.day; sdSave();
+            _sdUi.closedDay = (_sdUi.closedDay === b.dataset.day) ? null : b.dataset.day;
+            if (_sdUi.closedDay) sdClosedRows().forEach(function (r) { _sdUi.closedExpanded['c:' + _sdUi.mode + ':' + r.book_id] = true; });   // open the books so the day's rungs show
+            sdSave();
             sdRenderC2(); sdRenderClosed();
             var c = document.getElementById('sd-closed'); if (c && _sdUi.closedDay) c.scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
@@ -921,7 +924,7 @@ function sdRenderClosed() {
     var tot = ScalpCalc.realised(rows, { from: null, to: Infinity }, d.booksById);
     var h = '<div class="sd-sech"><b>Closed rungs</b><small>' + (_sdUi.closedDay ? 'exits on ' + sdD(_sdUi.closedDay) + ' <span class="sd-chipx" id="sd-dayclear">✕ all days</span>' : 'range ' + sdRangeLabel())
         + ' · ' + rows.length + ' rungs · ' + tot.wins + 'W / ' + tot.losses + 'L · net ' + String(sdAmt(tot.net)).replace(/<[^>]+>/g, '') + '</small><span class="sd-sp"></span>'
-        + '<button class="sd-btn" id="sd-export" ' + (rows.length ? '' : 'disabled') + '>Export ⤓</button></div>';
+        + sdExportMenuHtml() + '</div>';
     if (!rows.length) { el.innerHTML = h + '<div class="sd-card"><div class="sd-empty">No closed rungs for these filters.</div></div>'; sdWireClosed(el); return; }
     h += '<div class="sd-tblwrap"><table class="sd-tbl sd-pt">' + SD_CL_COLS + '<thead><tr><th>Book / rung</th><th>Side</th><th class="r">Rungs · lots<br>qty</th>'
         + '<th class="r">Avg<br>entry</th><th class="r">Avg<br>exit</th><th>Exit<br>reason</th><th class="r">Holding<br>time</th>'
@@ -959,12 +962,36 @@ function sdWireClosed(el) {
         tr.addEventListener('click', function () { var k = tr.dataset.ckey; _sdUi.closedExpanded[k] = !_sdUi.closedExpanded[k]; sdSave(); sdRenderClosed(); });
     });
     var dc = document.getElementById('sd-dayclear'); if (dc) dc.addEventListener('click', function () { _sdUi.closedDay = null; sdSave(); sdRenderC2(); sdRenderClosed(); });
-    var exb = document.getElementById('sd-export'); if (exb) exb.addEventListener('click', sdExportClosed);
+    sdWireExportMenu();
 }
+/** Export choices: closed rungs as shown (filters + range + day), all closed rungs of this mode, or the open positions. */
+function sdExportMenuHtml() {
+    return '<span class="sd-ddwrap"><button class="sd-btn" id="sd-export">Export ⤓</button><div class="sd-pop sd-pop-r" id="sd-export-pop" style="display:none">'
+        + '<div class="sd-pophd">Closed rungs</div><span class="sd-wp" data-x="shown">Filtered (as shown)</span><span class="sd-wp" data-x="all">All</span>'
+        + '<div class="sd-pophd">Open positions</div><span class="sd-wp" data-x="open">Whole open book</span></div></span>';
+}
+function sdWireExportMenu() {
+    var btn = document.getElementById('sd-export'), pop = document.getElementById('sd-export-pop'); if (!btn || !pop) return;
+    btn.addEventListener('click', function (e) { e.stopPropagation(); pop.style.display = pop.style.display === 'none' ? '' : 'none'; });
+    pop.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.addEventListener('click', function () { pop.style.display = 'none'; });
+    pop.querySelectorAll('.sd-wp').forEach(function (w) {
+        w.addEventListener('click', function () {
+            pop.style.display = 'none';
+            var d = _sd.data;
+            if (w.dataset.x === 'open') return sdExportOpen();
+            var rows = w.dataset.x === 'all' ? (d.rungs || []).filter(ScalpCalc.isClosed) : sdClosedRows();
+            if (!rows.length) { sdToast('No closed rungs to export', 'info'); return; }
+            sdExportClosed(rows, w.dataset.x === 'all' ? 'all' : 'filtered');
+        });
+    });
+}
+function sdIst(t) { return t ? new Date(new Date(t).getTime() + 330 * 60000) : null; }
 /** Excel with linked formulas (house rule A.7): net = gross − charges per row; totals are SUMs. */
-function sdExportClosed() {
+function sdExportClosed(rows, tag) {
     if (typeof wmsExportExcel !== 'function') { sdToast('Export engine not loaded', 'error'); return; }
-    var d = _sd.data; var rows = sdClosedRows();
+    var d = _sd.data;
+    rows = rows.slice().sort(function (a, b) { return String(a.exit_at).localeCompare(String(b.exit_at)); });
     var cols = [
         { header: 'Book', type: 'text', width: 30 }, { header: 'Rung', type: 'text', width: 7 }, { header: 'Contract', type: 'text', width: 22 },
         { header: 'Side', type: 'text', width: 7 }, { header: 'Entry', type: 'date', format: 'dd-mmm-yy hh:mm', width: 16 }, { header: 'Exit', type: 'date', format: 'dd-mmm-yy hh:mm', width: 16 },
@@ -972,22 +999,57 @@ function sdExportClosed() {
         { header: 'Exit price', type: 'price', width: 12 }, { header: 'Exit reason', type: 'text', width: 11 }, { header: 'Holding (h)', type: 'price', width: 10 },
         { header: 'Realised gross', type: 'amount', width: 14 }, { header: 'Charges', type: 'amount', width: 12 }, { header: 'Net', type: 'amount', width: 14 }
     ];
-    function ist(t) { return t ? new Date(new Date(t).getTime() + 330 * 60000) : null; }
     var first = 2, data = rows.map(function (r, i) {
         var b = d.booksById[r.book_id] || {}; var n = first + i; var c = ScalpCalc.rungCharges(r, b);
-        return [b.display_name || '', r.rung_no ? '#' + r.rung_no : '', r.symbol || '', ScalpCalc.isLong(r) ? 'LONG' : 'SHORT', ist(r.entry_at), ist(r.exit_at),
+        return [b.display_name || '', r.rung_no ? '#' + r.rung_no : '', r.symbol || '', ScalpCalc.isLong(r) ? 'LONG' : 'SHORT', sdIst(r.entry_at), sdIst(r.exit_at),
             Number(r.qty_lots), Number(r.qty_units), Number(r.entry_price), Number(r.exit_price), r.exit_reason || '', Number((ScalpCalc.holdingHours(r) || 0).toFixed(2)),
             Number(r.realised_pnl), -c, { formula: 'M' + n + '+N' + n, result: Number(r.realised_pnl) - c }];
     });
     var last = first + rows.length - 1;
     var tot = ScalpCalc.realised(rows, { from: null, to: Infinity }, d.booksById);
     wmsExportExcel({
-        filename: 'Scalp_closed_rungs_' + _sdUi.mode + '_' + ScalpCalc.istDate(Date.now()) + '.xlsx',
+        filename: 'Scalp_closed_rungs_' + tag + '_' + _sdUi.mode + '_' + ScalpCalc.istDate(Date.now()) + '.xlsx',
         sheets: [{ name: 'Closed rungs', columns: cols, sections: [
             { type: 'header' }, { type: 'data', rows: data },
             { type: 'total', values: [null, null, null, null, null, null, { formula: 'SUM(G' + first + ':G' + last + ')', result: tot.lots }, null, null, null, null, null,
                 { formula: 'SUM(M' + first + ':M' + last + ')', result: tot.gross }, { formula: 'SUM(N' + first + ':N' + last + ')', result: -tot.charges },
                 { formula: 'SUM(O' + first + ':O' + last + ')', result: tot.net }] }
+        ], printSetup: { orientation: 'landscape', fitToPage: true } }]
+    });
+}
+/** Open positions (whole open book of this mode): exposure = qty × entry; unrealised = (LTP − entry) × qty (short: the mirror). */
+function sdExportOpen() {
+    if (typeof wmsExportExcel !== 'function') { sdToast('Export engine not loaded', 'error'); return; }
+    var d = _sd.data; var ltp = sdLtp();
+    var rows = (d.rungs || []).filter(ScalpCalc.isOpen).sort(function (a, b) { return String(a.entry_at).localeCompare(String(b.entry_at)); });
+    if (!rows.length) { sdToast('No open positions', 'info'); return; }
+    var cols = [
+        { header: 'Book', type: 'text', width: 30 }, { header: 'Rung', type: 'text', width: 7 }, { header: 'Contract', type: 'text', width: 22 },
+        { header: 'Side', type: 'text', width: 7 }, { header: 'Entry', type: 'date', format: 'dd-mmm-yy hh:mm', width: 16 },
+        { header: 'Lots', type: 'qty', width: 7 }, { header: 'Quantity', type: 'qty', width: 10 }, { header: 'Entry price', type: 'price', width: 12 },
+        { header: 'Target', type: 'price', width: 12 }, { header: 'LTP', type: 'price', width: 12 }, { header: 'Exposure', type: 'amount', width: 14 },
+        { header: 'Unrealised', type: 'amount', width: 14 }, { header: 'Take-profit', type: 'text', width: 12 }, { header: 'Price basis', type: 'text', width: 11 }
+    ];
+    var first = 2, ex = 0, un = 0, lots = 0;
+    var data = rows.map(function (r, i) {
+        var b = d.booksById[r.book_id] || {}; var n = first + i; var long = ScalpCalc.isLong(r);
+        var p = ScalpCalc.priceOf(r.symbol, ltp, d.lastClose);
+        var q = Number(r.qty_open_units != null ? r.qty_open_units : r.qty_units);
+        var e = q * Number(r.entry_price), u = ScalpCalc.rungUnrealised(r, p.price); ex += e; un += u; lots += Number(r.qty_lots);
+        var tp = ScalpCalc.tpState(r);
+        return [b.display_name || '', r.rung_no ? '#' + r.rung_no : '', r.symbol || '', long ? 'LONG' : 'SHORT', sdIst(r.entry_at),
+            Number(r.qty_lots), q, Number(r.entry_price), Number(r.target) || null, p.price,
+            { formula: 'G' + n + '*H' + n, result: e },
+            { formula: long ? '(J' + n + '-H' + n + ')*G' + n : '(H' + n + '-J' + n + ')*G' + n, result: u },
+            tp === 'amber' ? 'parked' : tp === 'red' ? 'unprotected' : 'resting', p.live ? 'live' : 'last close'];
+    });
+    var last = first + rows.length - 1;
+    wmsExportExcel({
+        filename: 'Scalp_open_positions_' + _sdUi.mode + '_' + ScalpCalc.istDate(Date.now()) + '.xlsx',
+        sheets: [{ name: 'Open positions', columns: cols, sections: [
+            { type: 'header' }, { type: 'data', rows: data },
+            { type: 'total', values: [null, null, null, null, null, { formula: 'SUM(F' + first + ':F' + last + ')', result: lots }, null, null, null, null,
+                { formula: 'SUM(K' + first + ':K' + last + ')', result: ex }, { formula: 'SUM(L' + first + ':L' + last + ')', result: un }, null, null] }
         ], printSetup: { orientation: 'landscape', fitToPage: true } }]
     });
 }
@@ -1526,7 +1588,7 @@ function sdInjectStyles() {
         '.sd-chip-live{background:#d1fae5;border-color:#a7e3c4;color:#065f46;font-weight:700}.sd-chip-paper{background:#fef3c7;border-color:#f6d98a;color:#92400e;font-weight:700}',
         '.sd-chip-amber{background:#fef3c7;border-color:#f6d98a;color:var(--k-amb);font-weight:600}.sd-chip-crit{background:#fee2e2;border-color:#fca5a5;color:var(--k-red);font-weight:700}.sd-chip-xs{padding:0 6px;font-size:9.5px}',
         '.sd-click{cursor:pointer}.sd-dot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--k-grn);flex:none}.sd-dot.a{background:#f59e0b}.sd-dot.r{background:var(--k-red)}.sd-dot.o{background:#cbd5e1}',
-        '.sd-fbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fff;border:1px solid var(--k-line);border-radius:9px;padding:6px 10px}',
+        '.sd-fbar{position:sticky;top:-16px;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:1px solid var(--k-line);border-radius:9px;padding:6px 10px;box-shadow:0 -16px 0 #f9fafb,0 2px 6px rgba(15,23,42,.06)}',
         '.sd-fl{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700}',
         '.sd-seg{display:inline-flex;border:1px solid #cbd5e1;border-radius:7px;overflow:hidden}.sd-seg span{padding:3px 8px;font-weight:600;color:#475569;border-right:1px solid #e2e8f0;cursor:pointer}.sd-seg span:last-child{border-right:0}.sd-seg span.on{background:var(--k-blue);color:#fff}',
         '.sd-seg-s span{padding:2px 7px;font-size:10.5px}',
@@ -1536,11 +1598,11 @@ function sdInjectStyles() {
         '.sd-custom{display:flex;gap:4px;align-items:center;width:100%}.sd-custom input{font-size:11px}',
         '.sd-pf.filter-group{display:inline-flex;flex-direction:row;align-items:center;gap:5px;border:1px solid #e2e8f0;border-radius:6px;padding:2px 6px;background:#fff}',
         '.sd-pf .filter-selected-tags,.sd-pf .clear-link{display:none}.sd-pf .filter-header label{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:#4a5568;font-weight:700;margin:0}',
-        '.sd-pf .filter-search-container{position:relative}.sd-pf .filter-search-input{width:170px;border:0;padding:2px 4px}.sd-pf-s .filter-search-input{width:120px;font-size:10.5px}',
+        '.sd-pf .filter-search-container{position:relative}.sd-pf .filter-search-input{width:128px;border:0;padding:2px 4px}.sd-pf-s .filter-search-input{width:120px;font-size:10.5px}',
         '.sd-pf .wms-pill-dropdown{min-width:220px;z-index:30}.sd-pf-on .filter-search-input::placeholder{color:#334155;font-weight:600}',
         '.sd-caption{font-size:10.5px;color:var(--k-mut);margin-left:auto}',
         '.sd-views{display:flex;align-items:center;gap:8px;margin:8px 0 0;border-bottom:1px solid #e2e8f0}.sd-views .tr-view-tabs-container{flex:1}.sd-dirty{color:#f59e0b;font-size:10.5px;font-weight:700}',
-        '.sd-tiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:10px}',
+        '.sd-tiles{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:10px}',
         '.sd-tile{background:#fff;border:1px solid var(--k-line);border-radius:9px;padding:8px 9px 7px;min-width:0}.sd-tile.open{border-top:3px solid #64748b}.sd-tile.perf{border-top:3px solid var(--k-blue)}',
         '.sd-tl{font-size:9.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--k-mut);font-weight:700;display:flex;justify-content:space-between}.sd-i{cursor:help}',
         '.sd-tv{font-size:17px;font-weight:800;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sd-ts{font-size:10px;color:var(--k-mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
@@ -1551,7 +1613,7 @@ function sdInjectStyles() {
         '.sd-chart{margin-top:6px}.sd-svg{display:block;width:100%;height:auto}.sd-ax{font-size:10px;fill:#64748b}',
         '.sd-c4grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sd-c4grid .sd-card{margin-top:8px}',
         '.sd-snap{display:grid;grid-template-columns:.85fr 1.15fr;gap:10px;align-items:center;margin-top:6px}.sd-snap>*{min-width:0}.sd-grid{display:block;width:100%;height:auto}',
-        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-rung{cursor:help}.sd-rung:hover line{stroke-width:5}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
+        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-rung{cursor:help}.sd-rung:hover line{stroke-width:5}.sd-pop-r{right:0;left:auto;min-width:190px;flex-direction:column;align-items:stretch;gap:4px}.sd-pophd{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--k-mut);font-weight:700;padding:6px 8px 2px}.sd-tile.net{border-top:3px solid #0f172a;background:#f8fafc}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
         '.sd-kv{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}.sd-kv td{padding:4px 5px;border-bottom:1px solid #eef2f6}.sd-kv td:first-child{width:50%;white-space:nowrap}.sd-kv td.r{text-align:right;white-space:nowrap}.sd-kv small{color:var(--k-mut)}',
         '.sd-flag{font-size:9.5px;font-weight:700;border-radius:4px;padding:1px 5px;background:#f1f5f9;color:#475569;white-space:nowrap}.sd-flag.on{background:#d1fae5;color:#065f46}.sd-flag.a{background:#fef3c7;color:var(--k-amb)}',
         '.sd-exp{font-size:10.5px;color:#475569;font-weight:600}.sd-exp.amber{color:var(--k-amb);background:#fef3c7;border-radius:4px;padding:0 5px}',
@@ -1597,7 +1659,7 @@ function sdInjectStyles() {
         '.sd-fld.lk input,.sd-fld.lk select{background:#f1f5f9;border-style:dashed;color:var(--k-mut)}.sd-hint{font-size:10.5px;color:var(--k-mut);padding-top:4px}',
         '.sd-chg{margin-top:10px;border:1px solid #c7d7fe;background:#f5f8ff;border-radius:8px;padding:7px 10px;font-size:11px}',
         '.sd-opt{display:block;padding:6px 0}.sd-opt.off{color:#94a3b8}.sd-checks{list-style:none;padding:0;margin:8px 0}.sd-checks li.ok{color:#065f46}.sd-checks li.bad{color:var(--k-red);font-weight:700}',
-        '@media (max-width:1100px){.sd-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.sd-c4grid,.sd-grid2{grid-template-columns:1fr}.sd-brow{grid-template-columns:14px 1.6fr 1.4fr .6fr .7fr .6fr .8fr 1.4fr 84px}}'
+        '@media (max-width:1100px){.sd-tiles{grid-template-columns:repeat(4,minmax(0,1fr))}.sd-c4grid,.sd-grid2{grid-template-columns:1fr}.sd-brow{grid-template-columns:14px 1.6fr 1.4fr .6fr .7fr .6fr .8fr 1.4fr 84px}}'
     ].join('\n');
     var viewCss = '.tr-view-tabs-container{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}.tr-view-tabs-container::-webkit-scrollbar{display:none}'
         + '.tr-view-tab{padding:5px 10px;font-size:11.5px;color:#718096;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap;display:inline-flex;gap:4px;align-items:center}'
