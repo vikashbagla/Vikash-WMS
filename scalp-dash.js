@@ -656,7 +656,7 @@ function sdRenderC4() {
         var capTxt = g.capPrice != null ? sdPx(g.capPrice, exch) : (left === 0 ? '— (cap reached)' : '— (buys blocked)');
         var rows = [
             ['Lots used', '<b>' + g.lotsUsed + ' of ' + g.lotCap + '</b> · ' + (left === 0 ? '<span class="sd-tag-amber">0 left</span>' : '<b>' + left + ' left</b>')],
-            ['<div class="sd-bar"><i style="width:' + pct.toFixed(0) + '%"></i></div>', null],
+            ['<div class="sd-lotbar"><i style="width:' + pct.toFixed(0) + '%"></i></div>', null],
             ['Cap reached at', capTxt],
             ['Exp · margin now', sdAmt(g.exposureNow) + ' / ' + sdAmt(g.marginNow)],
             ['Exp · margin @ cap', '<b>' + sdAmt(g.exposureCap) + ' / ' + sdAmt(g.marginCap) + '</b>'],
@@ -1545,7 +1545,7 @@ function sdInjectStyles() {
         '.sd-chart{margin-top:6px}.sd-svg{display:block;width:100%;height:auto}.sd-ax{font-size:10px;fill:#64748b}',
         '.sd-c4grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sd-c4grid .sd-card{margin-top:8px}',
         '.sd-snap{display:grid;grid-template-columns:.85fr 1.15fr;gap:10px;align-items:center;margin-top:6px}.sd-snap>*{min-width:0}.sd-grid{display:block;width:100%;height:auto}',
-        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-bar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-bar i{display:block;height:100%;background:#1d4ed8}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
+        '.sd-c4t td{padding:4px 5px}.sd-c4t td:first-child{white-space:nowrap}.sd-c4t td.r{white-space:nowrap}.sd-c4t tr.sd-tot td{border-top:1px solid #cbd5e1;font-weight:600}.sd-c4t small{font-weight:500;font-size:10px;color:#64748b}.sd-lotbar{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}.sd-lotbar i{display:block;height:100%;background:#1d4ed8}.sd-tag-amber{background:#fef3c7;color:#92400e;border-radius:4px;padding:0 5px;font-weight:700}',
         '.sd-kv{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}.sd-kv td{padding:4px 5px;border-bottom:1px solid #eef2f6}.sd-kv td:first-child{width:50%;white-space:nowrap}.sd-kv td.r{text-align:right;white-space:nowrap}.sd-kv small{color:var(--k-mut)}',
         '.sd-flag{font-size:9.5px;font-weight:700;border-radius:4px;padding:1px 5px;background:#f1f5f9;color:#475569;white-space:nowrap}.sd-flag.on{background:#d1fae5;color:#065f46}.sd-flag.a{background:#fef3c7;color:var(--k-amb)}',
         '.sd-exp{font-size:10.5px;color:#475569;font-weight:600}.sd-exp.amber{color:var(--k-amb);background:#fef3c7;border-radius:4px;padding:0 5px}',
