@@ -376,6 +376,7 @@ function sdPill(hostId, label, items, sel, onChange) {
     var host = document.getElementById(hostId); if (!host || typeof wmsPillSearch !== 'function') return null;
     var pf = wmsPillSearch(host, { label: label, placeholder: '', items: items, selectedIds: sel, onChange: function () { sdPillSummary(pf, host, items, sel); onChange(); } });
     sdPillSummary(pf, host, items, sel);
+    if (pf) pf._sdSum = function () { sdPillSummary(pf, host, items, sel); };   // re-run after a saved view changes the picks
     return pf;
 }
 function sdPillSummary(pf, host, items, sel) {
@@ -450,6 +451,7 @@ function sdBuildViews() {
         },
         onRefresh: async function () {
             if (_sd.pendingModeReload) { _sd.pendingModeReload = false; await sdLoad(); sdRenderStatus(); _sd.pillSig = null; }
+            Object.keys(_sd.pills).forEach(function (k) { var p = _sd.pills[k]; if (p && p._sdSum) p._sdSum(); });
             sdClearDirty(); sdRenderDashboard();
         },
         onSaveComplete: function () { sdClearDirty(); document.getElementById('sd-save-prompt').classList.remove('show'); },
