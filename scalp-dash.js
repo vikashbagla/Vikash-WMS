@@ -291,6 +291,18 @@ function sdRangeLabel() {
 }
 /** Rungs after the filter bar (closed-set figures only — the open book is never filtered). */
 function sdFiltered() { return ScalpCalc.filterRungs((_sd.data || {}).rungs, _sdUi.filters); }
+/** Open rungs that pass Strategy / Books / Direction — never the time range (owner 14-Dec: open figures follow the view). */
+function sdOpenShown() { return sdFiltered().filter(ScalpCalc.isOpen); }
+/** Does a book pass Strategy / Books / Direction? (books with no open rung, for the positions table) */
+function sdBookShown(b) {
+    var f = _sdUi.filters, s = (_sd.data.stratById || {})[b.strategy_id];
+    if (f.strategies.length && f.strategies.indexOf(b.strategy_id) < 0) return false;
+    if (f.books.length && f.books.indexOf(b.id) < 0) return false;
+    if (f.direction.length) { var dir = String(((s || {}).params || {}).direction || 'long').toLowerCase(); if (f.direction.indexOf(dir) < 0) return false; }
+    return true;
+}
+/** Caption: 'whole open book' when nothing is picked, else 'open in this view'. */
+function sdOpenScope() { var f = _sdUi.filters; return (f.strategies.length || f.books.length || f.direction.length) ? 'open in this view' : 'whole open book'; }
 function sdVisibleStrategies() {
     var d = _sd.data || {}; var f = _sdUi.filters;
     return (d.strategies || []).filter(function (s) {
@@ -376,6 +388,7 @@ function sdPill(hostId, label, items, sel, onChange) {
     var host = document.getElementById(hostId); if (!host || typeof wmsPillSearch !== 'function') return null;
     var pf = wmsPillSearch(host, { label: label, placeholder: '', items: items, selectedIds: sel, onChange: function () { sdPillSummary(pf, host, items, sel); onChange(); } });
     sdPillSummary(pf, host, items, sel);
+    if (pf) pf._sdSum = function () { sdPillSummary(pf, host, items, sel); };   // re-run after a saved view changes the picks
     return pf;
 }
 function sdPillSummary(pf, host, items, sel) {
@@ -450,6 +463,7 @@ function sdBuildViews() {
         },
         onRefresh: async function () {
             if (_sd.pendingModeReload) { _sd.pendingModeReload = false; await sdLoad(); sdRenderStatus(); _sd.pillSig = null; }
+            Object.keys(_sd.pills).forEach(function (k) { var p = _sd.pills[k]; if (p && p._sdSum) p._sdSum(); });
             sdClearDirty(); sdRenderDashboard();
         },
         onSaveComplete: function () { sdClearDirty(); document.getElementById('sd-save-prompt').classList.remove('show'); },
@@ -478,7 +492,7 @@ function sdRenderTiles() {
     var el = document.getElementById('sd-tiles'); var d = _sd.data; if (!el || !d) return;
     var rg = sdRange(); var rungs = sdFiltered();
     var real = ScalpCalc.realised(rungs, rg, d.booksById);
-    var ob = ScalpCalc.openBook(d.rungs, sdLtp(), d.lastClose, d.booksById);   // whole open book
+    var ob = ScalpCalc.openBook(sdOpenShown(), sdLtp(), d.lastClose, d.booksById);   // open rungs in the view (never the range)
     var series = ScalpCalc.mtmSeries(rungs, d.closes, sdLtp(), d.booksById);
     var dd = ScalpCalc.worstDrawdown(series, rg);
     var deep = ScalpCalc.deepestLoss(series, rg);
@@ -490,11 +504,11 @@ function sdRenderTiles() {
     var cum = 0; var sp = spark.map(function (x) { cum += x.net; return cum; });
     var priced = ob.priced ? '' : ' · some at last close';
     var tiles = [
-        { cls: 'net', l: 'Net MTM', tip: 'Your P&L now: Realised P&L in the range + Unrealised on the whole open book at the live price (last close when the market is shut).',
-          v: sdMoney(real.net + ob.unrealised), s: 'realised ' + sdAmt(real.net) + ' + unrealised ' + sdAmt(ob.unrealised) },
+        { cls: 'net', l: 'Net MTM', tip: 'Your P&L now: Realised P&L in the range + Unrealised on the open rungs of the books in this view, at the live price (last close when the market is shut).',
+          v: sdMoney(real.net + ob.unrealised), s: 'realised ' + sdAmt(real.net) + '<br>+ unrealised ' + sdAmt(ob.unrealised), two: true },
         { cls: 'perf', l: 'Realised P&amp;L', tip: 'Closed rungs in the range after their booked charges (Q3). Gross − charges.',
           v: sdMoney(real.net), s: 'gross ' + sdAmt(real.gross) + ' · chg ' + sdAmt(real.charges), spark: sp },
-        { cls: 'open', l: 'Unrealised', tip: 'Open rungs at the live price (whole open book; never filtered).',
+        { cls: 'open', l: 'Unrealised', tip: 'Open rungs of the books in this view, at the live price. Follows Strategy / Books / Direction, never the time range.',
           v: sdMoney(ob.unrealised), s: (ob.rungs ? 'worst rung ' + sdAmt(ob.worst) : 'flat') + priced },
         { cls: 'perf', l: 'Worst drawdown', tip: 'Largest fall of the daily marked-to-market P&L from an earlier peak, in the range.',
           v: dd.amount ? sdMoney(-dd.amount) : '-', s: dd.amount ? ('from ' + sdD(dd.from) + ' · ' + (dd.recovered ? 'recovered' : 'not recovered')) : 'none in the range' },
@@ -502,12 +516,12 @@ function sdRenderTiles() {
           v: sdAmt(pk.exposure + Math.abs(deep.amount)), s: 'exp ' + sdAmt(pk.exposure) + (pk.at ? ' ' + sdD(ScalpCalc.istDate(pk.at)) : '') + ' · MTM ' + sdAmt(deep.amount) + (deep.date ? ' ' + sdD(deep.date) : '') + ' · m ' + sdAmt(pk.margin) },
         { cls: 'perf', l: 'Return on margin', tip: 'Realised P&L ÷ time-weighted average margin in use; annualised × 365 ÷ days. Margin = exposure × the account’s margin rate (Q4).',
           v: rom.pct == null ? '-' : '<span class="' + sdAmtCls(rom.pct) + '">' + sdPct(rom.pct) + '</span>', s: (rom.annualised == null ? '' : 'annualised ' + sdPct(rom.annualised, 0)) + (pk.exposure ? ' · ' + sdPct(real.net / pk.exposure * 100) + ' of peak exp' : '') },
-        { cls: 'open', l: 'Open inventory', tip: 'Whole open book of this mode.',
+        { cls: 'open', l: 'Open inventory', tip: 'Open rungs of the books in this view (this mode). Follows Strategy / Books / Direction, never the time range.',
           v: ob.rungs + ' · ' + ob.lots + ' lot' + (ob.lots === 1 ? '' : 's'), s: 'exp ' + sdAmt(ob.exposure) + ' · m ' + sdAmt(ob.margin) }
     ];
     el.innerHTML = tiles.map(function (t) {
         return '<div class="sd-tile ' + t.cls + '"><div class="sd-tl">' + t.l + ' <span class="sd-i" title="' + sdEsc(t.tip) + '">ⓘ</span></div>'
-            + '<div class="sd-tv">' + t.v + '</div><div class="sd-ts" title="' + sdEsc(String(t.s).replace(/<[^>]+>/g, '')) + '">' + t.s + '</div>'
+            + '<div class="sd-tv">' + t.v + '</div><div class="sd-ts' + (t.two ? ' two' : '') + '" title="' + sdEsc(String(t.s).replace(/<[^>]+>/g, '')) + '">' + t.s + '</div>'
             + (t.spark ? sdSpark(t.spark) : '') + '</div>';
     }).join('');
 }
@@ -821,20 +835,20 @@ function sdRenderC7() {
         }).join('') + '</tbody></table>';
 }
 
-// ── E. positions table, whole open book (plan §5 E) ────────────────────────
+// ── E. positions table, open rungs in the view (plan §5 E; follows Strategy / Books / Direction, owner 14-Dec) ────────────────────────
 var SD_POS_COLS = '<colgroup><col style="width:21%"><col style="width:5%"><col style="width:4.5%"><col style="width:6.5%">'
     + '<col class="nc"><col class="nc"><col class="nc"><col class="nc"><col class="nc"><col class="nc"><col class="nc"><col style="width:40px"><col style="width:26px"></colgroup>';
 function sdRenderPositions() {
     var el = document.getElementById('sd-pos'); var d = _sd.data; if (!el || !d) return;
     var ltp = sdLtp(); var now = Date.now(); var rg = sdRange();
-    var open = (d.rungs || []).filter(ScalpCalc.isOpen);
+    var open = sdOpenShown();
     var byBook = {}; open.forEach(function (r) { (byBook[r.book_id] = byBook[r.book_id] || []).push(r); });
     var books = (d.books || []).filter(function (b) {
         var s = d.stratById[b.strategy_id];
-        return byBook[b.id] || (b.enabled && !b.hidden && s && s.enabled);
+        return byBook[b.id] || (b.enabled && !b.hidden && s && s.enabled && sdBookShown(b));
     });
     var totLots = open.reduce(function (n, r) { return n + Number(r.qty_lots || 0); }, 0);
-    var h = '<div class="sd-sech"><b>Positions</b><small>whole open book · ' + open.length + ' rungs · ' + totLots + ' lots · amounts in ' + sdUnitCaption() + '</small><span class="sd-sp"></span>'
+    var h = '<div class="sd-sech"><b>Positions</b><small>' + sdOpenScope() + ' · ' + open.length + ' rungs · ' + totLots + ' lots · amounts in ' + sdUnitCaption() + '</small><span class="sd-sp"></span>'
         + '<span class="sd-legend"><i class="sd-sd"></i>resting <i class="sd-sd a"></i>parked (price range) <i class="sd-sd r"></i>unprotected</span></div>';
     if (!books.length) { el.innerHTML = h + '<div class="sd-card"><div class="sd-empty">No ' + _sdUi.mode + ' books.</div></div>'; return; }
     h += '<div class="sd-tblwrap"><table class="sd-tbl sd-pt">' + SD_POS_COLS + '<thead><tr><th>Book</th><th>Side</th><th class="r">Rungs</th><th class="r">Lots<br>qty</th>'
@@ -975,7 +989,7 @@ function sdWireExportMenu() {
     var btn = document.getElementById('sd-export'), pop = document.getElementById('sd-export-pop'); if (!btn || !pop) return;
     function counts() {
         var d = _sd.data || {}; var all = (d.rungs || []);
-        var n = { shown: sdClosedRows().length, all: all.filter(ScalpCalc.isClosed).length, open: all.filter(ScalpCalc.isOpen).length };
+        var n = { shown: sdClosedRows().length, all: all.filter(ScalpCalc.isClosed).length, open: sdOpenShown().length };
         Object.keys(n).forEach(function (k) {
             var el = document.getElementById('sd-xn-' + k); if (el) el.textContent = n[k] + (k === 'open' ? ' open' : ' rungs');
             var it = pop.querySelector('[data-x="' + k + '"]'); if (it) it.disabled = !n[k];
@@ -1032,11 +1046,11 @@ function sdExportClosed(rows, tag) {
         ], printSetup: { orientation: 'landscape', fitToPage: true } }]
     });
 }
-/** Open positions (whole open book of this mode): exposure = qty × entry; unrealised = (LTP − entry) × qty (short: the mirror). */
+/** Open positions (open rungs in the view, this mode): exposure = qty × entry; unrealised = (LTP − entry) × qty (short: the mirror). */
 function sdExportOpen() {
     if (typeof wmsExportExcel !== 'function') { sdToast('Export engine not loaded', 'error'); return; }
     var d = _sd.data; var ltp = sdLtp();
-    var rows = (d.rungs || []).filter(ScalpCalc.isOpen).sort(function (a, b) { return String(a.entry_at).localeCompare(String(b.entry_at)); });
+    var rows = sdOpenShown().sort(function (a, b) { return String(a.entry_at).localeCompare(String(b.entry_at)); });
     if (!rows.length) { sdToast('No open positions', 'info'); return; }
     var cols = [
         { header: 'Book', type: 'text', width: 30 }, { header: 'Rung', type: 'text', width: 7 }, { header: 'Contract', type: 'text', width: 22 },
@@ -1812,7 +1826,7 @@ function sdInjectStyles() {
         '.sd-tiles{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:10px}',
         '.sd-tile{background:#fff;border:1px solid var(--k-line);border-radius:9px;padding:8px 9px 7px;min-width:0}.sd-tile.open{border-top:3px solid #64748b}.sd-tile.perf{border-top:3px solid var(--k-blue)}',
         '.sd-tl{font-size:9.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--k-mut);font-weight:700;display:flex;justify-content:space-between}.sd-i{cursor:help}',
-        '.sd-tv{font-size:17px;font-weight:800;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sd-ts{font-size:10px;color:var(--k-mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+        '.sd-tv{font-size:17px;font-weight:800;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sd-ts.two{white-space:normal;line-height:1.35}.sd-ts{font-size:10px;color:var(--k-mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
         '.sd-spark{display:block;width:100%;height:16px;margin-top:3px}',
         '.sd-pos{color:var(--k-grn)}.sd-neg{color:var(--k-red)}.sd-amber{color:var(--k-amb);font-weight:600}.sd-fa{color:#94a3b8}',
         '.sd-card{overflow:hidden;background:#fff;border:1px solid var(--k-line);border-radius:9px;padding:8px 10px;margin-top:8px;min-width:0}',
