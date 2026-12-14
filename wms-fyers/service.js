@@ -323,8 +323,7 @@ setInterval(() => {
   stop('code-changed');
 }, 60000);
 
-// 14-Dec: a restart before the morning login left no orders followed after the login (no session-change restart
-// because the boot session was already stale) — to be fixed properly; this note's push restarted the service.
+// 14-Dec: a restart before the morning login left no orders followed after the login — fixed by the health check below.
 // Daily Fyers session (fix 08-Dec: the price socket kept last night's session, Fyers expired it in the morning,
 // the feed died and a Scalp MARKET entry was refused NO_PRICE at 09:15). Every minute: if the session in the
 // database is newer than the one the price socket was opened with, stop cleanly (never mid-chase) and systemd
@@ -339,6 +338,28 @@ setInterval(async () => {
   log('session_rotated', {});
   stop('session-rotated');
 }, 60000);
+
+// Health check and self-heal (14-Dec, your rule): the Droplet rebooted at 07:30, before the 08:00 Fyers login. Recovery
+// found no session, so no order was rebuilt, and the session check above never fired (it only reacts to a session
+// that CHANGES). The service then followed 0 orders while 7 rested at Fyers, until a restart at 08:58.
+// Every 5 minutes: if the live queue has working orders, a session exists for their account, and this process is
+// following none of them, stop cleanly so systemd restarts it — the start rebuilds the orders (R9.3). Never mid-chase;
+// not in the first 4 minutes after a start (recovery may still be running). Each self-heal raises one alert.
+const STARTED_AT = Date.now();
+setInterval(async () => {
+  if (MODE !== 'live' || !engine) return;
+  if (Date.now() - STARTED_AT < 4 * 60000) return;
+  if (engine.orders.size > 0) return;
+  let w;
+  try { w = await gate.working('fyers'); } catch (e) { return log('health_check_failed', { err: e.message }); }
+  const rows = w.rows || [];
+  const withSession = rows.filter((r) => (w.sessions || {})[r.iba_id]);
+  if (!withSession.length) return;
+  if (chasingNow()) return log('health_waiting', {});
+  log('health_orders_not_followed', { working_in_queue: rows.length, followed: 0 });
+  try { await gate.call('alert', { event: { code: 'ORDERS_NOT_FOLLOWED', text: `wms-fyers was following 0 of ${withSession.length} working orders — restarting itself to rebuild them (R9.3)` } }); } catch (_) {}
+  stop('health-orders-not-followed');
+}, 5 * 60000);
 
 process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
