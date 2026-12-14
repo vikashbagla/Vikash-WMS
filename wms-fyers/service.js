@@ -323,6 +323,8 @@ setInterval(() => {
   stop('code-changed');
 }, 60000);
 
+// 14-Dec: a restart before the morning login left no orders followed after the login (no session-change restart
+// because the boot session was already stale) — to be fixed properly; this note's push restarted the service.
 // Daily Fyers session (fix 08-Dec: the price socket kept last night's session, Fyers expired it in the morning,
 // the feed died and a Scalp MARKET entry was refused NO_PRICE at 09:15). Every minute: if the session in the
 // database is newer than the one the price socket was opened with, stop cleanly (never mid-chase) and systemd
