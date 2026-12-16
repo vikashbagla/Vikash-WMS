@@ -580,8 +580,8 @@ body.wms-ph-nobnav .wms-bottom-nav { display: none !important; }
 .mau-sheet-filter .radio-label { font-size: 14px; padding: 4px 0; }
 /* Auto Trading landing (MS007 block); the desktop strategy tabs are not shown on the phone */
 .automation-container > .automation-family-tabs { display: none !important; }
-body:not(.mau-ms007) .automation-container > .automation-family-body { display: none !important; }
-body.mau-ms007 .automation-container > .mau-landing,
+body:not(.mau-ms007):not(.msc-scalp) .automation-container > .automation-family-body { display: none !important; }
+body.mau-ms007 .automation-container > .mau-landing, body.msc-scalp .automation-container > .mau-landing,
 .automation-container > .automation-header-bar { display: none !important; }
 .mau-back-inline { padding: 0 6px 0 0; font-size: 24px; }
 .mau-more { width: 100%; font-size: 12px; font-weight: 600; color: #4c51bf; background: #ffffff; border: 1px solid #c3dafe; border-radius: 10px; padding: 10px; }
@@ -715,7 +715,7 @@ body.mh-early .mh-label::after { content: ' · loading your data…'; font-weigh
    (m-mode.js). The phone-only screens that the phone files add stay in the page (so switching back is
    instant) but are hidden here. Same rule as above, inverted. */
 @media screen and (min-width: 761px), screen and (orientation: portrait) and (min-width: 700px), screen and (orientation: landscape) and (min-width: 601px) and (max-height: 449.98px) {   /* the inverse of the phone rule (Duo folded sideways = phone, 22-Nov-2026) */
-    .mh-pane, .mau-landing, #mau-root, .mau-bnav, .mau-sheet, #mst-root, .mst-sheet, .tr-mobile-list, #wms-strip { display: none !important; }
+    .mh-pane, .mau-landing, #mau-root, #msc-root, .mau-bnav, .mau-sheet, #mst-root, .mst-sheet, .tr-mobile-list, #wms-strip { display: none !important; }
 }
 
 /* Phone New Entry extras (⧉ copy, ⓘ, grey symbol details, + Add another entry) never show in the full web app. */
@@ -811,7 +811,7 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
    ============================================================================ */
 @media screen and (max-width: 600px), screen and (orientation: portrait) and (max-width: 699px), screen and (orientation: landscape) and (min-height: 450px) and (max-width: 760px) {
     :root { --ph-bg: #f3f5f9; }
-    html, body, .app-header, #wmsGlobalBanner, .trading-header-bar, #content-container, .main-content, .mh-pane, #mst-root, #mau-root {
+    html, body, .app-header, #wmsGlobalBanner, .trading-header-bar, #content-container, .main-content, .mh-pane, #mst-root, #mau-root, #msc-root {
         background: var(--ph-bg) !important; }
     .app-header, #content-container { box-shadow: none !important; border-radius: 0 !important; }
     .app-header { border-bottom: none !important; }
@@ -902,4 +902,83 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
    app colour) fills the strip. The Duo folded has no top strip (inset 0), so nothing moves there. Phone layer only. */
 @media screen and (max-width: 600px), screen and (orientation: portrait) and (max-width: 699px), screen and (orientation: landscape) and (min-height: 450px) and (max-width: 760px) {
     .app-header { padding-top: env(safe-area-inset-top, 0px) !important; }
+}
+
+/* ---------------- Auto Trading › Scalp (m-scalp.js, 16-Dec-2026; Scalp Dashboard Plan v2 §10) ----------------
+   The desktop Scalp dashboard keeps loading the data underneath; on the phone it is hidden and #msc-root draws
+   the same figures (scalp-calc.js) for a small screen. The desktop pop-ups open as full-screen sheets. */
+#msc-root, .msc-modalhost { --k-mut:#64748b; --k-line:#e2e8f0; --k-blue:#1d4ed8; --k-grn:#059669; --k-red:#dc2626; --k-amb:#b45309; }   /* the desktop colours (#sd-root) */
+@media screen and (max-width: 600px), screen and (orientation: portrait) and (max-width: 699px), screen and (orientation: landscape) and (min-height: 450px) and (max-width: 760px) {
+    body.msc-scalp #au-fam-scalpdash > .fam-scroll { display: none !important; }
+    body:not(.msc-scalp) #msc-root { display: none !important; }
+    body.msc-scalp #au-fam-scalpdash.active { display: flex; flex-direction: column; }
+    #msc-root { flex: 1; min-height: 0; color: #1a202c; font-size: 12.5px; font-variant-numeric: tabular-nums; padding-bottom: 92px; }
+    .msc-pane { min-width: 0; }
+    .msc-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+    .msc-pane2 { border-left: 1px solid #e2e8f0; }
+    .msc-head { position: sticky; top: 0; z-index: 5; background: var(--ph-bg, #f3f5f9); padding: 8px 12px 6px; border-bottom: 1px solid #e2e8f0; }
+    .msc-hrow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .msc-chips { flex-wrap: wrap; margin-top: 5px; gap: 5px; }
+    .msc-back[data-msc="none"] { visibility: hidden; width: 0; padding: 0; }
+    .msc-back { font-size: 24px; line-height: 1; color: #4c51bf; background: none; border: none; padding: 0 6px 0 0; }
+    .msc-title { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .msc-flex { flex: 1 1 0; }
+    .msc-icon { font-size: 18px; color: #4c51bf; background: none; border: none; padding: 2px 6px; }
+    .msc-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 600; color: #475569; background: #ffffff;
+        border: 1px solid #e2e8f0; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+    .msc-chip.live { color: #065f46; background: #d1fae5; border-color: #a7f3d0; }
+    .msc-chip.paper { color: #3730a3; background: #e0e7ff; border-color: #c7d2fe; }
+    .msc-chip.warn { color: #92400e; background: #fef3c7; border-color: #fde68a; }
+    .msc-chip.crit { color: #991b1b; background: #fee2e2; border-color: #fecaca; }
+    .msc-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
+    .msc-dot.g { background: #10b981; } .msc-dot.o { background: #94a3b8; } .msc-dot.r { background: #f59e0b; }
+    .msc-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+    .msc-view { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #64748b; font-weight: 600; }
+    .msc-view select { flex: 1; font-size: 13px; font-weight: 600; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #1a202c; }
+    .msc-card { background: #ffffff; border: 1px solid #e5e9f0; border-radius: 12px; padding: 10px 12px; min-width: 0; }
+    .msc-card .sd-grid { margin: 6px 0 2px; }
+    .msc-ctop { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .msc-tog { color: #64748b; font-size: 13px; width: 16px; cursor: pointer; }
+    .msc-name { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; cursor: pointer; }
+    .msc-mut { color: #64748b; } .msc-small { font-size: 11px; margin-top: 4px; } .msc-pad { padding: 0 2px; }
+    .msc-amber { color: var(--k-amb); font-weight: 600; }
+    .msc-r { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 11.5px; }
+    .msc-r > :last-child { font-weight: 700; white-space: nowrap; }
+    .msc-empty { color: #64748b; text-align: center; }
+    .msc-net { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 12px; color: #475569; }
+    .msc-net b { color: #1a202c; }
+    .msc-netv { flex-basis: 100%; font-size: 13px; } .msc-netv b { font-size: 18px; }
+    .msc-net small { flex-basis: 100%; color: #94a3b8; font-size: 10.5px; }
+    .msc-sub { font-size: 11.5px; color: #64748b; }
+    .msc-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .msc-tile { display: flex; flex-direction: column; gap: 2px; }
+    .msc-tile small { font-size: 10.5px; color: #64748b; } .msc-tile b { font-size: 16px; }
+    .msc-tblcard .msc-name { flex-shrink: 0; }
+    .msc-legend { overflow: hidden; min-width: 0; font-size: 10px; color: #64748b; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
+    .msc-legend .sd-sd { width: 8px; height: 8px; margin-left: 4px; }
+    .msc-x { display: inline-block; color: #dc2626; font-weight: 700; font-size: 13px; padding: 2px 6px; border: 1px solid #fecaca; border-radius: 6px; background: #fff5f5; cursor: pointer; }
+    .msc-tbl { width: 100%; min-width: 0 !important; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+    .msc-tbl th { text-transform: none; letter-spacing: 0; background: none; white-space: nowrap; font-size: 10.5px; font-weight: 600; color: #64748b; text-align: left; padding: 4px 4px; border-bottom: 1px solid #e2e8f0; }
+    .msc-tbl td { padding: 6px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+    .msc-tbl small { font-size: 10px; color: #64748b; font-weight: 400; }
+    .msc-tbl .r { text-align: right; } .msc-tbl .c { text-align: center; }
+    .msc-blist { cursor: pointer; }
+    .msc-scard { background: #ffffff; border: 1px solid #e5e9f0; border-radius: 12px; overflow: hidden; }
+    .msc-shead { background: #1e3a8a; color: #ffffff; padding: 8px 10px; }
+    .msc-shead .msc-dot.o { background: #cbd5e1; }
+    .msc-side { font-size: 9.5px; font-weight: 700; background: rgba(255,255,255,.18); border-radius: 4px; padding: 1px 5px; }
+    .msc-skv { font-size: 11px; color: #dbeafe; margin-top: 4px; line-height: 1.5; }
+    .msc-skv b { color: #ffffff; font-weight: 600; }
+    .msc-ib { font-size: 15px; line-height: 1; background: rgba(255,255,255,.14); color: #ffffff; border: none; border-radius: 8px; padding: 6px 8px; }
+    .msc-ib.l { background: #f1f5f9; color: #1a202c; }
+    .msc-brow { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid #f1f5f9; }
+    .msc-bname { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .msc-bname small { font-size: 10.5px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* the desktop pop-ups (close, settings, run now) as full-screen sheets */
+    .msc-modalhost .sd-mback { padding-top: 0; align-items: stretch; z-index: 100001; }
+    .msc-modalhost .sd-modal, .msc-modalhost .sd-modal.wide { width: 100vw; max-height: 100vh; height: 100%; border-radius: 0; font-size: 13px;
+        padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+    .msc-modalhost .sd-fld { grid-template-columns: 1fr; gap: 4px; }
+    .msc-modalhost .sd-fld input, .msc-modalhost .sd-fld select { font-size: 14px; padding: 7px 9px; }
+    .msc-modalhost table { font-size: 12px; }
 }
