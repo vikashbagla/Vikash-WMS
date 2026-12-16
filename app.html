@@ -1164,6 +1164,7 @@
                 if (mod === 'accounting' && typeof acctRefreshAll === 'function') { acctRefreshAll(); return; }
                 if (mod === 'reports' && typeof rptRefresh === 'function') { rptRefresh(); return; }
                 if (mod === 'trading' && typeof trRefresh === 'function') { trRefresh(); return; }
+                if (mod === 'automation' && document.body.classList.contains('msc-scalp') && typeof sdRefresh === 'function') { sdRefresh(); return; }   // phone Scalp screens (m-scalp.js): re-read the data, stay on the screen
                 // No dedicated refresh (automation / master-data / import): re-render the module.
                 if (mod && typeof loadModule === 'function') { loadModule(mod, { force: true }); }
             } catch (e) { console.error('[refresh] failed', e); }

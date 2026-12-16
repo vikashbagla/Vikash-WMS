@@ -13,6 +13,8 @@
 //   pop-ups (sdCloseModal, sdRunNow, sdPauseBook, sdPauseStrategy, sdStrategySettings, sdBookSettings),
 //   shown full screen. Creating, rolling, disabling and retiring stay on the desktop.
 // • No Activity screen (owner 16-Dec): the alerts chip shows the open-alert count.
+// • Refresh: the app-wide 🔄 / F5 (Control Center) re-reads the Scalp data and keeps you on the screen
+//   (app.html wmsRefreshActiveModule) — no refresh button of its own (owner 16-Dec).
 // Hooks in only through public globals (loadModule, autoSwitchFamily, sdRenderAll, scalpDashOnPrices).
 // ============================================================================
 (function () {
@@ -45,7 +47,7 @@
             + '<button type="button" class="msc-back" data-msc="' + (back || 'leave') + '" aria-label="Back">‹</button>'
             + '<span class="msc-title">' + title + '</span>'
             + '<span class="msc-chip ' + (_sdUi.mode === 'live' ? 'live' : 'paper') + '">● ' + _sdUi.mode.toUpperCase() + '</span>'
-            + '<span class="msc-flex"></span><button type="button" class="msc-icon" data-msc="refresh" aria-label="Refresh">↻</button></div>'
+            + '</div>'
             + '<div class="msc-hrow msc-chips"><span class="msc-chip ' + (crit ? 'crit' : open.length ? 'warn' : '') + '">'
             + (open.length ? (crit ? '⛔ ' : '⚠ ') + open.length + ' open alert' + (open.length > 1 ? 's' : '') : '✓ 0 alerts') + '</span>' + chips + '</div></div>';
     }
@@ -272,7 +274,6 @@
         if (t.hasAttribute('data-msc-tab')) { MSC.tab = t.getAttribute('data-msc-tab'); MSC.prev = MSC.tab; save(); render(); var p = q('#msc-root .msc-pane'); if (p) p.scrollTop = 0; return; }
         var v = t.getAttribute('data-msc');
         if (v === 'leave') { document.body.classList.remove('msc-scalp'); return; }
-        if (v === 'refresh') { if (typeof sdRefresh === 'function') sdRefresh(); return; }
         if (v && v.indexOf('tab:') === 0) { MSC.tab = v.slice(4); save(); render(); }
     }
     function onChange(e) {
