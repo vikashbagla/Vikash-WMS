@@ -40,7 +40,7 @@ import { FEED_URL, loginPacket, registerPacket, heartbeatReply, parse, feedKey }
 import { Tally } from './lib/tally.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = 'wms-mosl-prices/0.1.0';
+const VERSION = 'wms-mosl-prices/0.1.1';
 const env = (k, d = '') => (process.env[k] ?? d).toString().trim();
 const CFG = {
   supabaseUrl: env('SUPABASE_URL'), anonKey: env('SUPABASE_ANON_KEY'), hmacSecret: env('WMS_LIVE_HMAC_SECRET'),
@@ -143,7 +143,13 @@ async function getSession() {
   const p = prep.json;
   const ctx = { clientId: p.clientId, apiKey: p.apiKey, apiSecret: p.apiSecret, authToken: p.session || '', accessToken: '', publicIp: '0.0.0.0' };
   try { ctx.publicIp = await getText(CFG.ipUrl); } catch { /* keep */ }
-  if (ctx.authToken) { S.loginMode = 'morning_session'; return ctx; }
+  if (ctx.authToken) {
+    S.loginMode = 'morning_session';
+    const at = await moslPost(ctx, '/rest/login/v1/getaccesstoken', { clientcode: '' }).catch(() => null);
+    if (at?.json?.accesstoken) ctx.accessToken = at.json.accesstoken;
+    else S.lastError = `access token: ${at?.json?.message ?? at?.http ?? 'no reply'}`;
+    return ctx;
+  }
   const login = await moslPost(ctx, '/rest/login/v7/authdirectapi', { userid: p.clientId, password: p.pwHash, '2FA': p.twoFA, totp: p.totp });
   if (login.json?.status !== 'SUCCESS' || !login.json?.AuthToken) throw new Error(`login failed: ${login.json?.message ?? login.http}`);
   ctx.authToken = login.json.AuthToken;
@@ -261,7 +267,7 @@ async function spotCheck() {
     const feed = S.tally.find(t.fyers_symbol);
     const r = await moslPost(S.ctx, '/rest/report/v3/getltpdata', { clientcode: '', exchange: t.exchange, scripcode: Number(t.scripcode) }).catch(() => null);
     const rest = Number(r?.json?.data?.ltp) / 100 || null;
-    out.push({ sym: t.fyers_symbol, feed: feed?.ltp ?? null, lookup: rest, diff_pct: rest && feed?.ltp ? Math.round(((feed.ltp - rest) / rest) * 10000) / 100 : null,
+    out.push({ sym: t.fyers_symbol, feed: feed?.ltp ?? null, lookup: rest, lookup_msg: rest ? undefined : String(r?.json?.message ?? r?.json?.errorcode ?? r?.http ?? 'no reply').slice(0, 80), diff_pct: rest && feed?.ltp ? Math.round(((feed.ltp - rest) / rest) * 10000) / 100 : null,
       feed_age_s: feed?.last ? Math.round((Date.now() - feed.last) / 1000) : null });
   }
   return out;
