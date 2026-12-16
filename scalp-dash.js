@@ -874,7 +874,7 @@ function sdRenderPositions() {
         var key = _sdUi.mode + ':' + b.id; var exp1 = !!_sdUi.expanded[key];
         var avg = units ? rs.reduce(function (t, r) { return t + Number(r.entry_price) * Number(r.qty_open_units != null ? r.qty_open_units : r.qty_units); }, 0) / units : 0;
         h += '<tr class="sd-bk" data-key="' + key + '"><td><span class="sd-car">' + (rs.length ? (exp1 ? '▾' : '▸') : '') + '</span><b>' + sdEsc(b.display_name) + '</b>'
-            + '<div class="sd-sub">' + (ct.expiry ? '<span class="' + (ScalpCalc.rollSoon(rd, now) ? 'sd-amber' : '') + '">exp ' + sdD(ct.expiry) + ' · rolls ' + sdD(rd) + ' ' + sdEsc(sp.roll_time || '') + '</span>' : '') + (b.enabled ? '' : ' · disabled') + '</div></td>'
+            + '<div class="sd-sub">' + (ct.expiry ? '<span class="' + (ScalpCalc.rollSoon(rd, now) ? 'sd-amber' : '') + '">exp ' + sdD(ct.expiry) + ' · rolls ' + sdD(rd) + ' ' + sdEsc(sp.roll_time || '') + '</span>' : '') + (b.enabled ? '' : (rs.length ? ' · <span class="sd-amber" title="Book disabled — the engine no longer manages these rungs; enabling checks them first">disabled — not managed</span>' : ' · disabled')) + '</div></td>'
             + '<td><span class="sd-side ' + (String(sp.direction).toLowerCase() === 'short' ? 'short' : '') + '">' + (String(sp.direction).toLowerCase() === 'short' ? 'SHORT' : 'LONG') + '</span></td>'
             + '<td class="r">' + (rs.length || 'FLAT') + '</td><td class="r">' + lots + '<div class="sd-sub">' + sdInt(units) + '</div></td>'
             + '<td class="r">' + sdPx(avg, exch) + '</td><td class="r">' + sdAmt(exp) + '<div class="sd-sub">' + sdAmt(mrg) + '</div></td>'
@@ -1330,7 +1330,7 @@ function sdBookMenu(bid) {
     return [
         { label: 'Roll now…', run: function () { sdRollNow(bid); } },
         b.enabled ? { label: 'Disable…', danger: true, run: function () { sdDisableBook(bid); } }
-                  : { label: 'Enable', run: function () { sdPatchConfirm('at2_book', bid, { enabled: true }, 'Enable ' + b.display_name + '?', 'The engine takes the book back at the next trigger.'); } },
+                  : { label: 'Enable…', run: function () { sdEnableBook(bid); } },
         b.hidden ? { label: 'Restore', run: function () { sdPatchConfirm('at2_book', bid, { hidden: false }, 'Restore ' + b.display_name + '?', ''); } }
                  : { label: 'Retire (hide)', disabled: b.enabled || !!open.length, title: b.enabled ? 'Disable it first' : (open.length ? 'It still holds rungs' : ''), run: function () { sdPatchConfirm('at2_book', bid, { hidden: true }, 'Retire ' + b.display_name + '?', ''); } }
     ];
@@ -1393,21 +1393,69 @@ async function sdRunNow(sid) {
     });
 }
 
-// Disable a book (plan §8): flat → at once; with rungs → this build offers "exit all" (a); (b) and (c) come with
-// the engine wiring (tracker 6.2).
+// Disable a book (plan §8, Redo §3.9): through the engine (wms-scalp 1.8.0 'disable'), which records when and how it
+// was switched off (the enable check needs it). Flat → off at once. With rungs: (a) Close all, then disable the flat
+// book; (b) cancel the take-profits — the rungs are yours; (c) leave them resting at the broker (tracker 6.2).
 function sdDisableBook(bid) {
     var b = _sd.data.booksById[bid]; var open = sdOpenRungs(bid);
-    if (!open.length) { sdPatchConfirm('at2_book', bid, { enabled: false }, 'Disable ' + b.display_name + '?', 'The book is flat: it stops at once and can be enabled again any time.'); return; }
-    var lots = open.reduce(function (n, r) { return n + Number(r.qty_lots); }, 0);
-    sdModal('Disable ' + b.display_name, '<p><b>' + open.length + ' rungs · ' + lots + ' lots open.</b> Choose:</p>'
-        + '<label class="sd-opt"><input type="radio" name="sd-dis" value="a" checked> <b>(a) Exit all, then disable</b> — one confirmed exit of every rung now; disable the book here once it is flat.</label>'
-        + '<label class="sd-opt off"><input type="radio" disabled> (b) Cancel take-profits and disable — you manage the rungs <i>(later — tracker 6.2)</i></label>'
-        + '<label class="sd-opt off"><input type="radio" disabled> (c) Do nothing and disable — take-profits keep resting <i>(later — tracker 6.2)</i></label>',
-        'Exit all', async function (done) {
-            var j = await sdEngine({ action: 'close_all', book_id: bid });
-            done(j.ok ? '✓ Exit sent — ' + ((j.notes || []).join(' · ') || '') + ' Disable the book once it shows flat.' : '✕ ' + (j.error || 'failed'), !!j.ok);
-            if (j.ok) setTimeout(sdRefresh, 1500);
+    var finish = function (done) { return function (j) { done(j.ok ? '✓ ' + ((j.notes || []).join(' · ') || 'disabled') : '✕ ' + (j.error || 'failed'), !!j.ok); if (j.ok) setTimeout(sdRefresh, 1200); }; };
+    if (!open.length) {
+        sdModal('Disable ' + b.display_name + '?', '<p>The book is flat: it stops at once and can be enabled again any time.</p>', 'Disable', async function (done) {
+            finish(done)(await sdEngine({ action: 'disable', book_id: bid }));
         }, true);
+        return;
+    }
+    var lots = open.reduce(function (n, r) { return n + Number(r.qty_lots); }, 0);
+    var resting = open.filter(function (r) { return ScalpCalc.tpState(r) === 'green'; }).length;
+    sdModal('Disable ' + b.display_name, '<p><b>' + open.length + ' rungs · ' + lots + ' lots open · ' + resting + ' take-profit(s) resting.</b> Choose:</p>'
+        + '<label class="sd-opt"><input type="radio" name="sd-dis" value="a" checked> <b>(a) Exit all, then disable</b> — one confirmed exit of every rung now; disable the book here once it is flat.</label>'
+        + '<label class="sd-opt"><input type="radio" name="sd-dis" value="b"> <b>(b) Cancel take-profits and disable</b> — the ' + resting + ' resting take-profit(s) are cancelled; the rungs stay open and are yours to manage. A take-profit that fills before its cancel is still booked.</label>'
+        + '<label class="sd-opt"><input type="radio" name="sd-dis" value="c"> <b>(c) Do nothing and disable</b> — the take-profits keep resting at the broker until they fill or you cancel them; a fill is booked, nothing new is placed.</label>'
+        + '<p class="sd-note">In (b) and (c) no roll runs for the book: on expiry the position is yours to roll or close. Enabling again checks the rungs against your own exits and the broker first.</p>',
+        'Confirm', async function (done, host) {
+            var opt = (host.querySelector('input[name="sd-dis"]:checked') || {}).value || 'a';
+            var j = opt === 'a' ? await sdEngine({ action: 'close_all', book_id: bid }) : await sdEngine({ action: 'disable', book_id: bid, option: opt });
+            if (opt === 'a') { done(j.ok ? '✓ Exit sent — ' + ((j.notes || []).join(' · ') || '') + ' Disable the book once it shows flat.' : '✕ ' + (j.error || 'failed'), !!j.ok); if (j.ok) setTimeout(sdRefresh, 1500); }
+            else finish(done)(j);
+        }, true);
+}
+
+// Enable a book (Redo §3.9, D8–D12; tracker 6.3): the engine's check first — per contract the rungs, your own exits
+// booked in WMS since it was switched off, and the broker's position; then enable (rungs matched to your exits are
+// closed against them, last in first out; the take-profits are placed at once).
+function sdEnableBook(bid) {
+    var b = _sd.data.booksById[bid];
+    sdModal('Enable ' + b.display_name, '<div id="sd-enbody" class="sd-meta">Asking the engine for the check…</div>', 'Enable', async function (done) {
+        var j = await sdEngine({ action: 'enable', book_id: bid });
+        if (j.ok && j.enabled) done('✓ ' + ((j.notes || []).join(' · ') || 'enabled'), true);
+        else done('✕ ' + (j.error || ((j.screen && j.screen.blocks || []).join(' · ')) || 'not enabled'), false);
+        if (j.ok) setTimeout(sdRefresh, 1500);
+    }, false, { wide: true, onOpen: async function (host) {
+        var ok = host.querySelector('#sd-mok'); ok.disabled = true;
+        var j = await sdEngine({ action: 'enable_check', book_id: bid });
+        var body = host.querySelector('#sd-enbody'); if (!body) return;
+        var sc = j && j.screen;
+        if (!j.ok || !sc) { body.innerHTML = '<span class="sd-errmsg">✕ ' + sdEsc(j.error || 'no check') + '</span>'; return; }
+        var h = sc.flat ? '<p>The book is flat — nothing to check.</p>'
+            : sc.mode !== 'live' ? '<p>Paper book — no broker to check; its rungs are taken back as they are.</p>' : '';
+        if ((sc.sections || []).length) {
+            h += '<table class="sd-kv sd-kvw"><tr><td><b>Contract</b></td><td class="r"><b>Rungs · lots</b></td><td class="r"><b>Your exits in WMS</b></td><td class="r"><b>Broker holds</b></td><td class="r"><b>Rungs to close</b></td></tr>'
+                + sc.sections.map(function (x) {
+                    var ex = x.symbol ? (x.symbol.indexOf('MCX:') === 0 ? 'MCX' : 'NSE') : 'NSE';
+                    return '<tr><td>' + sdEsc(String(x.symbol).replace(/^[A-Z]+:/, '')) + (x.expired ? ' <span class="sd-amber">expired</span>' : '') + '</td>'
+                        + '<td class="r">' + x.rungs + ' · ' + x.lots + '</td>'
+                        + '<td class="r">' + x.hand_lots + (x.hand_avg != null ? ' @ ' + sdPx(x.hand_avg, ex) : '') + '</td>'
+                        + '<td class="r">' + (x.broker == null ? '?' : x.broker) + '</td>'
+                        + '<td class="r">' + (x.close.length ? x.close.map(function (c) { return '#' + c.rung_no + ' @ ' + sdPx(c.price, ex); }).join(', ') : '-') + '</td></tr>';
+                }).join('') + '</table>';
+        }
+        if (sc.since) h += '<p class="sd-note">Your exits counted from ' + sdEsc(sdDT(sc.since)) + ' (when the book was switched off). Rungs closed against them point at your own ledger row — no new row is written.</p>';
+        h += '<ul class="sd-checks">' + (sc.blocks || []).map(function (t) { return '<li class="bad">✕ ' + sdEsc(t) + '</li>'; }).join('')
+            + (sc.warnings || []).map(function (t) { return '<li>⚠ ' + sdEsc(t) + '</li>'; }).join('')
+            + (sc.can_enable ? '<li class="ok">✓ Ready — enabling places the take-profits at once</li>' : '') + '</ul>';
+        body.innerHTML = h;
+        ok.disabled = !sc.can_enable;
+    } });
 }
 
 // Roll now (Redo §3.6 step 6): the engine's own check screen first, then confirm.
