@@ -142,7 +142,7 @@
         var h = '<div class="msc-sub">' + esc(acc) + ' · ' + esc(String(f.ct.symbol || '-').replace(/^[A-Z]+:/, ''))
             + (f.ct.expiry ? ' · exp ' + sdD(f.ct.expiry) + ' · rolls ' + sdD(f.rd) + ' ' + esc((f.s.params || {}).roll_time || '') : '') + (b.enabled ? '' : ' · disabled') + '</div>'
             + '<div class="msc-two"><div class="msc-card msc-tile"><small>LTP</small><b><span class="sd-ltp">' + sdPx(f.px.price, f.exch) + '</span></b>'
-            + '<small>' + (f.px.live ? '' : 'last close · ') + 'next buy ' + sdPx(nb, f.exch) + (dist != null ? ' (' + sdPct(dist, 1) + ')' : '') + '</small></div>'
+            + '<small>' + (f.px.live ? '' : 'last close · ') + 'next buy ' + sdPx(nb, f.exch) + (dist != null ? ' · ' + sdPct(dist, 1) : '') + '</small></div>'
             + '<div class="msc-card msc-tile"><small>Net P&amp;L</small><b>' + sdMoney(f.real.net + f.g.unrealised) + '</b><small>realised ' + plain(sdAmt(f.real.net)) + ' + live ' + plain(sdAmt(f.g.unrealised)) + '</small></div></div>'
             + '<div class="msc-card"><div class="msc-ctop"><span class="msc-name">Grid now</span><span class="msc-flex"></span><span class="msc-mut">' + f.g.lotsUsed + ' of ' + f.g.lotCap + ' lots · ' + f.g.rungsLeft + ' left</span></div>'
             + sdGridSvg(f.s, f.g, f.px.price, f.exch)
