@@ -265,7 +265,8 @@
     // Clear the error state once the feed recovers (only touches DOM if it was red).
     window.__priceWorkerOk = function() {
         window.__priceWorkerFailSince = 0;
-        if (window.wmsPxState) window.wmsPxState.lastLiveAt = Date.now();   // live prices arrived (time stamp → green)
+        // (Phase 4, 16-Dec-2026: the time stamp is set only by the main holdings refresh — wmsStandardRefresh —
+        //  so a successful ticker or banner reply can no longer make stale holdings look live.)
         if (window.__priceWorkerLastError && window.wmsAccess && !window.wmsAccess.isOwner) {
             window.__priceWorkerLastError = null; wmsViewerPriceStatus(); return;
         }
@@ -286,6 +287,12 @@
         // to the metered Supabase path. Non-quote actions ('tradebook','history')
         // still use the Supabase EF below.
         if (payload && payload.action === 'quotes') {
+            // Fyers Standard-plan budget (Phase 4, 16-Dec-2026): after "too many requests" every price request
+            // waits out a cool-down (no network call), and each request is counted against this device's day.
+            if (typeof wmsPxCoolingDown === 'function' && wmsPxCoolingDown()) {
+                return { s: 'error', code: 429, message: 'price requests paused (Fyers limit) — retrying shortly', d: [] };
+            }
+            if (typeof wmsPxCountRequests === 'function') wmsPxCountRequests((payload.symbols || []).length);
             if (!window.WMS_USE_PRICE_WORKER || !window.WMS_PRICE_WORKER_URL || !_wmsAuthToken) {
                 console.error('[price] Worker path unavailable (flag/url/login missing) — NOT falling back to EF');
                 window.__priceWorkerError({ reason: 'unconfigured' });
@@ -318,6 +325,7 @@
                     return window.fyersCall(Object.assign({}, payload, { __authRetried: true }));
                 }
                 const body = await wres.text().catch(function(){ return ''; });
+                if (wres.status === 429 && typeof wmsPxCoolDown === 'function') wmsPxCoolDown(60000, 'HTTP 429');
                 console.error('[price] Worker HTTP ' + wres.status + ' — ' + body.slice(0, 200));
                 window.__priceWorkerError({ status: wres.status, body: body.slice(0, 200) });
                 return { s: 'error', code: wres.status, message: 'price worker error', d: [] };
@@ -501,6 +509,10 @@
         }
         window.__wmsLoginRows = rows;
         wmsRenderLoginStatus(rows);
+        // Phase 4 (16-Dec-2026): remember today's answer on this device (next opening starts prices at once),
+        // and start the price refresh whenever the login is (newly) there — not only if it arrived before Trading.
+        if (rows && typeof wmsPxRememberLogin === 'function') wmsPxRememberLogin(!!window.fyersToken);
+        if (window.fyersToken && typeof wmsPxLoginReady === 'function') wmsPxLoginReady();
         // Not logged in (before 08:00 / failed login): show the nightly saved last-close prices (Phone Prices Plan v1, Phase 2).
         if (window.fyersToken === null && typeof wmsPxLoadNightly === 'function') wmsPxLoadNightly();
         console.log(window.fyersToken ? '✅ Fyers logged in today (default data account)' : '⚠️ Fyers not logged in today',
@@ -643,11 +655,17 @@
     }
     window.wmsIndexRefreshNow = function () { _idxFailStreak = 0; return fetchIndexPrices(); };
 
-    // Refresh index prices every 30 seconds
+    // Refresh index prices every 60 seconds (market hours, on screen)
     var _indexRefreshTimer = null;
     function startIndexRefresh() {
         fetchIndexPrices();
-        _indexRefreshTimer = setInterval(function () { _idxFailStreak = 0; fetchIndexPrices(); }, 30000);
+        // Phase 4 (16-Dec-2026, Fyers Standard-plan budget): every 60 s, and only while the app is on screen
+        // and a market is open (it used to run every 30 s, day and night).
+        _indexRefreshTimer = setInterval(function () {
+            if (document.hidden) return;
+            if (typeof wmsIsMarketHours === 'function' && typeof wmsIsMcxHours === 'function' && !wmsIsMarketHours() && !wmsIsMcxHours()) return;
+            _idxFailStreak = 0; fetchIndexPrices();
+        }, 60000);
     }
 
     // ============================================================
@@ -1081,7 +1099,12 @@
             return;   // wmsShowNoAccess() already displayed the "access not set up" screen
         }
 
-        if (window.wmsAccess.isOwner) checkFyersAuth();   // owner: real Fyers indicator + token from the IBA
+        if (window.wmsAccess.isOwner) {
+            // Phase 4: logged in today per this device's memory → prices start at once; the check below confirms.
+            if (typeof wmsPxRememberedLogin === 'function' && wmsPxRememberedLogin()) window.fyersToken = 'db';
+            checkFyersAuth();   // owner: real Fyers indicator + token from the IBA
+            if (typeof wmsPxLoginWatch === 'function') wmsPxLoginWatch(checkFyersAuth);   // re-check until logged in; new day
+        }
         else { window.fyersToken = 'db'; wmsViewerPriceStatus(); }   // read-only users: LTP/P&L come from the server-side fyers-market-data EF (which now allows authorized users). 'db' = truthy flag so the shared price refresh runs; no client Fyers token needed.
 
         // Show startup loader while master data loads
@@ -1160,6 +1183,9 @@
         // Dispatches to the ACTIVE module's own refresh; modules without one are re-rendered.
         function wmsRefreshActiveModule() {
             var mod = currentModule;
+            // Phase 4 (16-Dec-2026): every refresh tap also re-checks the Fyers login and fetches prices,
+            // on every screen (Home included); joins a refresh already running.
+            try { if (typeof wmsPxManualRefresh === 'function') wmsPxManualRefresh(window.wmsAccess && window.wmsAccess.isOwner ? checkFyersAuth : null); } catch (_e) {}
             try {
                 if (mod === 'accounting' && typeof acctRefreshAll === 'function') { acctRefreshAll(); return; }
                 if (mod === 'reports' && typeof rptRefresh === 'function') { rptRefresh(); return; }

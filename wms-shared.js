@@ -4001,9 +4001,77 @@ function _wmsResetLeaderTimeout() {
 // Initialize tab sync immediately
 wmsTabSyncInit();
 
-var wmsRefreshSymbols = [];    // [{ fyersKey, cacheKey }, ...]
+// ── Price engine, Phase 4 (Phone Prices Plan, 16-Dec-2026) ─────────────────────────────────────────────
+// Fyers' Standard plan (from 16-Oct-2026) allows 5 price requests a second, 50 a minute and 5,000 a day for
+// the whole Veins login — shared by this app on every device, the strategies and the Droplet. Going over the
+// per-minute limit 3 times blocks prices for the rest of the day (MS007's data too). So:
+//   • one price refresh at a time (callers join it); a full refresh that just finished is reused;
+//   • symbols in three groups — core (held, open F&O / MCX, strategy trades) every WMS_PX_PACE_MS,
+//     watch (watchlist, F&O underlyings) every minute, slow (sold, Reports-only) every 5 minutes;
+//   • "too many requests" → every price request pauses (cool-down);
+//   • a per-device daily count: past the soft line → once a minute; past the hard line → only on 🔄;
+//   • the daily Fyers login is remembered on the device and re-checked until it is there.
+var WMS_PX_PACE_MS = 30000;      // core group, phone and computer
+var WMS_PX_WATCH_MS = 60000;     // watch group
+var WMS_PX_SLOW_MS = 300000;     // slow group
+var WMS_PX_DAY_SOFT = 2000;      // Fyers requests from this device a day → then once a minute
+var WMS_PX_DAY_HARD = 2600;      // → then automatic refresh pauses (the 🔄 button still works)
+var WMS_PX_REQ_KEY = 'wms_fy_req_v1', WMS_PX_LOGIN_KEY = 'wms_login_day_v1';
+function _wmsIstDay() { return new Date(Date.now() + 19800000).toISOString().slice(0, 10); }
+function wmsPxRequestsToday() {
+    try { var o = JSON.parse(localStorage.getItem(WMS_PX_REQ_KEY) || 'null'); return (o && o.day === _wmsIstDay()) ? o.n : 0; }
+    catch (e) { return window.__wmsPxReqToday || 0; }
+}
+function wmsPxCountRequests(nSymbols) {
+    var n = Math.max(1, Math.ceil((nSymbols || 1) / 50));   // the price service asks Fyers 50 symbols at a time
+    try {
+        var d = _wmsIstDay(), o = JSON.parse(localStorage.getItem(WMS_PX_REQ_KEY) || 'null');
+        if (!o || o.day !== d) o = { day: d, n: 0 };
+        o.n += n; localStorage.setItem(WMS_PX_REQ_KEY, JSON.stringify(o)); window.__wmsPxReqToday = o.n;
+    } catch (e) { window.__wmsPxReqToday = (window.__wmsPxReqToday || 0) + n; }
+}
+var _wmsPxCoolUntil = 0;
+function wmsPxCoolDown(ms, why) {
+    var until = Date.now() + (ms || 60000);
+    if (until > _wmsPxCoolUntil) { _wmsPxCoolUntil = until; console.warn('[price] price requests paused ' + Math.round((ms || 60000) / 1000) + ' s —', why || ''); }
+}
+function wmsPxCoolingDown() { return Date.now() < _wmsPxCoolUntil; }
+function wmsPxRememberLogin(ok) { try { localStorage.setItem(WMS_PX_LOGIN_KEY, JSON.stringify({ day: _wmsIstDay(), ok: !!ok })); } catch (e) {} }
+function wmsPxRememberedLogin() {
+    try { var o = JSON.parse(localStorage.getItem(WMS_PX_LOGIN_KEY) || 'null'); return !!(o && o.ok && o.day === _wmsIstDay()); }
+    catch (e) { return false; }
+}
+// The login is there → make sure the price refresh runs (whatever order the opening steps finished in).
+function wmsPxLoginReady() {
+    if (typeof wmsIsRefreshWindow !== 'function' || !wmsIsRefreshWindow()) return;
+    if (_wmsTabSyncReady && !wmsTabIsLeader) return;
+    if (!wmsRefreshTimer && wmsRefreshSymbols.length) { wmsStandardRefresh(true); wmsStartRefreshTimer(); }
+}
+// Re-check the login every 5 minutes while it is not there (07:55–23:30), and once when the day changes.
+function wmsPxLoginWatch(check) {
+    if (window.__wmsPxLoginWatch || typeof check !== 'function') return;
+    var lastDay = _wmsIstDay();
+    window.__wmsPxLoginWatch = setInterval(function () {
+        if (document.hidden) return;
+        var d = _wmsIstDay(), dayChanged = d !== lastDay; lastDay = d;
+        var m = (new Date(Date.now() + 19800000)).getUTCHours() * 60 + (new Date(Date.now() + 19800000)).getUTCMinutes();
+        if (dayChanged || (!window.fyersToken && m >= 475 && m <= 1410)) Promise.resolve(check()).catch(function () {});
+    }, 300000);
+}
+// 🔄 / F5: re-check the login if it is not there, then fetch every price (joins a refresh already running).
+function wmsPxManualRefresh(check) {
+    if (wmsPxCoolingDown()) {
+        try { if (typeof showAlert === 'function') showAlert('Fyers limit reached — prices resume in ' + Math.ceil((_wmsPxCoolUntil - Date.now()) / 1000) + ' s', 'warning', 3000); } catch (e) {}
+        return;
+    }
+    var go = function () { if (window.fyersToken) { wmsStandardRefresh(true, { manual: true }); wmsPxLoginReady(); } };
+    if (!window.fyersToken && typeof check === 'function') { Promise.resolve(check()).then(go).catch(function () {}); return; }
+    go();
+}
+
+var wmsRefreshSymbols = [];    // [{ fyersKey, cacheKey, tier }, ...]
 var wmsRefreshTimer = null;    // single setInterval ID
-var wmsRefreshInterval = 5000; // 5 seconds (base tick + equity cadence). Prices now come from the off-Supabase Worker, so a faster poll no longer costs Supabase egress/logs.
+var wmsRefreshInterval = WMS_PX_PACE_MS; // core-group pace (Phase 4, 16-Dec-2026: was 5 s desktop / 10 s phone — over Fyers' Standard limits)
 var wmsMcxRefreshInterval = 120000; // 2 minutes — cadence during MCX-only evening
 var _wmsLastMcxFetch = 0;       // timestamp of last evening MCX-only fetch
 var wmsRefreshFirstDone = false; // first-load flag for Stage 2+3 resolution
@@ -4082,6 +4150,21 @@ function wmsBuildRefreshSymbols() {
     var list = [];
     var _wmsRefToday = new Date().toISOString().slice(0, 10);   // drop expired F&O / inactive below
 
+    // Held or sold? (Phase 4 groups) — rough net quantity per equity; anything with a split, demerger,
+    // capital reduction or merger counts as held (to be safe). Sold → refreshed every 5 minutes, not every pace.
+    var _held = {};
+    if (typeof trTransactions !== 'undefined' && trTransactions) {
+        trTransactions.forEach(function (t) {
+            if (t.security_type === 'NFO' || t.security_type === 'MCX' || !t.short_symbol) return;
+            var k = t.short_symbol, q = Math.abs(Number(t.quantity) || 0);
+            if (!(k in _held)) _held[k] = 0;
+            var ty = String(t.transaction_type || '').toUpperCase();
+            if (ty === 'BUY' || ty === 'BONUS' || ty === 'RIGHTS_ENTITLEMENT') _held[k] += q;
+            else if (ty === 'SELL') _held[k] -= q;
+            else if (ty === 'SPLIT' || ty === 'DEMERGER' || ty === 'CAPITAL_REDUCTION' || ty === 'MERGER') _held[k] = Infinity;
+        });
+    }
+
     // 1. Equity symbols from transactions
     if (typeof trTransactions !== 'undefined' && trTransactions) {
         trTransactions.forEach(function(t) {
@@ -4097,7 +4180,7 @@ function wmsBuildRefreshSymbols() {
                 fKey = dbRec.broker_tokens.fyers.nse_symbol || dbRec.broker_tokens.fyers.bse_symbol;
             }
             if (!fKey) fKey = 'NSE:' + ss + '-EQ';
-            list.push({ fyersKey: fKey, cacheKey: ss });
+            list.push({ fyersKey: fKey, cacheKey: ss, tier: (_held[ss] > 0.0001) ? 'core' : 'slow' });
         });
     }
 
@@ -4121,7 +4204,7 @@ function wmsBuildRefreshSymbols() {
                 var fKey = t.symbol.indexOf(':') >= 0
                     ? t.symbol
                     : ((t.security_type === 'MCX' ? 'MCX:' : 'NSE:') + bare);
-                list.push({ fyersKey: fKey, cacheKey: bare });
+                list.push({ fyersKey: fKey, cacheKey: bare, tier: 'core' });
             }
             // Also add the underlying equity symbol so portfolio rows can look up
             // by shortSymbol (e.g., 'SHRIRAMFIN') even for F&O-only positions.
@@ -4132,7 +4215,7 @@ function wmsBuildRefreshSymbols() {
             var underlying = t.short_symbol;
             if (t.security_type !== 'MCX' && underlying && !seen[underlying]) {
                 seen[underlying] = true;
-                list.push({ fyersKey: 'NSE:' + underlying + '-EQ', cacheKey: underlying });
+                list.push({ fyersKey: 'NSE:' + underlying + '-EQ', cacheKey: underlying, tier: 'watch' });
             }
         });
     }
@@ -4153,7 +4236,7 @@ function wmsBuildRefreshSymbols() {
                 fKey = dbRec.broker_tokens.fyers.nse_symbol || dbRec.broker_tokens.fyers.bse_symbol;
             }
             if (!fKey) fKey = 'NSE:' + ss + '-EQ';
-            list.push({ fyersKey: fKey, cacheKey: ss });
+            list.push({ fyersKey: fKey, cacheKey: ss, tier: 'slow' });
         });
     }
 
@@ -4169,7 +4252,7 @@ function wmsBuildRefreshSymbols() {
                 }
                 if (!cacheKey || seen[cacheKey]) return;
                 seen[cacheKey] = true;
-                list.push({ fyersKey: item._fyersSymbol, cacheKey: cacheKey });
+                list.push({ fyersKey: item._fyersSymbol, cacheKey: cacheKey, tier: 'watch' });
             });
         });
     }
@@ -4181,7 +4264,7 @@ function wmsBuildRefreshSymbols() {
         (extra || []).forEach(function (s) {
             if (!s || !s.fyersKey || !s.cacheKey || seen[s.cacheKey]) return;
             seen[s.cacheKey] = true;
-            list.push({ fyersKey: s.fyersKey, cacheKey: s.cacheKey });
+            list.push({ fyersKey: s.fyersKey, cacheKey: s.cacheKey, tier: 'core' });
         });
     });
 
@@ -4196,7 +4279,28 @@ function wmsBuildRefreshSymbols() {
  *
  * @param {boolean} [forceRefresh=false] — true = refetch all; false = only uncached
  */
-async function wmsStandardRefresh(forceRefresh, opts) {
+// One price refresh at a time (Phase 4, 16-Dec-2026): a caller arriving while one runs joins it (a 🔄 tap
+// queues one more full refresh after it); a full refresh that finished under 5 s ago is reused. The opening,
+// the timer, screen changes and other modules used to start 3–4 refreshes at once (~15 Fyers requests).
+var _wmsPxInflight = null, _wmsPxFollow = null, _wmsPxLastFullAt = 0;
+var _wmsPxTierAt = { core: 0, watch: 0, slow: 0 };
+var _wmsPxSeq = 0;   // numbers each refresh, so a price can be matched to the refresh that brought it
+function wmsStandardRefresh(forceRefresh, opts) {
+    opts = opts || {};
+    if (_wmsPxInflight) {
+        if (opts.manual) _wmsPxFollow = { force: true, opts: { manual: true } };
+        return _wmsPxInflight;
+    }
+    if (forceRefresh && !opts.manual && !opts.tiers && !opts.mcxOnly && Date.now() - _wmsPxLastFullAt < 5000) return Promise.resolve();
+    var run;
+    try { run = _wmsStandardRefreshRun(forceRefresh, opts); } catch (e) { run = Promise.reject(e); }
+    _wmsPxInflight = Promise.resolve(run).catch(function (e) { console.warn('wmsStandardRefresh failed', e); }).then(function () {
+        _wmsPxInflight = null;
+        if (_wmsPxFollow) { var f = _wmsPxFollow; _wmsPxFollow = null; return wmsStandardRefresh(f.force, f.opts); }
+    });
+    return _wmsPxInflight;
+}
+async function _wmsStandardRefreshRun(forceRefresh, opts) {
     opts = opts || {};
     var _wmsMainGotPrices = false;   // set when the main request returns at least one price
     if (!window.fyersToken || !window.fyersCall) return;
@@ -4220,6 +4324,11 @@ async function wmsStandardRefresh(forceRefresh, opts) {
     if (opts.mcxOnly) {
         toFetch = toFetch.filter(function(s) { return /^MCX:/.test(s.fyersKey); });
     }
+    // Timer ticks fetch only the groups that are due (core every pace, watch every minute, slow every 5 min).
+    if (opts.tiers) {
+        toFetch = toFetch.filter(function (s) { return opts.tiers.indexOf(s.tier || 'core') >= 0; });
+    }
+    var _pxStart = Date.now(), _pxSeq = ++_wmsPxSeq;
 
     // 2. Fetch from Fyers — ONE lean call for the whole list. The fyers-market-data EF
     //    batches to 50 internally (Fyers' cap) and, with lean:true, trims each quote to the
@@ -4229,8 +4338,6 @@ async function wmsStandardRefresh(forceRefresh, opts) {
         var fyersKeys = toFetch.map(function(s) { return s.fyersKey; });
         try {
             var data = await window.fyersCall({ action: 'quotes', symbols: fyersKeys, lean: true });
-            // Live prices for the app's own list arrived → time stamp green (Phone Prices Plan v1).
-            if (data && data.s !== 'error' && data.d && data.d.length) window.wmsPxState.lastLiveAt = Date.now();
             _wmsMainGotPrices = !!(data && data.d && data.d.some(function (x) { return x && x.v && x.v.lp > 0; }));
             if (data && data.d) {
                 data.d.forEach(function(item) {
@@ -4241,7 +4348,9 @@ async function wmsStandardRefresh(forceRefresh, opts) {
                         chp: item.v.chp || 0,
                         high: item.v.high_price || null,
                         low: item.v.low_price || null,
-                        resolvedSymbol: item.v.symbol
+                        resolvedSymbol: item.v.symbol,
+                        at: _pxStart,                      // when this price arrived (Phase 4)
+                        seq: _pxSeq
                     };
                     // Store under all relevant keys so every consumer finds it
                     if (item.v.symbol) wmsLivePrices[item.v.symbol] = priceData;
@@ -4260,6 +4369,16 @@ async function wmsStandardRefresh(forceRefresh, opts) {
         } catch (err) {
             console.warn('wmsStandardRefresh: fetch error:', err.message);
         }
+        // How much of what we asked for actually came back? (Phase 4) The time under the dots turns green only
+        // when most of it did — a reply with a few prices (or none) no longer looks live.
+        var _fresh = toFetch.filter(function (s) { var p = wmsLivePrices[s.cacheKey]; return p && !p._saved && p.lp > 0 && p.seq === _pxSeq; }).length;
+        var _cover = _fresh / toFetch.length;
+        window.wmsPxState.lastCover = _cover;
+        if (_cover >= 0.8) window.wmsPxState.lastLiveAt = Date.now();
+        else if (toFetch.length >= 5 && _cover < 0.5 && wmsIsRefreshWindow()) wmsPxCoolDown(30000, 'reply carried prices for only ' + _fresh + ' of ' + toFetch.length);
+        var _groups = opts.tiers || ['core', 'watch', 'slow'];
+        if (!opts.mcxOnly) _groups.forEach(function (g) { _wmsPxTierAt[g] = _pxStart; });
+        if (!opts.mcxOnly && !opts.tiers) _wmsPxLastFullAt = Date.now();
     }
 
     // 3. First-load only: run Stage 2+3 resolution for unresolved equity symbols
@@ -4383,10 +4502,16 @@ function wmsUpdateFyersTime() {
     var t = new Date(st.lastLiveAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     var age = Math.round((now - st.lastLiveAt) / 1000);
     var open = typeof wmsIsRefreshWindow === 'function' && wmsIsRefreshWindow();
-    if (open && age > 60) {
+    // Phase 4: amber once the holdings are older than 2½ refresh rounds (75 s at the 30 s pace; 2½ min when this
+    // device is past its daily soft line and refreshes once a minute).
+    var limitS = Math.max(60, Math.round((st.budget === 'slow' ? 60000 : (typeof WMS_PX_PACE_MS === 'number' ? WMS_PX_PACE_MS : 30000)) * 2.5 / 1000));
+    var cooling = typeof wmsPxCoolingDown === 'function' && wmsPxCoolingDown();
+    if (open && (age > limitS || st.budget === 'paused')) {
         el.textContent = t + ' · ' + (age < 120 ? age + ' s' : Math.round(age / 60) + ' min') + ' ago';
         el.style.color = '#d97706';
-        el.title = 'Live prices are catching up (weak network?)';
+        el.title = st.budget === 'paused' ? "This device has used today's share of Fyers price requests — tap 🔄 to refresh by hand"
+            : cooling ? 'Fyers asked us to slow down — prices resume shortly'
+            : 'Live prices are catching up (weak network?)';
     } else {
         el.textContent = t;
         el.style.color = '#059669';
@@ -4410,14 +4535,13 @@ function wmsStartRefreshTimer() {
     // Only the leader tab runs the API refresh timer
     if (_wmsTabSyncReady && !wmsTabIsLeader) return;
     wmsStopRefreshTimer();
-    // Phone only (decision 4, 07-Dec-2026): every 10 s, one request at a time. Desktop unchanged.
-    var _phone = typeof window.wmsPhoneMode === 'function' && window.wmsPhoneMode();
+    // Phase 4 (16-Dec-2026): one pace for phone and computer (WMS_PX_PACE_MS), one refresh at a time.
     wmsRefreshTimer = setInterval(async function() {
         if (document.hidden) return;
-        if (_phone && _wmsRefreshBusy) return;          // phone: previous request still running → skip this tick
+        if (_wmsRefreshBusy || _wmsPxInflight) return;   // previous refresh still running → skip this tick
         _wmsRefreshBusy = true;
         try { await _wmsRefreshTick(); } finally { _wmsRefreshBusy = false; }
-    }, _phone ? 10000 : wmsRefreshInterval);
+    }, WMS_PX_PACE_MS);
 }
 var _wmsRefreshBusy = false;
 async function _wmsRefreshTick() {
@@ -4430,8 +4554,17 @@ async function _wmsRefreshTick() {
             return;
         }
         if (equityOpen) {
-            // Equity hours: full refresh every tick (10s).
-            await wmsStandardRefresh(true);
+            // Equity hours (Phase 4): the groups that are due; paused while Fyers asks us to slow down; this
+            // device's daily count past the soft line → once a minute, past the hard line → only on 🔄.
+            if (wmsPxCoolingDown()) return;
+            var now0 = Date.now(), used = wmsPxRequestsToday();
+            window.wmsPxState.budget = used >= WMS_PX_DAY_HARD ? 'paused' : (used >= WMS_PX_DAY_SOFT ? 'slow' : '');
+            if (window.wmsPxState.budget === 'paused') return;
+            if (window.wmsPxState.budget === 'slow' && now0 - _wmsPxTierAt.core < 58000) return;
+            var tiers = ['core'];
+            if (now0 - _wmsPxTierAt.watch >= WMS_PX_WATCH_MS - 3000) tiers.push('watch');
+            if (now0 - _wmsPxTierAt.slow >= WMS_PX_SLOW_MS - 3000) tiers.push('slow');
+            await wmsStandardRefresh(true, { tiers: tiers });
         } else {
             // Equity closed, MCX open: fetch ONLY MCX contracts, throttled to the
             // MCX cadence (default 2 min) so we don't re-poll closed equities and
@@ -4461,7 +4594,12 @@ document.addEventListener('visibilitychange', function() {
         // follower just renders from cache (leader will broadcast shortly)
         if (wmsIsRefreshWindow() && window.fyersToken) {
             if (wmsTabIsLeader) {
-                wmsStandardRefresh(true);
+                // Phase 4: back on screen → only the groups that are due (core if older than 10 s), not everything.
+                var _n = Date.now(), _due = [];
+                if (_n - _wmsPxTierAt.core > 10000) _due.push('core');
+                if (_n - _wmsPxTierAt.watch >= WMS_PX_WATCH_MS) _due.push('watch');
+                if (_n - _wmsPxTierAt.slow >= WMS_PX_SLOW_MS) _due.push('slow');
+                if (_due.length && !wmsPxCoolingDown()) wmsStandardRefresh(true, wmsIsMarketHours() ? { tiers: _due } : { mcxOnly: true });
                 wmsStartRefreshTimer();
             } else {
                 wmsRefreshRender();
