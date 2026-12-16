@@ -3939,6 +3939,8 @@ function _wmsTabOnMessage(e) {
         var p = msg.prices;
         if (p) {
             for (var k in p) wmsLivePrices[k] = p[k];
+            // Phase 4: the leader tab's live time drives this tab's time stamp too (followers don't fetch).
+            if (msg.liveAt && window.wmsPxState && msg.liveAt > (window.wmsPxState.lastLiveAt || 0)) window.wmsPxState.lastLiveAt = msg.liveAt;
             wmsRefreshRender();
         }
     }
@@ -3947,7 +3949,7 @@ function _wmsTabOnMessage(e) {
         // New tab asking if leader exists → respond with heartbeat + cached prices
         wmsTabChannel.postMessage({ type: 'heartbeat', tabId: wmsTabId });
         if (Object.keys(wmsLivePrices).length > 0) {
-            wmsTabChannel.postMessage({ type: 'prices', prices: wmsLivePrices, tabId: wmsTabId });
+            wmsTabChannel.postMessage({ type: 'prices', prices: wmsLivePrices, tabId: wmsTabId, liveAt: (window.wmsPxState && window.wmsPxState.lastLiveAt) || 0 });
         }
     }
 
@@ -4339,6 +4341,14 @@ async function _wmsStandardRefreshRun(forceRefresh, opts) {
         try {
             var data = await window.fyersCall({ action: 'quotes', symbols: fyersKeys, lean: true });
             _wmsMainGotPrices = !!(data && data.d && data.d.some(function (x) { return x && x.v && x.v.lp > 0; }));
+            // Which of the asked-for symbols came back priced (counted from the reply itself — another tab's
+            // broadcast can overwrite the shared price list meanwhile).
+            var _pricedKeys = {};
+            ((data && data.d) || []).forEach(function (x) {
+                if (!x || !x.v || !(x.v.lp > 0)) return;
+                if (x.v.symbol) _pricedKeys[String(x.v.symbol).replace(/^[A-Z]+:/, '')] = 1;
+                if (x.v.short_name) _pricedKeys[x.v.short_name] = 1;
+            });
             if (data && data.d) {
                 data.d.forEach(function(item) {
                     if (!item.v) return;
@@ -4371,7 +4381,7 @@ async function _wmsStandardRefreshRun(forceRefresh, opts) {
         }
         // How much of what we asked for actually came back? (Phase 4) The time under the dots turns green only
         // when most of it did — a reply with a few prices (or none) no longer looks live.
-        var _fresh = toFetch.filter(function (s) { var p = wmsLivePrices[s.cacheKey]; return p && !p._saved && p.lp > 0 && p.seq === _pxSeq; }).length;
+        var _fresh = toFetch.filter(function (s) { return (typeof _pricedKeys !== 'undefined') && (_pricedKeys[s.cacheKey] || _pricedKeys[s.fyersKey.replace(/^[A-Z]+:/, '')]); }).length;
         var _cover = _fresh / toFetch.length;
         window.wmsPxState.lastCover = _cover;
         if (_cover >= 0.8) window.wmsPxState.lastLiveAt = Date.now();
@@ -4413,7 +4423,7 @@ async function _wmsStandardRefreshRun(forceRefresh, opts) {
     // 4. Broadcast prices to follower tabs
     if (wmsTabIsLeader && wmsTabChannel) {
         try {
-            wmsTabChannel.postMessage({ type: 'prices', prices: wmsLivePrices, tabId: wmsTabId });
+            wmsTabChannel.postMessage({ type: 'prices', prices: wmsLivePrices, tabId: wmsTabId, liveAt: window.wmsPxState.lastLiveAt || 0 });
         } catch (err) { /* ignore serialization errors on large payloads */ }
     }
 
