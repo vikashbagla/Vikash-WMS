@@ -57,7 +57,7 @@ import { watchFile } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
-const VERSION = 'wms-mosl/1.11.0';
+const VERSION = 'wms-mosl/1.11.1';
 
 // ── Config (all existing .env values; nothing new) ──────────────────────────
 const env = (k, d = '') => (process.env[k] ?? d).toString().trim();
@@ -1044,7 +1044,7 @@ export async function runPriceWatch(trigger = {}) {
     ws = conn.ws;
     let closed = null; let frames = 0; let bytes = 0;
     ws.on('close', (code, reason) => { closed = { code, reason: String(reason).slice(0, 200), at_ms: Date.now() - t0 }; });
-    ws.on('message', (data, isBinary) => {
+    ws.on('message', (data, isBinary) => { try {
       frames++; const buf = Buffer.isBuffer(data) ? data : Buffer.from(data); bytes += buf.length;
       const pkts = parseFeedPackets(buf);
       if (!pkts) {
@@ -1060,7 +1060,7 @@ export async function runPriceWatch(trigger = {}) {
         s.n++; s.last_ms = now; s.last = pk;
         if (report.samples.length < 60) report.samples.push({ t_ms: now, ...pk });
       }
-    });
+    } catch (e) { report.handler_error ??= String(e?.message ?? e).slice(0, 200); } });
     ws.send(feedLoginPacket(ctx.clientId));
     await sleep(1000);
     for (const [ex, typ, code] of scrips) { ws.send(feedRegisterPacket(ex, typ, code)); await sleep(50); }
