@@ -173,3 +173,27 @@ export function decideOldPaperPoke(st, oldPrice, inHours) {
   if (hit && st.lastOldTarget !== st.oldTarget) return { poke: true, set: { lastOldTarget: st.oldTarget } };
   return { poke: false };
 }
+
+/** "Broker back" (Scalp Open Items 3.5, 16-Dec-2026, mig 209). `cur` = scalp_ws_broker(): wms-fyers' health row
+ *  (status, stale_s), the enabled live books and the books with a rung marked "broker down". The order service is
+ *  DOWN when its row says 'down' or is 3 min old; UP when 'subscribed' and fresh ('starting' is neither). Pokes:
+ *    1. down → up: once, for every live book (take-profits marked "broker down" placed; entries re-decided);
+ *    2. the driver's own start (e.g. the morning login restart): once, when the service is first seen up, only for
+ *       the books with "broker down" rungs.
+ *  Never on a timer — a broker still failing is not retried every minute. `mem` = { wasDown, startupPending }. */
+export const BROKER_STALE_S = 180;
+export function decideBrokerBack(mem, cur) {
+  if (!cur || cur.status == null) return { poke: false, set: {} };
+  const stale = !(Number(cur.stale_s) < BROKER_STALE_S);
+  const down = cur.status === 'down' || stale;
+  const up = cur.status === 'subscribed' && !stale;
+  if (down) return { poke: false, set: { wasDown: true } };
+  if (!up) return { poke: false, set: {} };
+  const live = Array.isArray(cur.live_books) ? cur.live_books : [];
+  const marked = Array.isArray(cur.down_books) ? cur.down_books : [];
+  if (mem.wasDown) return live.length ? { poke: true, why: 'broker-back', book_ids: live, set: { wasDown: false, startupPending: false } }
+                                      : { poke: false, set: { wasDown: false, startupPending: false } };
+  if (mem.startupPending) return marked.length ? { poke: true, why: 'start-marked', book_ids: marked, set: { startupPending: false } }
+                                               : { poke: false, set: { startupPending: false } };
+  return { poke: false, set: {} };
+}

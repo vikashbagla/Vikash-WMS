@@ -18,6 +18,9 @@
 //      driver re-reads and re-checks the LATEST price. A poke with no answer in 20 s is released, 🔴, retried
 //      once; a failed poke is retried once (3.3). The engine's version check stops any double write (3.4).
 //   7. Its own heartbeat (5.2, Q17): scalp_ws_beat() every minute; wms-scalp `driver_check` raises A19.
+//   8. Broker back (Scalp Open Items 3.5, 16-Dec-2026, mig 209): every minute reads the order service's health
+//      (scalp_ws_broker()); one `broker_back` poke when wms-fyers goes from down to up, and one after this
+//      driver's own start if any live rung is marked "broker down". Never on a timer (decideBrokerBack).
 // ============================================================================
 
 import 'dotenv/config';
@@ -25,7 +28,7 @@ import http from 'node:http';
 import pg from 'pg';
 import fyers from 'fyers-api-v3';
 const { fyersDataSocket } = fyers;
-import { decidePoke, bookPokeState, tickWindowOpen, decideSessionPokes, hmsToSec, decideOldPaperPoke } from './scalp-poke.js';
+import { decidePoke, bookPokeState, tickWindowOpen, decideSessionPokes, hmsToSec, decideOldPaperPoke, decideBrokerBack } from './scalp-poke.js';
 
 const FYERS_APP_ID      = process.env.FYERS_APP_ID;
 const SUPABASE_URL      = process.env.SUPABASE_URL;
@@ -218,6 +221,22 @@ async function scheduler() {
   }
 }
 
+// 8. Broker back — the order service's health, once a minute (mig 209). A missing function (before the migration)
+// is logged once and skipped.
+const brokerMem = { wasDown: false, startupPending: true };
+let brokerFailLogged = false;
+async function brokerCheck() {
+  let cur;
+  try { const { rows } = await pool.query('select public.scalp_ws_broker() as b'); cur = rows[0]?.b; brokerFailLogged = false; }
+  catch (e) { if (!brokerFailLogged) { brokerFailLogged = true; console.error('[scalp-ws] broker check failed:', String(e && e.message || e)); } return; }
+  const d = decideBrokerBack(brokerMem, cur);
+  Object.assign(brokerMem, d.set);
+  if (!d.poke) return;
+  console.log(`[scalp-ws] ${d.why} → broker_back for ${d.book_ids.length} book(s)`);
+  const r = await callEngine({ action: 'broker_back', book_ids: d.book_ids }, 'broker back');
+  console.log('[scalp-ws] broker_back →', notesOf(r).slice(0, 300));
+}
+
 async function beat() {
   try { await pool.query('select public.scalp_ws_beat($1::jsonb)', [JSON.stringify({ ...state, at: new Date().toISOString() })]); }
   catch (e) { console.error('[scalp-ws] heartbeat failed:', String(e && e.message || e)); }
@@ -360,6 +379,7 @@ function main() {
   setInterval(refreshUniverse, SAFETY_REDERIVE_MS);
   setInterval(() => { scheduler().catch((e) => console.error('[scalp-ws] scheduler:', String(e && e.message || e))); }, 15000);
   setInterval(beat, 60000); beat();
+  setTimeout(() => { brokerCheck(); setInterval(() => { brokerCheck().catch(() => {}); }, 60000); }, 30000);
   setInterval(() => {
     if (state.connected && anySessionOpenNow() && lastTickMs && (Date.now() - lastTickMs) > 120000) {
       console.log('[scalp-ws] no ticks >120s during market hours — restarting'); process.exit(1);
