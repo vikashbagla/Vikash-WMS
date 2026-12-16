@@ -57,7 +57,7 @@ import { watchFile } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
-const VERSION = 'wms-mosl/1.11.0';
+const VERSION = 'wms-mosl/1.10.6';
 
 // ── Config (all existing .env values; nothing new) ──────────────────────────
 const env = (k, d = '') => (process.env[k] ?? d).toString().trim();
@@ -948,155 +948,6 @@ export async function runWsWatch(trigger = {}) {
   }
 }
 
-// ── PRICE WATCH (16-Dec-2026) — READ-ONLY test of MOSL's live-price broadcast feed ──
-// Question being answered: can MOSL's market-data WebSocket replace / back up Fyers for live prices?
-// Protocol copied from MOSL's own Python SDK (github.com/motradingapi/PythonSDK, MOFSLOPENAPI.py):
-//   feed  wss://ws1feed.motilaloswal.com/jwebsocket/jwebsocket (binary, little-endian)
-//   login 'Q' packet (client code + "VER 2.0"), register 'D' packet per scrip (exchange letter,
-//   'C'ash/'D'erivatives, scripcode), reply '1' to heartbeats. Every reply is a run of 30-byte packets:
-//   exch(1) scrip(int32) time(int32, secs since 1980-01-01) type(1) body(20).
-//   type A = LTP, B–F = depth levels, G = day OHLC + prev close, W = circuit limits, m = open interest, H = index.
-// Places NO orders. Records counts, cadence and sample prices only (no secrets) in mosl_relay_runs.
-//   select pg_notify('mosl_relay', '{"mode":"price_watch","minutes":3}');
-//   optional "scrips":[["NSE","CASH",2885],["MCX","DERIVATIVES",123456]] — default: 2 NSE shares + nearest GOLDM/SILVERM.
-const FEED_URL = 'wss://ws1feed.motilaloswal.com/jwebsocket/jwebsocket';
-const FEED_VERSION = 'VER 2.0';
-const EXCH_LETTER = { NSECD: 'C', NCDEX: 'D', BSEFO: 'G' };
-const EXCH_NAME = { N: 'NSE', B: 'BSE', M: 'MCX', D: 'NCDEX', C: 'NSECD', G: 'BSEFO' };
-const PKT_TYPE = { A: 'LTP', B: 'depth1', C: 'depth2', D: 'depth3', E: 'depth4', F: 'depth5', G: 'DayOHLC', W: 'DPR', m: 'OI', H: 'Index', 1: 'Heartbeat' };
-const MOSL_EPOCH_MS = Date.UTC(1980, 0, 1) - 330 * 60_000;   // feed seconds count from 01-Jan-1980 00:00 IST
-
-export function feedLoginPacket(clientCode, msgType = 'Q') {
-  const b = Buffer.alloc(114, 0x20);                       // pack("=cHB15sB30sBBBB10sBBBBB45s")
-  let o = 0;
-  b.write(msgType, o, 'latin1'); o += 1;
-  b.writeUInt16LE(111, o); o += 2;
-  b.writeUInt8(clientCode.length, o); o += 1; b.fill(0x20, o, o + 15); b.write(clientCode.slice(0, 15), o, 'latin1'); o += 15;
-  b.writeUInt8(clientCode.length, o); o += 1; b.fill(0x20, o, o + 30); b.write(clientCode.slice(0, 30), o, 'latin1'); o += 30;
-  for (const v of [1, 1, 1, FEED_VERSION.length]) b.writeUInt8(v, o++);
-  b.fill(0x20, o, o + 10); b.write(FEED_VERSION, o, 'latin1'); o += 10;
-  for (const v of [0, 0, 0, 0, 1]) b.writeUInt8(v, o++);
-  return b;                                                // remaining 45 bytes stay spaces
-}
-export function feedRegisterPacket(exchange, exchType, scripcode, add = true) {
-  const ex = String(exchange).toUpperCase();
-  const b = Buffer.alloc(10);                              // pack("=cHcciB")
-  b.write('D', 0, 'latin1'); b.writeUInt16LE(7, 1);
-  b.write(EXCH_LETTER[ex] ?? ex[0], 3, 'latin1');
-  b.write(String(exchType).toUpperCase()[0], 4, 'latin1');
-  b.writeInt32LE(Number(scripcode), 5); b.writeUInt8(add ? 1 : 0, 9);
-  return b;
-}
-export function parseFeedPackets(buf) {
-  const out = [];
-  if (!buf || buf.length % 30 !== 0) return null;
-  for (let i = 0; i < buf.length; i += 30) {
-    const p = buf.subarray(i, i + 30);
-    const ex = String.fromCharCode(p[0]); const scrip = p.readInt32LE(1); const secs = p.readInt32LE(5);
-    const t = String.fromCharCode(p[9]); const body = p.subarray(10, 30);
-    const f = (k) => Math.round(body.readFloatLE(k) * 100) / 100;
-    const n = (k) => body.readInt32LE(k);
-    const pk = { ex: EXCH_NAME[ex] ?? ex, scrip, type: PKT_TYPE[t] ?? `?${t}`, at: new Date(MOSL_EPOCH_MS + secs * 1000).toISOString() };
-    if (t === 'A') Object.assign(pk, { ltp: f(0), qty: n(4), vol: n(8), atp: f(12), oi: n(16) });
-    else if ('BCDEF'.includes(t)) Object.assign(pk, { bid: f(0), bidQty: n(4), ask: f(10), askQty: n(14) });
-    else if (t === 'G') Object.assign(pk, { open: f(0), high: f(4), low: f(8), prevClose: f(12) });
-    else if (t === 'W') Object.assign(pk, { upper: f(0), lower: f(4) });
-    else if (t === 'm') Object.assign(pk, { oi: n(0), oiHigh: n(4), oiLow: n(8) });
-    else if (t === 'H') Object.assign(pk, { value: f(0) });
-    out.push(pk);
-  }
-  return out;
-}
-
-export async function runPriceWatch(trigger = {}) {
-  const t0 = Date.now();
-  const timings = {};
-  const minutes = Math.min(10, Math.max(1, Number(trigger.minutes) || 3));
-  const report = { version: VERSION, mode: 'price_watch', minutes, scrips: [], per_scrip: {}, samples: [], odd_frames: [] };
-  let step = 'login'; let ctx = null; let ws = null;
-  try {
-    ctx = await loginCtx(timings, report, trigger.login_key);
-    step = 'limit';
-    const lim = await moslPost(ctx, '/rest/report/v3/getbroadcastmaxlimit', { clientcode: '' });
-    report.broadcast_limit = scrub(lim.json ?? { http: lim.status });
-
-    step = 'scrips';
-    let scrips = Array.isArray(trigger.scrips) ? trigger.scrips.slice(0, 50) : null;
-    if (!scrips) {
-      scrips = [['NSE', 'CASH', 2885, 'RELIANCE'], ['NSE', 'CASH', 1333, 'HDFCBANK']];
-      const inst = await moslPost(ctx, '/rest/report/v3/getscripsbyexchangename', { clientcode: '', exchangename: 'MCX' });
-      timings.instruments_ms = inst.ms;
-      const rows = Array.isArray(inst.json?.data) ? inst.json.data : [];
-      for (const want of ['GOLDM', 'SILVERM']) {
-        const c = rows.filter((r) => new RegExp(`^${want}\\b`, 'i').test(String(r.scripname ?? '')) && /^FUT/i.test(String(r.instrumentname ?? '')))
-          .sort((a, b) => Number(a.expirydate) - Number(b.expirydate))[0];
-        if (c) scrips.push(['MCX', 'DERIVATIVES', Number(c.scripcode), c.scripname]);
-      }
-      rows.length = 0;
-    }
-    report.scrips = scrips;
-
-    step = 'connect';
-    const tC = Date.now();
-    const conn = await wsConnect(FEED_URL, {});
-    report.connect = { opened: conn.opened, error: conn.error ?? null, ms: Date.now() - tC };
-    if (!conn.opened) throw new Error('could not open the price feed');
-    ws = conn.ws;
-    let closed = null; let frames = 0; let bytes = 0;
-    ws.on('close', (code, reason) => { closed = { code, reason: String(reason).slice(0, 200), at_ms: Date.now() - t0 }; });
-    ws.on('message', (data, isBinary) => {
-      frames++; const buf = Buffer.isBuffer(data) ? data : Buffer.from(data); bytes += buf.length;
-      const pkts = parseFeedPackets(buf);
-      if (!pkts) {
-        if (report.odd_frames.length < 20) report.odd_frames.push({ t_ms: Date.now() - t0, len: buf.length, binary: !!isBinary, text: buf.toString('latin1').replace(/[^\x20-\x7e]/g, '.').slice(0, 160), hex: buf.subarray(0, 40).toString('hex') });
-        return;
-      }
-      for (const pk of pkts) {
-        if (pk.type === 'Heartbeat') { try { const h = Buffer.alloc(3); h.write('1', 0, 'latin1'); h.writeUInt16LE(0, 1); ws.send(h); } catch { /* closed */ } }
-        const key = `${pk.ex}:${pk.scrip}:${pk.type}`;
-        const s = report.per_scrip[key] ??= { n: 0, first_ms: Date.now() - t0, last_ms: 0, gaps: [], last: null };
-        const now = Date.now() - t0;
-        if (s.n && s.gaps.length < 400) s.gaps.push(now - s.last_ms);
-        s.n++; s.last_ms = now; s.last = pk;
-        if (report.samples.length < 60) report.samples.push({ t_ms: now, ...pk });
-      }
-    });
-    ws.send(feedLoginPacket(ctx.clientId));
-    await sleep(1000);
-    for (const [ex, typ, code] of scrips) { ws.send(feedRegisterPacket(ex, typ, code)); await sleep(50); }
-    report.registered_at_ms = Date.now() - t0;
-
-    step = 'watch';
-    const until = Date.now() + (Number(trigger.test_seconds) > 0 ? Number(trigger.test_seconds) * 1000 : minutes * 60_000);
-    while (Date.now() < until && !closed) await sleep(1000);
-    report.closed = closed;
-    report.totals = { frames, bytes, watch_s: Math.round((Date.now() - t0 - report.registered_at_ms) / 1000) };
-    for (const s of Object.values(report.per_scrip)) {
-      const g = s.gaps.slice().sort((a, b) => a - b);
-      s.gap_median_ms = g.length ? g[Math.floor(g.length / 2)] : null;
-      s.gap_max_ms = g.length ? g[g.length - 1] : null;
-      delete s.gaps;
-    }
-
-    step = 'rest_compare';   // one REST LTP per scrip, to check the feed's price matches
-    report.rest_ltp = [];
-    for (const [ex, , code] of scrips.slice(0, 6)) {
-      const r = await moslPost(ctx, '/rest/report/v3/getltpdata', { clientcode: '', exchange: ex, scripcode: Number(code) });
-      report.rest_ltp.push({ ex, scrip: code, ltp: Number(r.json?.data?.ltp) / 100 || null, status: r.json?.status ?? r.status });
-    }
-    step = 'done';
-    timings.total_ms = Date.now() - t0;
-    return { ok: true, step, timings, report };
-  } catch (e) {
-    report.error = String(e?.message ?? e).slice(0, 300);
-    timings.total_ms = Date.now() - t0;
-    return { ok: false, step, timings, report };
-  } finally {
-    try { ws?.close(); } catch { /* ignore */ }
-    if (ctx) { ctx.agent.destroy(); ctx.authToken = ''; ctx.accessToken = ''; ctx.apiKey = ''; ctx.apiSecret = ''; }
-  }
-}
-
 // ── Daily unattended login (08:01 IST, pg_cron → pg_notify) ─────────────────
 // Mirrors the Fyers morning login: log in with TOTP, confirm the session works
 // (profile + margin), record the outcome. mosl-probe emails success/failure;
@@ -1729,18 +1580,16 @@ async function handleTrigger(payloadText) {
   let trigger = {};
   try { trigger = JSON.parse(payloadText || '{}') || {}; } catch { /* plain text payload */ }
   try {
-    const isOrderTest = ['order_test', 'overnight_place', 'order_status', 'cancel_tests', 'fill_test', 'ws_watch', 'daily_login', 'funds_detail', 'veins_test', 'price_watch'].includes(trigger.mode);
+    const isOrderTest = ['order_test', 'overnight_place', 'order_status', 'cancel_tests', 'fill_test', 'ws_watch', 'daily_login', 'funds_detail', 'veins_test'].includes(trigger.mode);
     const wsMin = Math.min(10, Math.max(1, Number(trigger.minutes) || 5));
     const campMin = Math.min(15, Math.max(1, Number(trigger.params?.minutes) || 5));
-    const pwMin = Math.min(10, Math.max(1, Number(trigger.minutes) || 3));
     const limit = trigger.mode === 'ws_watch' ? wsMin * 60_000 + 90_000
-      : trigger.mode === 'price_watch' ? pwMin * 60_000 + 150_000
       : trigger.mode === 'veins_test' ? (/^feed_/.test(String(trigger.action)) ? campMin * 60_000 + 90_000 : /^(chase|pair)$/.test(String(trigger.action)) ? 400_000 : 170_000)
       : isOrderTest ? 170_000 : RUN_TIMEOUT_MS;
     const result = await Promise.race([
       trigger.mode === 'veins_test' ? runCampaign(trigger)
       : trigger.mode === 'order_test' ? runOrderTest(trigger) : trigger.mode === 'fill_test' ? runFillTest(trigger)
-        : trigger.mode === 'ws_watch' ? runWsWatch(trigger) : trigger.mode === 'price_watch' ? runPriceWatch(trigger) : trigger.mode === 'daily_login' ? runDailyLogin(trigger) : trigger.mode === 'funds_detail' ? runFundsDetail(trigger)
+        : trigger.mode === 'ws_watch' ? runWsWatch(trigger) : trigger.mode === 'daily_login' ? runDailyLogin(trigger) : trigger.mode === 'funds_detail' ? runFundsDetail(trigger)
         : isOrderTest ? runOrderMode(trigger) : runProbe(trigger),
       new Promise((r) => setTimeout(() => r({ ok: false, step: 'timeout', timings: {}, report: { error: `run exceeded ${limit}ms` } }), limit)),
     ]);
