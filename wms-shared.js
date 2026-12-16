@@ -4385,16 +4385,24 @@ async function _wmsStandardRefreshRun(forceRefresh, opts) {
     // Only after the main price request actually returned prices — if the price server gave nothing (busy /
     // refused), resolving every symbol one by one would only make it worse; try again on the next refresh.
     if (!wmsRefreshFirstDone && !opts.mcxOnly && typeof wmsFetchEquityPrices === 'function' && _wmsMainGotPrices) {
-        var unresolvedEquity = [];
+        var unresolvedEquity = [], _noPx = {};
+        try { var _nr = JSON.parse(localStorage.getItem('wms_px_nores_v1') || 'null'); if (_nr && _nr.day === _wmsIstDay()) _noPx = _nr.s || {}; } catch (e) {}
         wmsRefreshSymbols.forEach(function(s) {
             // Only equity (has -EQ suffix in fyersKey)
             if (s.fyersKey.indexOf('-EQ') < 0) return;
             if (wmsPxKnown(wmsLivePrices[s.cacheKey])) return;
+            if (_noPx[s.cacheKey]) return;   // tried today on this device and Fyers has no price (e.g. unlisted shares)
             unresolvedEquity.push({ shortSymbol: s.cacheKey, securityId: null });
         });
         if (unresolvedEquity.length > 0) {
             console.log('wmsStandardRefresh: Stage 2+3 for', unresolvedEquity.length, 'unresolved equity');
             await wmsFetchEquityPrices(unresolvedEquity);
+            // Phase 4: remember for today which still have no price, so each opening doesn't spend ~1 Fyers
+            // request per such symbol again.
+            try {
+                unresolvedEquity.forEach(function (u) { if (!wmsPxKnown(wmsLivePrices[u.shortSymbol])) _noPx[u.shortSymbol] = 1; });
+                localStorage.setItem('wms_px_nores_v1', JSON.stringify({ day: _wmsIstDay(), s: _noPx }));
+            } catch (e) {}
         }
         wmsRefreshFirstDone = true;
     }
