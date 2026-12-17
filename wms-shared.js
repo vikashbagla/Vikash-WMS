@@ -4155,7 +4155,10 @@ var WMS_PX_SHARED_USERS = { holdings: false, watchlist: false, sold: false, fno:
 // app (index ticker, Reports, order screens, Scalp, the watchlist's first load — see wmsPxQuotesFromShared, used by
 // window.fyersCall). Production stays on Fyers until phase 6.
 var WMS_PX_SHARED_ALL = false;
-if (window.WMS_ENV === 'dev') { Object.keys(WMS_PX_SHARED_USERS).forEach(function (k) { WMS_PX_SHARED_USERS[k] = true; }); WMS_PX_SHARED_ALL = true; }
+// Phase 6 (owner, 17-Dec-2026 15:35: "push to production"): on for the live site and the dev site alike.
+// Kill switch: set WMS_PX_SHARED_ON = false below → every price goes back to Fyers as before.
+var WMS_PX_SHARED_ON = true;
+if (WMS_PX_SHARED_ON) { Object.keys(WMS_PX_SHARED_USERS).forEach(function (k) { WMS_PX_SHARED_USERS[k] = true; }); WMS_PX_SHARED_ALL = true; }
 window.wmsPxSharedAll = function () { return WMS_PX_SHARED_ALL; };
 var WMS_PX_SHARED_STALE_MS = 120000;   // copy older than 2 min → Fyers backup
 var WMS_PX_SHARED_MS = 5000;           // devices read the copy every 5 s
