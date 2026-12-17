@@ -1,32 +1,28 @@
-// wms-mosl-prices — MOSL live-price stream service (TEST phase). Droplet, own systemd unit.
+// wms-mosl-prices — the live-price service for the app's screens. Droplet, own systemd unit.
 // =============================================================================
-// WHY (16-Dec-2026, owner): "create a new independent mosl live price service ... morning 9:15 we will
-// know if that works and how it does and can we migrate to it".
-//   Fyers' Standard plan caps its price stream at 100 symbols; the app prices ~140. MOSL's broadcast
-//   feed allows 200 per connection and is free. A 2-minute test on 16-Dec streamed MCX prices fine.
-//   This service runs the full test: every symbol the app prices + extra large-cap NSE shares to go past
-//   150, all day, and records how well it works.
+// WHY: Live Prices Stream Plan v3 (owner, 16–17 Dec 2026). Fyers' Standard plan caps its stream at 100 symbols
+//   and its price requests at 50 a minute; the app prices ~140. MOSL's broadcast feed is free, 200 symbols per
+//   connection, no request limits. Tested 16–17 Dec with 185 symbols: all priced, zero disconnects.
 //
-// WHAT IT DOES (Mon–Fri, 08:55–23:35 IST):
-//   1. Asks its own Edge Function `wms-mosl-prices` (HMAC) for the Veins MOSL account details and TODAY's
-//      saved session (from the 08:01 morning login) — so it does not log in again. Only if there is no
-//      session today does it log in itself (prepared login, same as the MOSL relay).
-//   2. Gets the symbol list as MOSL codes (wms_mosl_price_targets, migration 210) + MOSL_PRICES_PAD extras.
-//   3. Opens MOSL's feed (≤ 190 symbols per connection), registers every symbol, answers heartbeats,
-//      reconnects by itself, and keeps the latest price per symbol in memory.
-//   4. Every 15 minutes (and 09:17) writes one summary row to mosl_price_runs: per exchange how many
-//      symbols are priced / moving, time between price changes, symbols with no change for 5 min,
-//      reconnects, memory — plus a spot check of 4 feed prices against MOSL's own price lookup.
-//   Health: http://127.0.0.1:3020 (Droplet only).
+// WHAT IT DOES:
+//   1. Runs only while a market is open, by the market timings held in the database (market_session — holidays
+//      and special sessions included): from 5 min before the first session opens to 5 min after the last closes.
+//      If the timings can't be read, it falls back to weekdays 08:55–23:35.
+//   2. Gets the Veins MOSL account details + TODAY's saved session (08:01 morning login) from its own Edge
+//      Function `wms-mosl-prices` (HMAC) — no second login unless there is no session today.
+//   3. Gets the app's price list with MOSL codes, opens MOSL's feed (≤ 190 symbols per connection), registers every
+//      symbol, answers heartbeats, reconnects by itself (and after 2 min of silence), keeps the latest price,
+//      previous close and day open / high / low of each symbol in memory. NIFTY 50, NIFTY BANK and SENSEX arrive
+//      on their own and are matched by code (lib/book.js).
+//   4. Every 2 s sends the symbols that changed to the Cloudflare latest-prices store (PRICE_STORE_URL +
+//      PRICE_STORE_KEY in the Droplet .env; until both are set, nothing is sent). Outbound only.
+//   5. Every 60 s a heartbeat (row 5 of wms_live_heartbeat, via its Edge Function); the heartbeat checker alerts
+//      the owner if the service goes silent or its feed is down while a market is open.
+//   Nothing about prices is saved anywhere (owner, 17-Dec). Health: http://127.0.0.1:3020 (Droplet only).
 //
-// ISOLATION — a PURE ADDITION:
-//   - Own folder, own unit (wms-mosl-prices.service), own memory cap, own Edge Function, own table.
-//   - Never imports, reads or signals wms-live, wms-mosl (MOSL orders), wms-fyers, wms-scalp-ws.
-//   - Calls MOSL only on /rest/report/ (price lookups, limit) and /rest/login/ (only when no session today).
-//     It cannot reach any order path (no /rest/trans/ anywhere in this file).
-//   - Nothing in the app reads its prices yet (TEST phase). Pushing it to dev does not restart any other
-//     service (the auto-deploy restarts only on wms-live/ changes); this service restarts itself when
-//     its own files change.
+// ISOLATION: own folder, unit, memory cap, Edge Function. Never imports, reads or signals wms-live, wms-mosl
+//   (MOSL orders), wms-fyers, wms-scalp-ws. Calls MOSL only on /rest/login/ (only when no session today) — no
+//   order path exists in this file. Restarts itself when its own files change (the auto-deploy pulls dev).
 // =============================================================================
 
 import crypto from 'node:crypto';
@@ -37,35 +33,43 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import WebSocket from 'ws';
 import { FEED_URL, loginPacket, registerPacket, heartbeatReply, parse, feedKey } from './lib/feed.js';
-import { Tally } from './lib/tally.js';
+import { Book } from './lib/book.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = 'wms-mosl-prices/0.1.1';
+const VERSION = 'wms-mosl-prices/0.2.0';
 const env = (k, d = '') => (process.env[k] ?? d).toString().trim();
 const CFG = {
   supabaseUrl: env('SUPABASE_URL'), anonKey: env('SUPABASE_ANON_KEY'), hmacSecret: env('WMS_LIVE_HMAC_SECRET'),
   moslBase: env('MOSL_BASE_URL', 'https://openapi.motilaloswal.com'), ipUrl: env('MOSL_IP_URL', 'https://api4.ipify.org'),   // overrides: offline tests only
   feedUrl: env('MOSL_FEED_URL', FEED_URL),
-  pad: Math.max(0, Math.min(150, Number(env('MOSL_PRICES_PAD', '60')) || 0)),
   perConn: Math.max(10, Math.min(195, Number(env('MOSL_PRICES_PER_CONN', '190')) || 190)),
   port: Number(env('MOSL_PRICES_PORT', '3020')) || 3020,
-  windowFrom: env('MOSL_PRICES_FROM', '08:55'), windowTo: env('MOSL_PRICES_TO', '23:35'),
+  storeUrl: env('PRICE_STORE_URL'), storeKey: env('PRICE_STORE_KEY'),
+  pushMs: 2000, beatMs: 60_000, silentMs: 120_000,
+  fallbackFrom: '08:55', fallbackTo: '23:35',
 };
 const USER_AGENT = 'MOSL/V.1.1.0';
-const ALLOWED = ['/rest/report/', '/rest/login/'];
+const ALLOWED = ['/rest/login/'];
 const log = (...a) => console.log('[wms-mosl-prices]', ...a);
 const warn = (...a) => console.warn('[wms-mosl-prices]', ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ── IST clock ───────────────────────────────────────────────────────────────
+// ── IST clock + trading window ──────────────────────────────────────────────
 export function ist(ms = Date.now()) {
   const d = new Date(ms + 330 * 60_000);
   return { day: d.getUTCDay(), hm: d.getUTCHours() * 60 + d.getUTCMinutes(), date: d.toISOString().slice(0, 10), hhmm: d.toISOString().slice(11, 16) };
 }
-const toMin = (s) => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
-export function inWindow(ms = Date.now(), from = CFG.windowFrom, to = CFG.windowTo) {
-  const t = ist(ms);
-  return t.day >= 1 && t.day <= 5 && t.hm >= toMin(from) && t.hm < toMin(to);
+const toMin = (s) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(s || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+/** sessions: [{is_open, open_time, close_time}] for today → { from, to } minutes, or null when no market opens. */
+export function windowFromSessions(sessions) {
+  const open = (sessions || []).filter((x) => x && x.is_open === true && toMin(x.open_time) !== null && toMin(x.close_time) !== null);
+  if (!open.length) return null;
+  const from = Math.max(0, Math.min(...open.map((x) => toMin(x.open_time))) - 5);
+  const to = Math.min(24 * 60 - 1, Math.max(...open.map((x) => toMin(x.close_time))) + 5);
+  return { from, to };
+}
+export function fallbackWindow(t) {
+  return t.day >= 1 && t.day <= 5 ? { from: toMin(CFG.fallbackFrom), to: toMin(CFG.fallbackTo) } : null;
 }
 
 // ── Edge Function (HMAC — same scheme as the other Droplet services) ────────
@@ -88,18 +92,6 @@ async function callEf(payload) {
     return { status: res.status, json, err: res.ok ? null : text.slice(0, 200) };
   } catch (e) { return { status: 0, json: null, err: String(e?.message ?? e).slice(0, 200) }; }
 }
-export function scrub(o) {
-  if (o === null || typeof o !== 'object') return o;
-  if (Array.isArray(o)) return o.map(scrub);
-  const out = {};
-  for (const [k, v] of Object.entries(o)) out[k] = /token|secret|password|totp|2fa|apikey|session/i.test(k) ? '[hidden]' : scrub(v);
-  return out;
-}
-async function record(kind, report, ok = true) {
-  const r = await callEf({ op: 'record', kind, ok, report: scrub({ version: VERSION, ...report }) });
-  if (r.status !== 200 || !r.json?.ok) warn(`record ${kind} failed: ${r.err ?? r.json?.error ?? r.status}`);
-}
-
 // ── MOSL REST (IPv4, exact User-Agent) — report + login paths only ──────────
 function headers(ctx) {
   const h = { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': USER_AGENT, ApiKey: ctx.apiKey,
@@ -133,9 +125,27 @@ function getText(url) {
   });
 }
 
+
 // ── State ───────────────────────────────────────────────────────────────────
-const S = { running: false, starting: false, day: null, ctx: null, targets: [], skipped: {}, conns: [], tally: null,
-  reconnects: 0, startedAt: null, lastSummaryKey: null, lastError: null, loginMode: null, limit: null, nextTry: 0 };
+const S = { running: false, starting: false, day: null, ctx: null, targets: [], skipped: {}, conns: [], book: null,
+  reconnects: 0, startedAt: null, lastError: null, loginMode: null, nextTry: 0,
+  plan: { date: null, win: undefined, source: null, triedAt: 0 },
+  push: { ok: null, lastAt: null, fails: 0, sent: 0, needFull: true }, beat: { lastAt: null, ok: null } };
+
+/** Today's trading window, from the database's market timings (read once a day; fallback if unreadable). */
+async function todaysWindow(t) {
+  const P = S.plan;
+  if (P.date === t.date && P.win !== undefined && (P.source === 'calendar' || Date.now() - P.triedAt < 15 * 60_000)) return P.win;
+  P.triedAt = Date.now();
+  const r = await callEf({ op: 'hours', date: t.date });
+  if (r.status === 200 && r.json?.ok && Array.isArray(r.json.sessions)) {
+    Object.assign(P, { date: t.date, win: windowFromSessions(r.json.sessions), source: 'calendar' });
+  } else {
+    Object.assign(P, { date: t.date, win: fallbackWindow(t), source: 'fallback' });
+    S.lastError = `market timings unreadable (${r.json?.error ?? r.err ?? r.status}) — using weekday 08:55–23:35`;
+  }
+  return P.win;
+}
 
 async function getSession() {
   const prep = await callEf({ op: 'prepare' });
@@ -159,9 +169,13 @@ async function getSession() {
   return ctx;
 }
 
+
+/** Price-list rows → feed targets. Indices are not registered (MOSL sends them on its own; lib/book.js matches them). */
 export function planTargets(rows, today) {
   const live = []; const skipped = { unmapped: [], expired: [], duplicate: [] }; const seen = new Set();
   for (const r of rows) {
+    if (/-INDEX$/.test(r.fyers_symbol || '')) continue;
+    if (r.extra) continue;                                  // test-only padding: never streamed (owner, 17-Dec)
     if (!r.exchange || !r.scripcode) { skipped.unmapped.push(r.fyers_symbol); continue; }
     if (r.expired || (r.expiry && r.expiry < today)) { skipped.expired.push(r.fyers_symbol); continue; }
     const key = feedKey(r.exchange, r.scripcode);
@@ -184,8 +198,8 @@ function openConn(i, list) {
       try {
         ws.send(loginPacket(S.ctx.clientId));
         await sleep(1000);
-        for (const t of list) { if (ws.readyState !== WebSocket.OPEN) break; ws.send(registerPacket(t.exchange, t.exch_type, t.scripcode)); await sleep(15); }
-        log(`conn ${i}: open, ${list.length} symbols registered`);
+        for (const t of c.list) { if (ws.readyState !== WebSocket.OPEN) break; ws.send(registerPacket(t.exchange, t.exch_type, t.scripcode)); await sleep(15); }
+        log(`conn ${i}: open, ${c.list.length} symbols registered`);
       } catch (e) { warn(`conn ${i} register: ${e.message}`); }
     });
     ws.on('message', (data) => {
@@ -195,7 +209,7 @@ function openConn(i, list) {
         c.rest = rest.length > 300 ? Buffer.alloc(0) : rest;
         for (const pk of packets) {
           if (pk.type === 'Heartbeat') { try { ws.send(heartbeatReply()); } catch { /* closed */ } continue; }
-          S.tally.add(pk);
+          S.book.onPacket(pk);
         }
       } catch (e) { S.lastError = `parse: ${e.message}`; }
     });
@@ -220,95 +234,90 @@ async function start() {
   const t = ist();
   try {
     S.ctx = await getSession();
-    const tg = await callEf({ op: 'targets', pad: CFG.pad });
+    const tg = await callEf({ op: 'targets', pad: 0 });
     if (tg.status !== 200 || !tg.json?.ok) throw new Error(`targets failed: ${tg.json?.error ?? tg.err ?? tg.status}`);
     const { live, skipped } = planTargets(tg.json.targets ?? [], t.date);
     S.targets = live; S.skipped = skipped;
-    const lim = await moslPost(S.ctx, '/rest/report/v3/getbroadcastmaxlimit', { clientcode: '' }).catch((e) => ({ json: { error: e.message } }));
-    S.limit = Number(lim.json?.data?.MaxBroadcastLimit) || 0;
-    const per = Math.min(CFG.perConn, S.limit > 0 ? S.limit - 5 : 195);
-    S.tally = new Tally(live);
-    S.running = true; S.day = t.date; S.startedAt = Date.now(); S.reconnects = 0; S.lastError = null;
-    S.conns = chunk(live, per).map((list, i) => openConn(i, list));
-    const count = (g) => live.filter((x) => (x.extra ? 'EXTRA' : x.exchange) === g).length;
-    await record('start', {
-      login: S.loginMode, mosl_limit_answer: lim.json?.data ?? lim.json ?? null, per_connection: per, connections: S.conns.length,
-      symbols: live.length, by_group: { NSE: count('NSE'), NSEFO: count('NSEFO'), BSE: count('BSE'), MCX: count('MCX'), EXTRA: count('EXTRA') },
-      skipped,
-    });
-    log(`started: ${live.length} symbols on ${S.conns.length} connection(s), login=${S.loginMode}`);
+    S.book = new Book(live);
+    S.running = true; S.day = t.date; S.startedAt = Date.now(); S.reconnects = 0; S.lastError = null; S.push.needFull = true;
+    S.conns = chunk(live, CFG.perConn).map((list, i) => openConn(i, list));
+    log(`started: ${live.length} symbols on ${S.conns.length} connection(s), login=${S.loginMode}; skipped ${skipped.unmapped.length} unmapped, ${skipped.expired.length} expired`);
+    beat().catch(() => {});
   } catch (e) {
     S.lastError = String(e?.message ?? e).slice(0, 200);
     S.nextTry = Date.now() + 5 * 60_000;           // retry in 5 min, never in a loop
     warn('start failed:', S.lastError);
-    await record('start', { error: S.lastError }, false);
+    beat().catch(() => {});
   } finally { S.starting = false; }
 }
 
 async function stop(why) {
   if (!S.running) return;
-  await summary(why === 'day_end' ? 'day_end' : 'summary', why);
   S.running = false;
   for (const c of S.conns) { clearTimeout(c.timer); try { c.ws?.close(); } catch { /* ignore */ } }
-  S.conns = []; S.ctx = null; S.tally = null;
+  S.conns = []; S.ctx = null; S.book = null;
   log(`stopped (${why})`);
+  beat().catch(() => {});
 }
 
-async function spotCheck() {
-  const out = [];
-  const picks = [];
-  const groups = new Map();
-  for (const t of S.targets) { const g = t.extra ? 'EXTRA' : t.exchange; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); }
-  for (const list of groups.values()) {               // one random priced symbol per group
-    const priced = list.filter((t) => S.tally.find(t.fyers_symbol)?.ltp > 0);
-    if (priced.length) picks.push(priced[Math.floor(Math.random() * priced.length)]);
+// ── Push to the Cloudflare latest-prices store (only the symbols that changed; the full set after a start) ──
+async function push() {
+  if (!S.running || !S.book || !CFG.storeUrl || !CFG.storeKey) return;
+  const prices = S.push.needFull ? S.book.all() : S.book.takeDirty();
+  if (S.push.needFull) S.book.takeDirty();
+  if (!Object.keys(prices).length) return;
+  const body = JSON.stringify({ sent_at: Date.now(), full: S.push.needFull, prices });
+  try {
+    const res = await fetch(CFG.storeUrl, { method: 'POST', body, signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', 'X-Push-Key': CFG.storeKey } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const j = await res.json().catch(() => ({}));
+    S.push.ok = true; S.push.lastAt = Date.now(); S.push.sent += Object.keys(prices).length; S.push.fails = 0;
+    S.push.needFull = j.need_full === true;          // the store asks for everything after it restarts
+  } catch (e) {
+    S.push.ok = false; S.push.fails++; S.push.needFull = true;   // send everything next time
+    if (S.push.fails === 1 || S.push.fails % 30 === 0) warn(`push failed (${S.push.fails}): ${String(e?.message ?? e).slice(0, 120)}`);
   }
-  for (const t of picks.slice(0, 5)) {
-    const feed = S.tally.find(t.fyers_symbol);
-    const r = await moslPost(S.ctx, '/rest/report/v3/getltpdata', { clientcode: '', exchange: t.exchange, scripcode: Number(t.scripcode) }).catch(() => null);
-    const rest = Number(r?.json?.data?.ltp) / 100 || null;
-    out.push({ sym: t.fyers_symbol, feed: feed?.ltp ?? null, lookup: rest, lookup_msg: rest ? undefined : String(r?.json?.message ?? r?.json?.errorcode ?? r?.http ?? 'no reply').slice(0, 80), diff_pct: rest && feed?.ltp ? Math.round(((feed.ltp - rest) / rest) * 10000) / 100 : null,
-      feed_age_s: feed?.last ? Math.round((Date.now() - feed.last) / 1000) : null });
-  }
-  return out;
 }
 
-async function summary(kind = 'summary', why = null) {
-  if (!S.running || !S.tally) return;
-  const t = ist();
-  const rep = {
-    at_ist: t.hhmm, why, login: S.loginMode, up_min: Math.round((Date.now() - S.startedAt) / 60_000),
-    connections: S.conns.map((c) => ({ i: c.i, symbols: c.list.length, open: c.open, opens: c.opens, silent_s: Math.round((Date.now() - c.lastPacket) / 1000), closes: c.closes.slice(-10) })),
-    reconnects: S.reconnects, last_error: S.lastError,
-    memory_mb: Math.round(process.memoryUsage().rss / 1048576),
-    ...S.tally.summary(),
-  };
-  try { rep.spot_check = await spotCheck(); } catch (e) { rep.spot_check_error = e.message; }
-  if (['09:1', '15:3', '23:3'].some((p) => t.hhmm.startsWith(p)) || kind !== 'summary') rep.indices = S.tally.indexValues().slice(0, 120);
-  await record(kind, rep);
+// ── Heartbeat: row 5 of wms_live_heartbeat (via this service's Edge Function), every 60 s ──
+function feedUp() { const now = Date.now(); return S.conns.length > 0 && S.conns.every((c) => c.open && now - c.lastPacket < CFG.silentMs); }
+async function beat() {
+  const st = S.book ? S.book.stats() : null;
+  const warming = S.running && Date.now() - S.startedAt < 90_000;   // first 90 s after a start: connections still opening
+  const status = S.starting ? 'starting' : S.running ? (feedUp() ? 'streaming' : warming ? 'starting' : 'feed_down') : S.want ? 'start_failed' : (S.plan.win === null ? 'closed_today' : 'idle');
+  const r = await callEf({ op: 'heartbeat', status, subscribed: status === 'streaming' || status === 'idle' || status === 'closed_today' || status === 'starting',
+    raw: { version: VERSION, window: S.plan.win, window_source: S.plan.source, login: S.loginMode, symbols: st?.symbols ?? 0, priced: st?.priced ?? 0,
+      connections: S.conns.map((c) => ({ open: c.open, silent_s: Math.round((Date.now() - c.lastPacket) / 1000) })),
+      reconnects: S.reconnects, last_error: S.lastError, skipped: { unmapped: S.skipped.unmapped?.length ?? 0, expired: S.skipped.expired?.length ?? 0 },
+      push: { configured: !!(CFG.storeUrl && CFG.storeKey), ok: S.push.ok, last_at: S.push.lastAt, fails: S.push.fails },
+      memory_mb: Math.round(process.memoryUsage().rss / 1048576), uptime_s: Math.round(process.uptime()) } });
+  S.beat = { lastAt: Date.now(), ok: r.status === 200 && r.json?.ok === true };
+  if (!S.beat.ok) warn(`heartbeat failed: ${r.json?.error ?? r.err ?? r.status}`);
 }
 
-// ── Main loop: start/stop by the clock, summaries on the quarter hour, silence watchdog ──
+// ── Main loop: start/stop by the market timings, silence watchdog ──
 async function tick() {
   const now = Date.now(); const t = ist(now);
-  const want = inWindow(now);
+  const win = await todaysWindow(t);
+  const want = !!win && t.hm >= win.from && t.hm <= win.to;
+  S.want = want;
   if (want && S.running && S.day !== t.date) await stop('new_day');
   if (want && !S.running) await start();
-  if (!want && S.running) await stop('day_end');
+  if (!want && S.running) await stop('market_closed');
   if (!S.running) return;
   for (const c of S.conns) {                         // no data for 2 min while the socket says open → reconnect
-    if (c.open && now - c.lastPacket > 120_000) { S.lastError = `conn ${c.i}: silent 2 min — reconnecting`; try { c.ws.terminate(); } catch { /* ignore */ } }
+    if (c.open && now - c.lastPacket > CFG.silentMs) { S.lastError = `conn ${c.i}: silent 2 min — reconnecting`; try { c.ws.terminate(); } catch { /* ignore */ } }
   }
-  const q = t.hm % 15 === 0 || t.hhmm === '09:17';
-  const key = `${t.date} ${t.hhmm}`;
-  if (q && S.lastSummaryKey !== key) { S.lastSummaryKey = key; await summary(); }
 }
 
 function health() {
   const srv = http.createServer((req, res) => {
-    const body = { version: VERSION, running: S.running, day: S.day, login: S.loginMode, symbols: S.targets.length, limit: S.limit,
+    const body = { version: VERSION, running: S.running, day: S.day, window: S.plan.win, window_source: S.plan.source, login: S.loginMode,
+      ...(S.book ? S.book.stats() : { symbols: 0 }), skipped: S.skipped,
       connections: S.conns.map((c) => ({ i: c.i, open: c.open, symbols: c.list.length, silent_s: Math.round((Date.now() - c.lastPacket) / 1000) })),
-      reconnects: S.reconnects, last_error: S.lastError, packets: S.tally?.packets ?? 0, memory_mb: Math.round(process.memoryUsage().rss / 1048576) };
+      reconnects: S.reconnects, last_error: S.lastError, push: { configured: !!(CFG.storeUrl && CFG.storeKey), ...S.push }, heartbeat: S.beat,
+      memory_mb: Math.round(process.memoryUsage().rss / 1048576) };
     res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body, null, 1));
   });
   srv.listen(CFG.port, '127.0.0.1');
@@ -317,23 +326,24 @@ function health() {
 
 async function main() {
   for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'WMS_LIVE_HMAC_SECRET']) if (!env(k)) { warn(`missing ${k} — exiting`); process.exit(78); }
-  log(`${VERSION} starting — window ${CFG.windowFrom}–${CFG.windowTo} IST Mon–Fri, pad ${CFG.pad}, ≤${CFG.perConn}/connection`);
+  log(`${VERSION} starting — market timings from the database; push to store: ${CFG.storeUrl && CFG.storeKey ? 'on' : 'off (not configured)'}`);
   const srv = health();
-  await record('event', { event: 'service_start', in_window: inWindow(), pad: CFG.pad });
   const loop = setInterval(() => { tick().catch((e) => { S.lastError = `tick: ${e.message}`; }); }, 20_000);
-  tick().catch((e) => { S.lastError = `tick: ${e.message}`; });
+  const pushLoop = setInterval(() => { push().catch(() => {}); }, CFG.pushMs);
+  const beatLoop = setInterval(() => { beat().catch(() => {}); }, CFG.beatMs);
+  tick().catch((e) => { S.lastError = `tick: ${e.message}`; }).finally(() => beat().catch(() => {}));
 
   let stopping = false;
   const shutdown = async (why) => {
     if (stopping) return; stopping = true;
-    clearInterval(loop);
+    clearInterval(loop); clearInterval(pushLoop); clearInterval(beatLoop);
     try { await Promise.race([stop(why), sleep(10_000)]); } catch { /* ignore */ }
     srv.close(); process.exit(0);
   };
   process.on('SIGTERM', () => shutdown('sigterm'));
   process.on('SIGINT', () => shutdown('sigint'));
   // Self-update: when the auto-deploy pulls a change to this service's own files, restart (systemd brings it back).
-  for (const f of ['service.js', 'lib/feed.js', 'lib/tally.js']) {
+  for (const f of ['service.js', 'lib/feed.js', 'lib/book.js']) {
     watchFile(join(HERE, f), { interval: 5000 }, (cur, prev) => {
       if (cur.mtimeMs !== prev.mtimeMs) { log(`${f} changed — restarting in 15s`); setTimeout(() => shutdown('self-update'), 15_000).unref(); }
     });
