@@ -229,7 +229,8 @@ if (MODE === 'test') runTest().catch((e) => { log('fatal', { err: e.message }); 
 // changes go to the master only through the signed function securities-mosl-sync. Skipped without settings (e.g. the
 // unit test), so the starter build still makes no call.
 let codes = null;
-if (CFG.supabaseUrl && CFG.hmacSecret && process.env.PG_HOST) {
+// A second copy started by hand for the order tests sets WMS_MOSL_CODES=off, so the refresh runs only in the installed service.
+if (CFG.supabaseUrl && CFG.hmacSecret && process.env.PG_HOST && process.env.WMS_MOSL_CODES !== 'off') {
   const mosl = require('./lib/mosl');
   const { callFn } = require('./lib/signed');
   const { CodesSync } = require('./lib/codes-sync');
