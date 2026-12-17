@@ -804,13 +804,173 @@ test('M2 only LIMIT and STOPLOSS are ever sent; never MARKET or SL-M; DAY, NORMA
   assert.throws(() => T.wireType(3), /never sent/);
 });
 
-test('M3 a CARRY row is refused before sending in this version (held by the service = B4)', async () => {
+// ─── B4 — CARRY held by the service (R3.6.3–3.6.5, R7.17.3/17.6, M22; MOSL Plan §5.2, D12) ───
+const carryLimit = (over = {}) => makeRow({ order_kind: 'LIMIT', rule_set: null, validity: 'CARRY', payload: { side: 'BUY', lots: 2, price: 190000 }, ...over });
+const rootReports = (h, id) => h.reports.filter((r) => r.row === id && r.status);
+
+test('C67a / D12 CARRY written while the market is open → sent at once as a day order', async () => {
   const h = setup();
-  const row = sellStop({ validity: 'CARRY' });
-  h.engine.handle(row); await h.advance(300);
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  assert.equal(h.calls('place').length, 1);
+  assert.equal(h.calls('place')[0].wire.orderduration, 'DAY');
+  assert.equal(h.statusOf(row.id), 'OPEN');
+});
+
+test('C67a CARRY written while the market is closed → held, nothing sent; the market opens → sent, same prices', async () => {
+  const h = setup(); h.market.open = false;
+  const row = carryLimit(); h.engine.handle(row); await h.advance(2000);
+  assert.equal(h.calls('place').length, 0, 'nothing sent while closed');
+  assert.equal(h.engine.orders.get(row.id).phase, 'held');
+  h.market.open = true; await h.advance(500);
+  assert.equal(h.calls('place').length, 1);
+  assert.equal(h.calls('place')[0].body.limitPrice, 190000);
+});
+
+test('C67 / R7.17.3 dropped at the close (market closed) → held again as a linked row, sent at the next open, fills → the order\'s own row ends FILLED', async () => {
+  const h = setup();
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  const id1 = h.engine.orders.get(row.id).brokerId;
+  h.market.open = false; h.broker.expire(id1); await h.advance(500);
+  assert.equal(h.replaced.length, 1); assert.equal(h.replaced[0].payload.lots, 2);
+  assert.ok(!rootReports(h, row.id).some((r) => ['CANCELLED', 'EXPIRED'].includes(r.status)), 'the order\'s own row is not ended');
+  assert.equal(h.calls('place').length, 1, 'not sent while closed');
+  h.market.open = true; await h.advance(500);
+  assert.equal(h.calls('place').length, 2, 'sent at the open');
+  h.quote(SYM, { bid: 189990, ask: 190000, last: 189995 }); await h.advance(500);
+  const child = h.replaced[0].id;
+  assert.equal(h.statusOf(child), 'FILLED');
+  const end = rootReports(h, row.id).pop();
+  assert.equal(end.status, 'FILLED'); assert.equal(end.filled_lots, 2);
+});
+
+test('C54 / R7.17.5 part filled, then dropped → only the unfilled lots held again; the order\'s own row ends FILLED with all lots', async () => {
+  const h = setup();
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  h.broker.b.partial = 1; h.broker.b.partialOnce = true;
+  h.quote(SYM, { bid: 189990, ask: 190000, last: 189995 }); await h.advance(500);
+  assert.equal(h.engine.orders.get(row.id).filled, 1);
+  h.quote(SYM, { bid: 191000, ask: 191010, last: 191005 });
+  h.market.open = false; h.broker.expire(h.engine.orders.get(row.id).brokerId); await h.advance(500);
+  assert.equal(h.replaced.length, 1); assert.equal(h.replaced[0].payload.lots, 1, 'unfilled lots only');
+  h.market.open = true; h.broker.b.noFills = false; await h.advance(500);
+  h.quote(SYM, { bid: 189990, ask: 189995, last: 189992 }); await h.advance(500);
+  const end = rootReports(h, row.id).pop();
+  assert.equal(end.status, 'FILLED'); assert.equal(end.filled_lots, 2);
+});
+
+test('R7.17.2 ended the same day with the market open → cancelled by you in the app: the order ends, nothing carried', async () => {
+  const h = setup();
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  h.broker.expire(h.engine.orders.get(row.id).brokerId); await h.advance(500);
+  assert.equal(h.replaced.length, 0);
+  assert.equal(h.statusOf(row.id), 'CANCELLED');
+});
+
+test('R7.17.3 market state unknown when it ends → treated as cancelled by you + 🔴 CARRY_DROP_UNSURE; not carried', async () => {
+  const h = setup();
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  h.market.open = null; h.broker.expire(h.engine.orders.get(row.id).brokerId); await h.advance(500);
+  assert.equal(h.replaced.length, 0);
+  assert.ok(h.alerts.some((a) => a.code === 'CARRY_DROP_UNSURE'));
+});
+
+test('§5.2.5 a modify while held → no MOSL call; sent with the new price at the open', async () => {
+  const h = setup(); h.market.open = false;
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  h.engine.handle({ id: 'mh1', action: 'modify', parent_command_id: row.id, root_command_id: row.id, order_kind: 'LIMIT', validity: 'CARRY', payload: { price: 189500 } });
+  await h.advance(500);
+  assert.equal(h.calls('modify').length, 0);
+  assert.equal(h.reports.find((r) => r.row === 'mh1').status, 'DONE');
+  h.market.open = true; await h.advance(500);
+  assert.equal(h.calls('place')[0].body.limitPrice, 189500);
+});
+
+test('§5.2.5 a cancel while held → no MOSL call; the order ends CANCELLED', async () => {
+  const h = setup(); h.market.open = false;
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  h.engine.handle({ id: 'ch1', action: 'cancel', parent_command_id: row.id, root_command_id: row.id, validity: 'CARRY', payload: {} });
+  await h.advance(500);
+  assert.equal(h.calls('cancel').length, 0); assert.equal(h.calls('place').length, 0);
+  assert.equal(h.statusOf(row.id), 'CANCELLED');
+  h.market.open = true; await h.advance(500);
+  assert.equal(h.calls('place').length, 0, 'never sent');
+});
+
+test('§5.2.5 a modify after a carry goes to the live copy; the next session keeps the new price', async () => {
+  const h = setup();
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  h.market.open = false; h.broker.expire(h.engine.orders.get(row.id).brokerId); await h.advance(500);
+  h.engine.handle({ id: 'mh2', action: 'modify', parent_command_id: row.id, root_command_id: row.id, order_kind: 'LIMIT', validity: 'CARRY', payload: { price: 189000 } });
+  await h.advance(500);
+  h.market.open = true; await h.advance(500);
+  assert.equal(h.calls('place')[1].body.limitPrice, 189000);
+});
+
+test('R7.17.4 learned late: a resting CARRY order from an earlier day, gone from today\'s book → carried to this session', async () => {
+  const h = setup();
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  const o = h.engine.orders.get(row.id);
+  h.broker.orders.delete(o.brokerId);                       // MOSL dropped it overnight and sent nothing
+  h.clock.t += 24 * 3600e3; await h.advance(1000);         // next day, market open
+  assert.equal(h.replaced.length, 1);
+  assert.equal(h.calls('place').length, 2, 'placed again this session');
+});
+
+test('C59 held CARRY MARKET + trigger, the open is already past the trigger → sent at the open, held gap_wait_s, then the chase', async () => {
+  const start = Date.parse('2026-12-07T03:29:00Z');           // 08:59 IST, market closed
+  const h = setup({ start, openAt: Date.parse('2026-12-07T03:30:00Z') });
+  h.market.open = false; h.broker.b.noFills = true;
+  const row = makeRow({ validity: 'CARRY', payload: { side: 'SELL', lots: 1, trigger: 200000 } });
+  h.engine.handle(row); await h.advance(500);
   assert.equal(h.calls('place').length, 0);
-  assert.equal(h.reports[0].status, 'REJECTED'); assert.match(h.reports[0].error, /CARRY_NOT_YET/);
-  assert.equal(h.engine.orders.size, 0);
+  h.clock.t = Date.parse('2026-12-07T03:30:00Z'); h.market.open = true;
+  h.quote(SYM, { bid: 199000, ask: 199010, last: 199005 });    // opened below the SELL stop
+  await h.advance(1000);
+  assert.equal(h.calls('place').length, 1);
+  assert.equal(h.engine.orders.get(row.id).phase, 'gap', 'opening-gap hold (R4.6)');
+  await h.advance(61000);
+  assert.ok(['stage2', 'held'].includes(h.engine.orders.get(row.id).phase) || h.calls('modify').length > 0, 'chase after the hold');
+});
+
+test('C67 / R9.3 restart: a held CARRY row (no MOSL number) is rebuilt as held and sent at the open', async () => {
+  const h = setup(); h.market.open = false;
+  const row = carryLimit({ status: 'claimed', created_at: '2026-12-06T18:00:00Z' });
+  await h.engine.recover([row], 'acct1'); await h.advance(500);
+  assert.equal(h.calls('place').length, 0);
+  h.market.open = true; await h.advance(500);
+  assert.equal(h.calls('place').length, 1);
+});
+
+test('C67 / R9.3 restart: root carried + linked row held → the linked row is the live copy; a modify goes to it', async () => {
+  const h = setup(); h.market.open = false;
+  const root = carryLimit({ status: 'placed', broker_order_id: 'OLD1', placed_at: '2026-12-06T04:00:00Z', created_at: '2026-12-06T04:00:00Z' });
+  const child = { ...root, id: `${root.id}:c`, broker_tag: 'W00000CHLD', parent_command_id: root.id, root_command_id: root.id,
+    status: 'claimed', broker_order_id: null, placed_at: null, created_at: '2026-12-06T18:30:00Z', payload: { ...root.payload, lots: 2 } };
+  await h.engine.recover([root, child], 'acct1'); await h.advance(300);
+  h.engine.handle({ id: 'mr1', action: 'modify', parent_command_id: root.id, root_command_id: root.id, order_kind: 'LIMIT', validity: 'CARRY', payload: { price: 188000 } });
+  await h.advance(300);
+  h.market.open = true; await h.advance(500);
+  assert.equal(h.calls('place').length, 1);
+  assert.equal(h.calls('place')[0].body.orderTag, 'W00000CHLD');
+  assert.equal(h.calls('place')[0].body.limitPrice, 188000);
+});
+
+test('R7.17.4 / R9.3 restart: a CARRY order sent on an earlier day and gone from MOSL\'s book → carried to this session', async () => {
+  const h = setup();
+  const root = carryLimit({ status: 'placed', broker_order_id: 'GONE1', placed_at: '2026-12-06T04:00:00Z', created_at: '2026-12-06T04:00:00Z' });
+  await h.engine.recover([root], 'acct1'); await h.advance(500);
+  assert.equal(h.replaced.length, 1);
+  assert.equal(h.calls('place').length, 1, 'placed again (market open)');
+});
+
+test('Placement rule 3.2 a CARRY MARKET without a trigger is refused; a two-leg CARRY is refused', async () => {
+  const h = setup();
+  const r1 = makeRow({ validity: 'CARRY', payload: { side: 'SELL', lots: 1 } }); h.engine.handle(r1);
+  const r2 = carryLimit({ payload: { side: 'BUY', lots: 1, price: 190000, second_leg: { price: 210000 } } }); h.engine.handle(r2);
+  await h.advance(300);
+  assert.equal(h.calls('place').length, 0);
+  assert.match(h.reports.find((r) => r.row === r1.id).error, /CARRY_MARKET_NO_TRIGGER/);
+  assert.match(h.reports.find((r) => r.row === r2.id).error, /CARRY_TWO_LEG/);
 });
 
 test('M5 a stop whose trigger has already passed: MOSL accepts it as a plain limit → sent once, wait_s, then chase', async () => {

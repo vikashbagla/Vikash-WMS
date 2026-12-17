@@ -2,8 +2,8 @@
 //
 // Its own copy of wms-fyers' engine (10-Dec-2026; MOSL Plan D3: each service keeps its own code and is held
 // to the Rulebook by the same scenarios). Differences from wms-fyers, all from the MOSL register (§7.2):
-//   • no GTT: MOSL has no carry-over on MCX (M3). A CARRY row is refused before sending in this version;
-//     CARRY held by the service and placed again at each open comes with B4 (MOSL Plan 3.4, R3.6.3).
+//   • no GTT: MOSL has no carry-over on MCX (M3). A CARRY order is held by the service and sent as a day order
+//     at each session (B4, 17-Dec — MOSL Plan §5.2, Rulebook R3.6.3–3.6.5, R7.17.6, M22): see "CARRY" below.
 //   • no broker-created orders (M21), so no fired rows and no R7.16 hold; two-leg CARRY likewise refused.
 //   • a passed stop is accepted by MOSL and becomes a plain limit (M5) — no "trigger passed" refusal path.
 //   • quantity: F&O and MCX in lots, equity in shares (M16) — translate-mosl.js.
@@ -13,6 +13,12 @@
 
 const C = require('./chase');
 const T = require('./translate-mosl');
+
+/** Placement rule 1.7 for a held order's change (the database checks the row; this keeps the held copy valid). */
+function limitCheck(side, limit, trigger) {
+  if (limit == null || trigger == null) return;
+  T.limitBeyondTrigger(side, Number(limit), Number(trigger));
+}
 
 const RANK = { PENDING: 0, OPEN: 1, PARTIAL: 2, FILLED: 9, CANCELLED: 9, REJECTED: 9, EXPIRED: 9 };
 const FINAL = new Set(['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED']);
@@ -69,9 +75,7 @@ class Engine {
     const side = T.sideOf(p);
     const lots = Number(p.lots ?? p.qty);
     T.brokerQty(lots, row.contract);            // refuses non-whole lots before anything else (C14)
-    if (row.validity === 'CARRY') {             // M3: no carry-over at MOSL; B4 (held by the service) not built yet
-      throw new T.RefuseBeforeSend('CARRY_NOT_YET', 'CARRY at MOSL is held by the service (MOSL Plan B4) — not in this version');
-    }
+    if (row.validity === 'CARRY') return this._placeCarry(row, side, lots);   // B4 (R3.6.3)
     const o = this._newOrder(row, side, lots);
     if (p.second_leg) return this._placeTwoLeg(o);
 
@@ -203,10 +207,148 @@ class Engine {
     return this._send(o, { limit: o.limit, trigger: o.trigger });
   }
 
+
+  // ───────────────────────────── CARRY — held by the service (B4) ─────────────────────────────
+  // MOSL keeps nothing overnight on MCX (M3). Rulebook R3.6.3–3.6.5, R7.17.3/17.6, M22; MOSL Plan §5.2, D12.
+  //   • written while the market is open → sent at once as a day order; while closed → held (row stays claimed,
+  //     no MOSL order number) and sent when the contract's session opens (calendar from the gate).
+  //   • MOSL ends it unfilled: while the market is closed or on a later day → dropped at the close → the unfilled
+  //     lots are held again as a new linked row (gate `replace`), the order's own row stays working; the same day
+  //     with the market open → cancelled by you in the app → the order ends; state unknown → treated as yours + 🔴.
+  //   • the order's own row (the root) takes the end of the last linked row; changes from WMS follow the chain.
+
+  async _placeCarry(row, side, lots) {
+    const p = row.payload || {};
+    if (p.second_leg) throw new T.RefuseBeforeSend('CARRY_TWO_LEG', 'a two-leg CARRY order is not offered on MOSL (R4.7, M14)');
+    if (row.order_kind === 'MARKET' && p.trigger == null && !p.stopPrice) {
+      throw new T.RefuseBeforeSend('CARRY_MARKET_NO_TRIGGER', 'a CARRY MARKET order needs a trigger (Placement rule 3.2)');
+    }
+    const o = this._newOrder(row, side, lots);
+    o.carry = true; o.root = o; o.rootLots = lots; o.chainFilled = 0; o.chainCost = 0;
+    return this._carryStart(o);
+  }
+
+  /** Send now if the contract's market is open; otherwise hold until it opens (D12). */
+  async _carryStart(o) {
+    const open = this._marketOpen(o);
+    if (open === true) return this._carrySend(o);
+    o.phase = 'held';
+    this._logMove(o, 'held', null, open === false ? 'market closed — held for the next session' : 'market state unknown — held until it opens');
+    this.log('carry_held', { row: o.row.id, lots: o.lots });
+    return null;
+  }
+
+  async _carrySend(o) {
+    if (o.sending) return null;
+    o.sending = true;
+    try {
+      if (typeof this.ensureSession === 'function') await this.ensureSession(o.account);   // the day's MOSL login (R10.4)
+      o.sentDay = this._istDay(this.clock.now());
+      o.phase = 'sent'; o.arrivedAt = this.clock.now();
+      this._logMove(o, 'session', null, 'sent for this session');
+      return await this._placeSimple(o);
+    } catch (e) {
+      if (e instanceof T.RefuseBeforeSend) {
+        o.status = 'REJECTED'; o.phase = 'done';
+        await this._report(o.row, { status: 'REJECTED', error: `${e.code}: ${e.message}`, refused_before_send: true });
+        return this._carryEnd(o);
+      }
+      o.phase = 'held';                                    // could not send (no session yet …): try again next tick
+      this.log('carry_send_failed', { row: o.row.id, err: String(e && e.message) });
+      return null;
+    } finally { o.sending = false; }
+  }
+
+  _istDay(ms) { return new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10); }
+
+  /** true / false / null (not known) for the order's contract, from the market calendar (sessions.isOpen). */
+  _marketOpen(o) {
+    const c = o.row.contract || {};
+    if (typeof this.sessions.isOpen !== 'function') return true;
+    const v = this.sessions.isOpen(c.exchange, c.segment, this.clock.now());
+    return v === true ? true : v === false ? false : null;
+  }
+
+  /** The broker order of a CARRY order ended unfilled (or part filled): dropped at the close, or cancelled by you? */
+  _carryEnded(o, status) {
+    if (o.cancelRequested) return false;                   // our own cancel: the normal path
+    const now = this.clock.now();
+    const later = o.sentDay && this._istDay(now) > o.sentDay;
+    const open = this._marketOpen(o);
+    if (later || open === false) { this._carryDropped(o, status); return true; }   // R7.17.3: dropped at the close
+    if (open === null) this._alert('CARRY_DROP_UNSURE', o, 'A held CARRY order ended and the market state is not known — treated as cancelled by you; not placed again (R7.17.3)');
+    return false;                                          // same day, market open → cancelled by you (R7.17.2)
+  }
+
+  async _carryDropped(o, status) {
+    if (o.dropped) return;
+    o.dropped = true; o.phase = 'carried'; o.managed = false;
+    this._unwatch(o);
+    const root = o.root;
+    root.chainFilled += o.filled; root.chainCost += (o.avg || 0) * o.filled;
+    const left = root.rootLots - root.chainFilled;
+    this._logMove(o, 'dropped', o.limit, `dropped by MOSL at the close (${status}) — ${left} lot(s) held for the next session`);
+    if (o !== root) {                                      // a linked row ends with what it filled (as Fyers R7.17.5)
+      await this._report(o.row, { status: 'EXPIRED', filled_lots: o.filled, avg_price: o.avg, note: 'dropped at the close — carried to the next session' });
+    }
+    if (o.kind === 'MARKET' && o.log.length) this.reporter.result(o.row, { chase_log: o.log.slice() });
+    if (left <= 0) return this._carryEnd(o);
+    let nrow;
+    try { nrow = await this.reporter.replace(root.row, left); }
+    catch (e) { nrow = null; this.log('carry_replace_failed', { row: root.row.id, err: String(e && e.message) }); }
+    if (!nrow) return this._alert('CARRY_REARM_REFUSED', o, 'A held CARRY order was dropped at the close and could not be recorded for the next session — not placed again');
+    const n = this._newOrder({ ...nrow, contract: root.row.contract, rule_set: root.row.rule_set, account_id: root.account,
+      payload: { ...root.row.payload, ...this._heldChanges(root), lots: left } }, root.side, left);
+    n.carry = true; n.root = root; root.current = n;
+    return this._carryStart(n);
+  }
+
+  /** Values changed by WMS while the order was carried (modify on the chain) — applied to the next session's copy. */
+  _heldChanges(root) {
+    const c = {};
+    if (root.carryLimit != null) c.price = root.carryLimit;
+    if (root.carryTrigger != null) c.trigger = root.carryTrigger;
+    return c;
+  }
+
+  /** The chain has ended (filled, cancelled by you or by WMS, refused): the order's own row takes that end. */
+  async _carryEnd(o) {
+    const root = o.root || o;
+    if (root.carryEnded) return;
+    root.carryEnded = true;
+    if (o === root) return;                                // the root's own report already says it
+    const filled = root.chainFilled + (o.dropped ? 0 : o.filled);
+    const cost = root.chainCost + (o.dropped ? 0 : (o.avg || 0) * o.filled);
+    const status = filled >= root.rootLots ? 'FILLED' : o.status;
+    root.status = status;
+    await this._report(root.row, { status, filled_lots: filled, avg_price: filled ? cost / filled : null,
+      note: `ended with linked order ${o.row.id}` });
+  }
+
+  /** Every tick: send held orders whose market has opened; catch a resting order left from an earlier day. */
+  async _carryTick(now) {
+    const today = this._istDay(now);
+    for (const o of [...this.orders.values()]) {
+      if (!o.carry || o.dropped || FINAL.has(o.status)) continue;
+      if (o.phase === 'held' && !o.sending && this._marketOpen(o) === true) await this._carrySend(o);
+      else if (o.brokerId && o.sentDay && o.sentDay < today && !o.dayChecked) {
+        o.dayChecked = true;                               // R7.17.4: learned late — read MOSL's book once
+        await this._refresh(o);
+        if (!FINAL.has(o.status) && !o.dropped) {
+          const book = await this._call(() => this.broker.orderBook(o.account));
+          const there = book.ok && (book.orders || []).some((y) => y.id === o.brokerId && !FINAL.has(T.statusOf(y.status, y.filledQty, y.qty)));
+          if (!there) await this._carryDropped(o, 'not in today\'s book');
+        }
+      }
+    }
+  }
+
   // ───────────────────────────── modify / cancel ─────────────────────────────
 
   _target(row) {
-    const o = this.orders.get(row.parent_command_id) || this.orders.get(row.root_command_id);
+    let o = this.orders.get(row.parent_command_id) || this.orders.get(row.root_command_id);
+    while (o && o.carry && o.root && o.root.current && o !== o.root.current && o.dropped) o = o.root.current;   // B4: the live copy
+    if (o && o.carry && o === o.root && o.current) o = o.current;
     return o || null;
   }
 
@@ -221,6 +363,7 @@ class Engine {
       return this._report(row, { status: o.status, note: `order already ${o.status.toLowerCase()}` });
     }
     const p = row.payload || {};
+    if (o.carry && o.phase === 'held') return this._modifyHeld(o, row, p);   // B4: nothing at MOSL yet
     const ch = {};
     if (p.trigger != null) ch.trigger = Number(p.trigger);
     if (p.price != null) ch.limit = Number(p.price);
@@ -249,6 +392,7 @@ class Engine {
         if (o.phase === 'held') o.phase = 'stage2';
       }
       this._logMove(o, 'modify', o.limit, r.ok ? 'ok' : 'no fields changed');
+      if (o.carry) this._carryRemember(o, ch);                // B4: the next session's copy uses the new values
       return this._report(row, { status: 'DONE', broker_order_id: o.brokerId, note: r.ok ? 'modified' : 'no fields changed', broker_response: r.raw });
     }
     if (r.code === 'ALREADY_FILLED') { await this._refresh(o); return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg }); }
@@ -258,6 +402,25 @@ class Engine {
     return this._alert('MODIFY_REFUSED', o, `Modify refused: ${r.message}`);
   }
 
+  /** B4: a change for a held order (nothing at MOSL) is applied to the held copy (§5.2 point 5). */
+  async _modifyHeld(o, row, p) {
+    const pay = { ...o.row.payload };
+    if (p.price != null && o.kind === 'LIMIT') pay.price = Number(p.price);
+    if (p.trigger != null) { pay.trigger = Number(p.trigger); o.trigger = Number(p.trigger); }
+    if (p.lots != null) { T.brokerQty(Number(p.lots), o.row.contract); pay.lots = Number(p.lots); o.lots = Number(p.lots); }
+    limitCheck(o.side, o.kind === 'LIMIT' ? pay.price : null, pay.trigger);
+    o.row = { ...o.row, payload: pay };
+    this._carryRemember(o, { limit: o.kind === 'LIMIT' ? pay.price : null, trigger: p.trigger != null ? Number(p.trigger) : null });
+    this._logMove(o, 'modify', null, 'applied to the held order');
+    return this._report(row, { status: 'DONE', note: 'applied to the held order — sent with these values at the next open' });
+  }
+
+  _carryRemember(o, ch) {
+    const root = o.root || o;
+    if (o.kind === 'LIMIT' && ch.limit != null) root.carryLimit = Number(ch.limit);
+    if (ch.trigger != null) root.carryTrigger = Number(ch.trigger);
+  }
+
   async _cancel(row) {
     const o = this._target(row);
     if (!o) throw new T.RefuseBeforeSend('NO_ORDER', 'order to cancel is not managed by this service');
@@ -265,6 +428,12 @@ class Engine {
       return this._report(row, { status: 'DONE', note: `already ${o.status.toLowerCase()}` });
     }
     if (o.status === 'FILLED') return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg });
+    if (o.carry && o.phase === 'held') {                     // B4: nothing at MOSL — the held copy ends
+      o.status = 'CANCELLED'; o.phase = 'done';
+      await this._report(row, { status: 'DONE', note: 'held order cancelled — nothing was at MOSL' });
+      await this._report(o.row, { status: 'CANCELLED', note: 'cancelled while held' });
+      return this._carryEnd(o);
+    }
     await this._waitChangeGap(o);
     await this.pacer.acquire(o.account, false);
     o.lastChangeAt = this.clock.now();
@@ -324,6 +493,7 @@ class Engine {
       if (u.source === 'rest') this.restFillCount.set(o.account, (this.restFillCount.get(o.account) || 0) + 1);
       if (o.trigger != null && !o.triggered) this._triggered(o, 'first fill');   // R4.5
     }
+    if (o.carry && (status === 'CANCELLED' || status === 'EXPIRED') && o.filled < o.lots && this._carryEnded(o, status)) return;   // B4
     this._advance(o, status);
     if (o.status !== before.status || o.filled !== before.filled) {   // only real changes (R7.9, C80)
       this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
@@ -332,6 +502,7 @@ class Engine {
     if (o.status === 'FILLED' && o.other && !FINAL.has(o.other.status)) this._cancelOther(o);
     if (o.status === 'FILLED' && o.other && o.other.status === 'FILLED') this._alert('BOTH_LEGS', o, 'Both legs of a two-leg order filled — no corrective order sent');  // C37
     if (FINAL.has(o.status)) this._endChase(o, o.status.toLowerCase());
+    if (o.carry && FINAL.has(o.status)) this._carryEnd(o);
   }
 
   /** A day order edited in the MOSL app (C26, extended 07-Dec): price, trigger or quantity. Management
@@ -484,6 +655,7 @@ class Engine {
   async tick() {
     const now = this.clock.now();
     this.pacer.pump();
+    await this._carryTick(now);                                       // B4
     for (const o of this.orders.values()) {
       if (o.managed === false || FINAL.has(o.status) || o.kind !== 'MARKET' || o.busy) continue;
       if (o.phase === 'gap' && now >= o.gapUntil) {                  // R4.6.3: straight to stage 2
@@ -624,7 +796,9 @@ class Engine {
   async recover(rows, account) {
     const book = await this._call(() => this.broker.orderBook(account));
     const orders = book.ok ? book.orders : [];
-    for (const row of rows) {
+    const carryRows = rows.filter((r) => r.validity === 'CARRY');
+    if (carryRows.length) await this._recoverCarry(carryRows, orders);
+    for (const row of rows.filter((r) => r.validity !== 'CARRY')) {
       const p = row.payload || {};
       const o = this._newOrder(row, T.sideOf(p), Number(p.lots ?? p.qty));
       const mine = (y) => y.tag === row.broker_tag || (row.broker_order_id && y.id === row.broker_order_id);
@@ -651,6 +825,45 @@ class Engine {
         if (touched) { o.triggered = true; o.phase = 'stage2'; o.nextMoveAt = this.clock.now(); }
         else o.phase = 'resting';
       }
+    }
+  }
+
+  /** B4 restart (R9.3): held orders rebuilt from the queue (no MOSL number yet); a resting one from MOSL's book;
+   *  one sent on an earlier day and gone from the book → carried to this session (R7.17.4). One chain per root. */
+  async _recoverCarry(rows, orders) {
+    const chains = new Map();
+    for (const r of rows) { const k = r.root_command_id || r.id; if (!chains.has(k)) chains.set(k, []); chains.get(k).push(r); }
+    for (const [rootId, list] of chains) {
+      list.sort((x, y) => String(x.created_at || '').localeCompare(String(y.created_at || '')));
+      const rootRow = list.find((r) => r.id === rootId) || list[0];
+      const active = list[list.length - 1];
+      const rp = rootRow.payload || {};
+      const root = this._newOrder(rootRow, T.sideOf(rp), Number(rp.lots ?? rp.qty));
+      root.carry = true; root.root = root; root.rootLots = root.lots;
+      const ap = active.payload || {};
+      const activeLots = Number(ap.lots ?? ap.qty);
+      root.chainFilled = Math.max(0, root.rootLots - activeLots); root.chainCost = (Number(rootRow.avg_fill_price) || 0) * root.chainFilled;
+      let o = root;
+      if (active !== rootRow) {
+        root.dropped = true; root.phase = 'carried'; root.managed = false;
+        o = this._newOrder({ ...active, contract: active.contract || rootRow.contract, rule_set: active.rule_set || rootRow.rule_set }, root.side, activeLots);
+        o.carry = true; o.root = root; root.current = o;
+      }
+      if (!active.broker_order_id) { await this._carryStart(o); this.log('recovered_held', { row: o.row.id }); continue; }
+      o.sentDay = active.placed_at ? this._istDay(Date.parse(active.placed_at)) : null;
+      const x = orders.find((y) => y.id === active.broker_order_id || y.tag === active.broker_tag);
+      const live = x && !FINAL.has(T.statusOf(x.status, x.filledQty, x.qty));
+      if (!live) {
+        o.brokerId = active.broker_order_id; o.filled = Number(active.filled_qty) || 0; o.status = 'OPEN';
+        if (x) { this.byBrokerId.set(x.id, o); this._apply(o, { ...x, source: 'rest' }); }   // ended: the time rule decides
+        else await this._carryDropped(o, 'not in today\'s book');
+        continue;
+      }
+      o.brokerId = x.id; this.byBrokerId.set(x.id, o);
+      o.limit = Number(x.limitPrice); o.status = 'OPEN';
+      o.ftype = Number(x.type) || (Number(x.stopPrice || 0) ? T.TYPE.STOP_LIMIT : T.TYPE.LIMIT);
+      this._apply(o, { ...x, source: 'rest' });
+      if (o.kind === 'MARKET' && !FINAL.has(o.status)) { o.start = o.trigger; this._watch(o); o.phase = 'resting'; }
     }
   }
 

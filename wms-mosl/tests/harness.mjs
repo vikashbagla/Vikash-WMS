@@ -50,7 +50,9 @@ export function setup({ start = Date.parse('2026-12-07T04:00:00Z'), openAt } = {
     nudgeImport(account, id) { nudges.push({ account, id }); },
   };
   const prices = { subscribe(s) { subs.add(s); subLog.push(['sub', s]); }, unsubscribe(s) { subs.delete(s); subLog.push(['unsub', s]); } };
-  const sessions = { openAt: () => (openAt != null ? openAt : Date.parse('2026-12-07T03:30:00Z')) };   // 09:00 IST
+  const market = { open: true };                                                       // B4: the calendar's answer (true / false / null)
+  const sessions = { openAt: () => (openAt != null ? openAt : Date.parse('2026-12-07T03:30:00Z')),   // 09:00 IST
+    isOpen: () => market.open };
   const pacerAlerts = [];
   const pacer = new Pacer({ clock, onHigh: (a, k) => pacerAlerts.push({ a, k }) });
   let engine;
@@ -70,7 +72,7 @@ export function setup({ start = Date.parse('2026-12-07T04:00:00Z'), openAt } = {
     }
   }
   return {
-    clock, engine, broker, reports, alerts, snapshots, fired, replaced, nudges, subs, subLog, pacer, pacerAlerts,
+    market, clock, engine, broker, reports, alerts, snapshots, fired, replaced, nudges, subs, subLog, pacer, pacerAlerts,
     quote, advance, failReports: (n) => { failReports = n; },
     calls: (k) => broker.calls.filter((c) => c.kind === k),
     statusOf: (id) => engine.orders.get(id)?.status,

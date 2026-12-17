@@ -7,6 +7,9 @@
 //                    in this mode. Needs the test gate to hand out MOSL rows (MOSL Plan 2.1.1 — not yet).
 //   live           — not in this version (B3 / B5, with your OK).
 //
+// 0.4.0 (17-Dec-2026, MOSL Plan 3.4 / §5.2, B4): CARRY orders held by the service — sent at once when the market is open
+// (D12), held and sent at the session's open otherwise, carried after a drop at the close, rebuilt on restart; the
+// calendar comes from the gate (op `market`, migration 217).
 // 0.3.1 (17-Dec-2026, MOSL Plan 3.2.3 / §5.1): the weekly MOSL code refresh (lib/codes-sync.js) — Saturday 10:30 IST and the
 // Master Data "MOSL Sync" button; read-only towards MOSL; changes written only through securities-mosl-sync.
 // 0.3.0 (10-Dec-2026, MOSL Plan 2.1.1): the order part — engine, chase, pacing, the MOSL adapter (orders, books, order +
@@ -103,15 +106,38 @@ async function runTest() {
   const contracts = new MoslContracts({ post: mosl.post, log, ctx: async () => { if (!anyCtx) throw new Error('no MOSL session yet'); return anyCtx; } });
   const lazyPrices = { subscribe: (s) => prices && prices.subscribe(s), unsubscribe: (s) => prices && prices.unsubscribe(s) };
   const opens = new Map();
+  // B4 (17-Dec, MOSL Plan §5.2): the market calendar from the gate (op `market`, migration 217) — when a held CARRY
+  // order's session opens, and whether a dropped order ended with the market closed (R7.17.3). Cached per exchange +
+  // segment, refreshed every minute; unknown (no answer yet, or a stale one) → null, and the engine then holds / alerts.
+  const market = new Map();                                // 'MCX|COMM' → { at, v }
+  async function refreshMarket(exchange, segment) {
+    const k = `${exchange}|${segment}`;
+    try {
+      const v = await gate.call('market', { exchange, segment });
+      market.set(k, { at: Date.now(), v });
+      if (v && v.open_at) opens.set(exchange, Date.parse(v.open_at));
+    } catch (e) { log('market_read_failed', { k, err: e.message }); }
+  }
+  setInterval(() => { for (const k of market.keys()) { const [e, g] = k.split('|'); refreshMarket(e, g); } }, 60000);
   const sessionsHours = {
     openAt(exchange, nowMs) {
       const k = opens.get(exchange); if (k && istDay(k) === istDay(nowMs)) return k;
       return Date.parse(`${istDay(nowMs)}T${exchange === 'MCX' ? '09:00' : '09:15'}:00+05:30`);
     },
+    isOpen(exchange, segment, nowMs) {
+      const k = `${exchange}|${segment}`;
+      const c = market.get(k);
+      if (!c) { market.set(k, { at: 0, v: null }); refreshMarket(exchange, segment); return null; }
+      const v = c.v;
+      if (!v || !v.known || v.day !== istDay(nowMs) || nowMs - c.at > 5 * 60000) return null;
+      if (!v.trading_day) return false;
+      return nowMs >= Date.parse(v.open_at) && nowMs <= Date.parse(v.close_at);
+    },
   };
 
   engine = new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions: sessionsHours,
     priceFeedUp: () => !!(prices && prices.connected), foreignOrders: 'ignore', bandWaitMs: 2000, log,
+    ensureSession: (account) => session(account),           // B4: a held order is sent on the day's MOSL login (R10.4)
     pacer: new Pacer({ clock: realClock, perSec: 4, perMin: 100,
       onHigh: (a, k) => gate.call('alert', { event: { code: 'RATE_HIGH', account: a, text: `MOSL order calls above 80% of the budget (${k.sec}/s, ${k.min}/min)` } }).catch(() => {}) }) });
 
@@ -144,6 +170,7 @@ async function runTest() {
   // restart recovery (R9.3): working test orders rebuilt from the test queue + MOSL's book
   try {
     const w = await gate.working('mosl');
+    const bySet = new Map(((w && w.rule_sets) || []).map((x) => [`${x.name}#${x.version}`, x]));   // B4: rule sets for MARKET rows
     const byAcct = new Map();
     for (const r of (Array.isArray(w) ? w : (w.rows || []))) { if (!byAcct.has(r.iba_id)) byAcct.set(r.iba_id, []); byAcct.get(r.iba_id).push(r); }
     for (const [account, list] of byAcct) {
@@ -151,7 +178,8 @@ async function runTest() {
       const rows = [];
       for (const r of list) {
         const k = await contracts.get(r.broker_symbol);
-        if (k) rows.push({ ...r, account_id: account, contract: { exchange: k.exchange, segment: k.segment, wireExchange: k.wireExchange, token: k.token, lot_size: 1, tick: k.tick } });
+        if (k) rows.push({ ...r, account_id: account, rule_set: r.chase_rule_set ? bySet.get(`${r.chase_rule_set}#${r.chase_rule_version}`) || null : null,
+          contract: { exchange: k.exchange, segment: k.segment, wireExchange: k.wireExchange, token: k.token, lot_size: 1, tick: k.tick } });
       }
       await engine.recover(rows, account);
       log('recovered', { account: account.slice(0, 8), orders: rows.length });
