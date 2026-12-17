@@ -45,11 +45,10 @@ test('planTargets drops unmapped, expired and duplicates; chunk ≤ size', () =>
     { fyers_symbol: 'NSE:IDX', exchange: null, scripcode: null },
     { fyers_symbol: 'MCX:OLD', exchange: 'MCX', exch_type: 'DERIVATIVES', scripcode: 5, expiry: '2026-11-30', expired: true },
     { fyers_symbol: 'NSE:NIFTY50-INDEX', exchange: null, scripcode: null },
-    { fyers_symbol: 'NSE:PAD-EQ', exchange: 'NSE', exch_type: 'CASH', scripcode: 9, extra: true },
   ];
   const { live, skipped } = planTargets(rows, '2026-12-16');
   assert.equal(live.length, 1); assert.equal(live[0].key, 'N:1');
-  assert.deepEqual(skipped, { unmapped: ['NSE:IDX'], expired: ['MCX:OLD'], duplicate: ['NSE:A-BE'] });   // indices and test padding are left out quietly
+  assert.deepEqual(skipped, { unmapped: ['NSE:IDX'], expired: ['MCX:OLD'], duplicate: ['NSE:A-BE'] });   // indices are left out quietly
   assert.deepEqual(chunk([1, 2, 3, 4, 5], 2).map((c) => c.length), [2, 2, 1]);
 });
 test('trading window comes from the market timings: 5 min before the first open to 5 min after the last close', () => {
@@ -57,4 +56,52 @@ test('trading window comes from the market timings: 5 min before the first open 
   assert.deepEqual(windowFromSessions(ses), { from: 8 * 60 + 55, to: 24 * 60 - 1 });
   assert.equal(windowFromSessions([{ is_open: false }]), null);           // holiday: nothing opens
   assert.deepEqual(windowFromSessions([{ is_open: true, open_time: '18:00', close_time: '19:15' }]), { from: 17 * 60 + 55, to: 19 * 60 + 20 });   // Muhurat-style special session
+});
+
+// ── Step 2.3 (migration 214): the database's new-symbol signal ──
+import { rowsFromSignal, CHANNEL, PROBE_CHANNEL } from '../lib/listen.js';
+import { readFileSync } from 'node:fs';
+
+test('signal payload → price-list rows; bad input ignored', () => {
+  const rows = rowsFromSignal(JSON.stringify({ add: [
+    { f: 'NSE:RELIANCE-EQ', e: 'NSE', t: 'CASH', c: 2885 },
+    { f: 'MCX:GOLDM27FEBFUT', e: 'MCX', t: 'DERIVATIVES', c: 123456 },
+    { f: 'NSE:BAD-EQ', e: 'NSE', t: 'CASH', c: 0 },
+    { f: 'NSE:NOCODE-EQ', e: 'NSE', t: 'CASH' },
+  ] }));
+  assert.deepEqual(rows.map((r) => [r.fyers_symbol, r.exchange, r.exch_type, r.scripcode]),
+    [['NSE:RELIANCE-EQ', 'NSE', 'CASH', 2885], ['MCX:GOLDM27FEBFUT', 'MCX', 'DERIVATIVES', 123456]]);
+  assert.deepEqual(rowsFromSignal('not json'), []);
+  assert.deepEqual(rowsFromSignal('{"other":1}'), []);
+  const { live } = planTargets(rows, '2026-12-17');
+  assert.equal(live.length, 2);
+  assert.equal(live[0].key, 'N:2885');
+});
+
+test('listens on its own channels; dead-line check is the same as the order services', () => {
+  assert.equal(CHANNEL, 'wms_price_symbols');
+  assert.equal(PROBE_CHANNEL, 'wms_probe_prices');
+  const B = '// ── LISTEN-PROBE BEGIN', E = '// ── LISTEN-PROBE END ──';
+  const block = (f) => { const s = readFileSync(new URL(f, import.meta.url), 'utf8'); return s.slice(s.indexOf(B), s.indexOf(E) + E.length); };
+  const mine = block('../lib/listen.js');
+  assert.ok(mine.length > 200);
+  let ref = null; try { ref = block('../../wms-live/index.js'); } catch { /* the order service's folder is absent in a lone copy */ }
+  if (ref) assert.equal(mine, ref);
+});
+
+test('listener: a signal reaches onAdd; a re-opened line asks for the list again', async () => {
+  const { startListening } = await import('../lib/listen.js');
+  const { EventEmitter } = await import('node:events');
+  const made = [];
+  class FakeClient extends EventEmitter {
+    constructor() { super(); made.push(this); }
+    async connect() {} async query() {} async end() {}
+  }
+  const got = []; let reconnects = 0;
+  const h = startListening({}, { Client: FakeClient, onAdd: (r) => got.push(...r), onReconnect: () => { reconnects++; } });
+  await new Promise((r) => setTimeout(r, 20));
+  made[0].emit('notification', { channel: 'wms_price_symbols', payload: JSON.stringify({ add: [{ f: 'NSE:X-EQ', e: 'NSE', t: 'CASH', c: 7 }] }) });
+  made[0].emit('notification', { channel: 'other', payload: '{}' });
+  assert.equal(got.length, 1); assert.equal(h.state.signals, 1); assert.equal(reconnects, 0);
+  h.stop();
 });

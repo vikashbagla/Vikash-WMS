@@ -16,6 +16,9 @@
 //      on their own and are matched by code (lib/book.js).
 //   4. Every 2 s sends the symbols that changed to the Cloudflare latest-prices store (PRICE_STORE_URL +
 //      PRICE_STORE_KEY in the Droplet .env; until both are set, nothing is sent). Outbound only.
+//   4a. New symbols at once (step 2.3): listens for the database's signal (migration 214 — a new trade, watchlist
+//      add or book contract) and registers the new symbol on an open connection; re-reads the list only at start
+//      and when its listening line reconnects (lib/listen.js). No timed re-check.
 //   5. Every 60 s a heartbeat (row 5 of wms_live_heartbeat, via its Edge Function); the heartbeat checker alerts
 //      the owner if the service goes silent or its feed is down while a market is open.
 //   Nothing about prices is saved anywhere (owner, 17-Dec). Health: http://127.0.0.1:3020 (Droplet only).
@@ -34,9 +37,10 @@ import { dirname, join } from 'node:path';
 import WebSocket from 'ws';
 import { FEED_URL, loginPacket, registerPacket, heartbeatReply, parse, feedKey } from './lib/feed.js';
 import { Book } from './lib/book.js';
+import { startListening } from './lib/listen.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = 'wms-mosl-prices/0.2.0';
+const VERSION = 'wms-mosl-prices/0.3.0';
 const env = (k, d = '') => (process.env[k] ?? d).toString().trim();
 const CFG = {
   supabaseUrl: env('SUPABASE_URL'), anonKey: env('SUPABASE_ANON_KEY'), hmacSecret: env('WMS_LIVE_HMAC_SECRET'),
@@ -47,6 +51,8 @@ const CFG = {
   storeUrl: env('PRICE_STORE_URL'), storeKey: env('PRICE_STORE_KEY'),
   pushMs: 2000, beatMs: 60_000, silentMs: 120_000,
   fallbackFrom: '08:55', fallbackTo: '23:35',
+  pg: { host: env('PG_HOST'), port: Number(env('PG_PORT', '5432')) || 5432, database: env('PG_DATABASE', 'postgres'),
+        user: env('PG_USER'), password: env('PG_PASSWORD') },   // the listen-only login the order services use
 };
 const USER_AGENT = 'MOSL/V.1.1.0';
 const ALLOWED = ['/rest/login/'];
@@ -127,7 +133,7 @@ function getText(url) {
 
 
 // ── State ───────────────────────────────────────────────────────────────────
-const S = { running: false, starting: false, day: null, ctx: null, targets: [], skipped: {}, conns: [], book: null,
+const S = { running: false, starting: false, day: null, ctx: null, targets: [], skipped: {}, conns: [], book: null, listen: null, added: 0,
   reconnects: 0, startedAt: null, lastError: null, loginMode: null, nextTry: 0,
   plan: { date: null, win: undefined, source: null, triedAt: 0 },
   push: { ok: null, lastAt: null, fails: 0, sent: 0, needFull: true }, beat: { lastAt: null, ok: null } };
@@ -175,7 +181,6 @@ export function planTargets(rows, today) {
   const live = []; const skipped = { unmapped: [], expired: [], duplicate: [] }; const seen = new Set();
   for (const r of rows) {
     if (/-INDEX$/.test(r.fyers_symbol || '')) continue;
-    if (r.extra) continue;                                  // test-only padding: never streamed (owner, 17-Dec)
     if (!r.exchange || !r.scripcode) { skipped.unmapped.push(r.fyers_symbol); continue; }
     if (r.expired || (r.expiry && r.expiry < today)) { skipped.expired.push(r.fyers_symbol); continue; }
     const key = feedKey(r.exchange, r.scripcode);
@@ -228,19 +233,45 @@ function openConn(i, list) {
   return c;
 }
 
+/** Register symbols mid-day (signal or re-read list): only the ones not already streaming; fill open connections first. */
+function addSymbols(rows, why) {
+  if (!S.running || !S.book) return 0;
+  const { live } = planTargets(rows, ist().date);
+  const fresh = S.book.add(live);
+  for (const t of fresh) {
+    S.targets.push(t);
+    let c = S.conns.find((x) => x.list.length < CFG.perConn);
+    if (!c) { c = openConn(S.conns.length, []); S.conns.push(c); }
+    c.list.push(t);
+    if (c.open && c.ws?.readyState === WebSocket.OPEN) { try { c.ws.send(registerPacket(t.exchange, t.exch_type, t.scripcode)); } catch { /* re-registered on reconnect */ } }
+  }
+  if (fresh.length) { S.added += fresh.length; log(`${why}: added ${fresh.map((t) => t.fyers_symbol).join(', ')}`); }
+  return fresh.length;
+}
+async function refreshList(why) {
+  const tg = await callEf({ op: 'targets' });
+  if (tg.status === 200 && tg.json?.ok) addSymbols(tg.json.targets ?? [], why);
+  else S.lastError = `list re-read failed: ${tg.json?.error ?? tg.err ?? tg.status}`;
+}
+
 async function start() {
   if (S.running || S.starting || Date.now() < S.nextTry) return;
   S.starting = true;
   const t = ist();
   try {
     S.ctx = await getSession();
-    const tg = await callEf({ op: 'targets', pad: 0 });
+    const tg = await callEf({ op: 'targets' });
     if (tg.status !== 200 || !tg.json?.ok) throw new Error(`targets failed: ${tg.json?.error ?? tg.err ?? tg.status}`);
     const { live, skipped } = planTargets(tg.json.targets ?? [], t.date);
     S.targets = live; S.skipped = skipped;
     S.book = new Book(live);
     S.running = true; S.day = t.date; S.startedAt = Date.now(); S.reconnects = 0; S.lastError = null; S.push.needFull = true;
-    S.conns = chunk(live, CFG.perConn).map((list, i) => openConn(i, list));
+    S.conns = chunk(live, CFG.perConn).map((list, i) => openConn(i, [...list]));
+    if (CFG.pg.host && CFG.pg.user && CFG.pg.password) {
+      S.listen = startListening(CFG.pg, { log,
+        onAdd: (rows) => addSymbols(rows, 'signal'),
+        onReconnect: () => { refreshList('listen reconnect').catch(() => {}); } });
+    } else S.lastError = 'PG_* not set — new symbols arrive only with the next morning\'s list';
     log(`started: ${live.length} symbols on ${S.conns.length} connection(s), login=${S.loginMode}; skipped ${skipped.unmapped.length} unmapped, ${skipped.expired.length} expired`);
     beat().catch(() => {});
   } catch (e) {
@@ -255,7 +286,8 @@ async function stop(why) {
   if (!S.running) return;
   S.running = false;
   for (const c of S.conns) { clearTimeout(c.timer); try { c.ws?.close(); } catch { /* ignore */ } }
-  S.conns = []; S.ctx = null; S.book = null;
+  try { S.listen?.stop(); } catch { /* ignore */ }
+  S.conns = []; S.ctx = null; S.book = null; S.listen = null; S.added = 0;
   log(`stopped (${why})`);
   beat().catch(() => {});
 }
@@ -291,6 +323,7 @@ async function beat() {
       connections: S.conns.map((c) => ({ open: c.open, silent_s: Math.round((Date.now() - c.lastPacket) / 1000) })),
       reconnects: S.reconnects, last_error: S.lastError, skipped: { unmapped: S.skipped.unmapped?.length ?? 0, expired: S.skipped.expired?.length ?? 0 },
       push: { configured: !!(CFG.storeUrl && CFG.storeKey), ok: S.push.ok, last_at: S.push.lastAt, fails: S.push.fails },
+      listen: S.listen ? { connected: S.listen.state.connected, opens: S.listen.state.opens, signals: S.listen.state.signals, added: S.added } : null,
       memory_mb: Math.round(process.memoryUsage().rss / 1048576), uptime_s: Math.round(process.uptime()) } });
   S.beat = { lastAt: Date.now(), ok: r.status === 200 && r.json?.ok === true };
   if (!S.beat.ok) warn(`heartbeat failed: ${r.json?.error ?? r.err ?? r.status}`);
@@ -317,6 +350,7 @@ function health() {
       ...(S.book ? S.book.stats() : { symbols: 0 }), skipped: S.skipped,
       connections: S.conns.map((c) => ({ i: c.i, open: c.open, symbols: c.list.length, silent_s: Math.round((Date.now() - c.lastPacket) / 1000) })),
       reconnects: S.reconnects, last_error: S.lastError, push: { configured: !!(CFG.storeUrl && CFG.storeKey), ...S.push }, heartbeat: S.beat,
+      listen: S.listen ? { ...S.listen.state, added: S.added } : null,
       memory_mb: Math.round(process.memoryUsage().rss / 1048576) };
     res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body, null, 1));
   });
@@ -343,7 +377,7 @@ async function main() {
   process.on('SIGTERM', () => shutdown('sigterm'));
   process.on('SIGINT', () => shutdown('sigint'));
   // Self-update: when the auto-deploy pulls a change to this service's own files, restart (systemd brings it back).
-  for (const f of ['service.js', 'lib/feed.js', 'lib/book.js']) {
+  for (const f of ['service.js', 'lib/feed.js', 'lib/book.js', 'lib/listen.js']) {
     watchFile(join(HERE, f), { interval: 5000 }, (cur, prev) => {
       if (cur.mtimeMs !== prev.mtimeMs) { log(`${f} changed — restarting in 15s`); setTimeout(() => shutdown('self-update'), 15_000).unref(); }
     });
