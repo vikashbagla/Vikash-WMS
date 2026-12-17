@@ -145,3 +145,10 @@ test('MO5002 ("network issue") on a modify is an unclear reply, never a refusal 
   const r = await b.modify('a1', { id: 'U1', type: 1, limitPrice: 12352 });
   assert.equal(r.unclear, true); assert.equal(r.code, 'UNCLEAR');
 });
+
+test('cancel reply "Success" (title case, MOSL T8 17-Dec) counts as accepted', async () => {
+  const { MoslBroker } = require('../broker/mosl.js');
+  const b = new MoslBroker({ post: async () => ({ http: 200, json: { status: 'Success', message: 'Cancel Order Request Sent', errorcode: '' } }) });
+  b.setSession('a1', { clientId: 'X' });
+  assert.equal((await b.cancel('a1', 'U1')).ok, true);
+});

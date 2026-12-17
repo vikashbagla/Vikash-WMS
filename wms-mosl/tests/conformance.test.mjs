@@ -349,6 +349,19 @@ test('C75 (MOSL T5, 17-Dec) a burst of 10 changes → sent one at a time, each �
   assert.deepEqual(mods.map((c) => c.body.limit ?? c.body.price ?? c.body.limitPrice), mods.map((_, i) => 199000 - (i + 1)), 'in the order written');
 });
 
+test('MOSL T8 (17-Dec) a "Rejected" message for an order MOSL already accepted → read back, the order stays live', async () => {
+  const h = setup();
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'BUY', lots: 1, price: 199000 } });
+  h.engine.handle(row); await h.advance(1500);
+  assert.equal(h.statusOf(row.id), 'OPEN');
+  const id = h.calls('place')[0] && [...h.broker.orders.keys()][0];
+  const reads = h.broker.calls.filter((c) => c.kind === 'orderBook').length;
+  h.engine.onOrderUpdate('acct1', { id, tag: row.broker_tag, status: 'Rejected', filledQty: 0, qty: 1, source: 'feed' });
+  await h.advance(500);
+  assert.equal(h.statusOf(row.id), 'OPEN', 'not closed on the message');
+  assert.ok(h.broker.calls.filter((c) => c.kind === 'orderBook').length > reads, 'order read back from MOSL');
+});
+
 test('C35 modify arrives while chasing → applied; chase continues from the new values', async () => {
   const h = setup();
   h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });

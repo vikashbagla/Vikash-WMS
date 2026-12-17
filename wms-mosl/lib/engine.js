@@ -306,6 +306,15 @@ class Engine {
     if (u.id && o.brokerId && u.id !== o.brokerId) return;     // a message for an older order of this row
     const status = T.statusOf(u.status, u.filledQty, u.qty);
     if (!status) return;
+    // MOSL T8 (17-Dec, your rule — check the order is still live before assuming): MOSL's feed reports a refused CHANGE
+    // (e.g. a price change in the MOSL app, "Exchange connectivity failed") as "Rejected" on the order itself. An order
+    // the exchange has accepted cannot become rejected, so the message is not taken: the order is read back from MOSL
+    // and its real state is used (one read per message; a REST row saying Rejected again is ignored the same way).
+    if (status === 'REJECTED' && ['OPEN', 'PARTIAL'].includes(o.status)) {
+      this.log('rejected_after_accept', { row: o.row.id, broker_order_id: o.brokerId, source: u.source || null });
+      if (u.source !== 'rest') this._refresh(o).catch(() => {});
+      return;
+    }
     const lotsFilled = this._toLots(o, u.filledQty || 0);
     // changed outside WMS? (C26) — a working order whose price, trigger or quantity is not what we last set
     if (!FINAL.has(status) && !o.inFlight) this._outsideDay(o, u);

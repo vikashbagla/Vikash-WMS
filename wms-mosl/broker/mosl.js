@@ -57,6 +57,9 @@ function toUpdate(x, fills, source) {
   };
 }
 
+/** MOSL writes the reply status in different cases — "SUCCESS" on place / modify, "Success" on cancel (T8, 17-Dec). */
+const ok = (j) => String((j && j.status) || '').toUpperCase() === 'SUCCESS';
+
 class MoslBroker {
   constructor({ log = () => {}, post = mosl.post } = {}) {
     this.log = log; this.post = post;
@@ -83,8 +86,8 @@ class MoslBroker {
 
   async place(account, body) {
     const j = await this._call(account, P.place, T.placeWire(body));
-    if (j.status === 'SUCCESS' && j.uniqueorderid) return { ok: true, id: String(j.uniqueorderid), raw: j };
-    if (j.status === 'SUCCESS') throw new Error('MOSL accepted the order but returned no order id');   // unclear: look up by tag
+    if (ok(j) && j.uniqueorderid) return { ok: true, id: String(j.uniqueorderid), raw: j };
+    if (ok(j)) throw new Error('MOSL accepted the order but returned no order id');   // unclear: look up by tag
     return this._refusal(j);
   }
 
@@ -108,7 +111,7 @@ class MoslBroker {
         && wire.newquantityinlot === (num(cur.quantityinlot) ?? num(cur.orderqty)) && wire.newordertype === (isStop(cur.ordertype) ? 'STOPLOSS' : 'LIMIT');
       if (same) return { ok: false, definite: true, code: 'NO_CHANGE', message: 'no fields changed', raw: null };
       const j = await this._call(account, P.modify, wire);
-      if (j.status === 'SUCCESS') return { ok: true, raw: j };
+      if (ok(j)) return { ok: true, raw: j };
       const r = this._refusal(j);
       if (r.code === 'STALE_MODIFY_TIME' && attempt === 0) { this.log('mosl_modify_retry', { id: body.id }); continue; }
       return r;
@@ -118,7 +121,7 @@ class MoslBroker {
 
   async cancel(account, id) {
     const j = await this._call(account, P.cancel, T.cancelWire(id));
-    if (j.status === 'SUCCESS') return { ok: true, raw: j };
+    if (ok(j)) return { ok: true, raw: j };
     const r = this._refusal(j);
     if (r.code === 'REFUSED') {                           // already final? read it, so the engine gets the right code
       const cur = await this.readOrder(account, id).catch(() => null);
