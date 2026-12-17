@@ -79,5 +79,28 @@ ok('today\'s login remembered', S.wmsPxRememberedLogin() === true);
 store.wms_login_day_v1 = JSON.stringify({ day: '2000-01-01', ok: true });
 ok('an old day\'s login is not used', S.wmsPxRememberedLogin() === false);
 
+// 5. Shared MOSL copy (Live Prices Stream Plan v3, phase 4): a switched user's symbols come from the copy,
+//    the rest still go to Fyers; a stale copy (over 2 min) sends them back to Fyers.
+S._wmsPxCoolUntil = 0; vm.runInContext('_wmsPxCoolUntil = 0; _wmsPxLastFullAt = 0; _wmsAuthToken = "jwt";', sandbox);
+W.WMS_PRICE_WORKER_URL = 'https://w';
+vm.runInContext(`wmsRefreshSymbols = [
+  { fyersKey: 'NSE:AAA-EQ', cacheKey: 'AAA', tier: 'core', user: 'holdings' },
+  { fyersKey: 'NSE:BBB-EQ', cacheKey: 'BBB', tier: 'core', user: 'holdings' },
+  { fyersKey: 'NSE:CCC-EQ', cacheKey: 'CCC', tier: 'core', user: 'watchlist' }];
+  WMS_PX_SHARED_USERS.holdings = true;`, sandbox);
+let sharedAt = Date.now(), sharedReads = 0;
+S.fetch = async (url) => { sharedReads++; return { ok: true, json: async () => ({ ok: true, updated_at: sharedAt,
+  prices: { 'NSE:AAA-EQ': { lp: 110, pc: 100, h: 111, l: 99 }, 'NSE:BBB-EQ': { lp: 50, pc: 0 } } }) }; };
+calls = [];
+await S.wmsStandardRefresh(true, { manual: true });
+ok('holdings switched: only the watchlist symbol goes to Fyers', calls.length === 1 && calls[0].length === 1 && calls[0][0] === 'NSE:CCC-EQ');
+ok('shared price used, with change from previous close', S.wmsLivePrices.AAA.lp === 110 && S.wmsLivePrices.AAA.ch === 10 && S.wmsLivePrices.AAA.chp === 10 && S.wmsLivePrices.AAA.src === 'mosl');
+ok('shared copy read once', sharedReads === 1);
+sharedAt = Date.now() - 180000; vm.runInContext('_wmsPxShared.readAt = 0;', sandbox);
+calls = [];
+await S.wmsStandardRefresh(true, { manual: true });
+ok('copy over 2 min old → holdings go back to Fyers', calls.length === 1 && calls[0].length === 3);
+vm.runInContext('WMS_PX_SHARED_USERS.holdings = false;', sandbox);
+
 console.log(`price-engine: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

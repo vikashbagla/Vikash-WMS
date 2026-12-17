@@ -4142,6 +4142,95 @@ function wmsIsRefreshWindow() {
     return wmsIsMarketHours() || (wmsIsMcxHours() && wmsHasMcxSymbols());
 }
 
+// ── Shared MOSL prices (Live Prices Stream Plan v3, phase 4, 17-Dec-2026) ────────────────────────────────
+// The Droplet's wms-mosl-prices streams every symbol the app prices from MOSL and keeps the latest copy at the
+// Cloudflare Worker (/prices). Each price user (screen group) is moved to it one at a time (owner, 17-Dec):
+// a switched user's symbols are read from the shared copy every 5 s and are NOT asked of Fyers; if the copy is
+// over 2 minutes old (or a symbol is missing from it) those symbols go back to Fyers at the usual pace and the
+// time under the dots turns amber. Users: holdings · watchlist · sold · fno (F&O / MCX contracts, their shares,
+// Auto Trading, Reports-only) — the header index ticker is switched separately (m-ticker.js).
+var WMS_PX_SHARED_USERS = { holdings: false, watchlist: false, sold: false, fno: false };
+// Step 4.2 (17-Dec-2026): holdings read the shared copy on the dev site only; production stays on Fyers until phase 6.
+if (window.WMS_ENV === 'dev') WMS_PX_SHARED_USERS.holdings = true;
+var WMS_PX_SHARED_STALE_MS = 120000;   // copy older than 2 min → Fyers backup
+var WMS_PX_SHARED_MS = 5000;           // devices read the copy every 5 s
+// Dev-site test switch (this browser only): localStorage 'wms_px_shared' = 'holdings,watchlist' or 'all'.
+try {
+    var _wmsPxSw = localStorage.getItem('wms_px_shared');
+    if (_wmsPxSw) _wmsPxSw.split(',').forEach(function (u) {
+        u = u.trim(); if (u === 'all') Object.keys(WMS_PX_SHARED_USERS).forEach(function (k) { WMS_PX_SHARED_USERS[k] = true; });
+        else if (u in WMS_PX_SHARED_USERS) WMS_PX_SHARED_USERS[u] = true;
+    });
+} catch (e) {}
+var _wmsPxShared = { prices: {}, updatedAt: 0, readAt: 0, ok: null, fails: 0, inflight: null };
+function wmsPxSharedOn() { return Object.keys(WMS_PX_SHARED_USERS).some(function (k) { return WMS_PX_SHARED_USERS[k]; }); }
+function wmsPxSharedFresh() { return _wmsPxShared.updatedAt > 0 && Date.now() - _wmsPxShared.updatedAt < WMS_PX_SHARED_STALE_MS; }
+function wmsPxSharedUser(s) { return !!(s && WMS_PX_SHARED_USERS[s.user || 'fno']); }
+// Read the latest copy (one small request for every symbol). Joins a read already running; reuses one under 4 s old.
+function wmsPxReadShared() {
+    if (_wmsPxShared.inflight) return _wmsPxShared.inflight;
+    if (Date.now() - _wmsPxShared.readAt < 4000) return Promise.resolve(_wmsPxShared.ok);
+    if (!window.WMS_PRICE_WORKER_URL || !_wmsAuthToken) return Promise.resolve(false);
+    _wmsPxShared.inflight = (async function () {
+        try {
+            if (typeof wmsEnsureFreshAuth === 'function') await wmsEnsureFreshAuth();
+            var r = await fetch(window.WMS_PRICE_WORKER_URL + '/prices', { headers: { 'x-user-token': _wmsAuthToken }, cache: 'no-store' });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            var j = await r.json();
+            _wmsPxShared.prices = (j && j.prices) || {};
+            _wmsPxShared.updatedAt = Number(j && j.updated_at) || 0;
+            _wmsPxShared.ok = true; _wmsPxShared.fails = 0;
+        } catch (e) {
+            _wmsPxShared.ok = false; _wmsPxShared.fails++;
+            if (_wmsPxShared.fails === 1 || _wmsPxShared.fails % 12 === 0) console.warn('[price] shared copy unreadable:', e && e.message);
+        } finally { _wmsPxShared.readAt = Date.now(); _wmsPxShared.inflight = null; }
+        return _wmsPxShared.ok;
+    })();
+    return _wmsPxShared.inflight;
+}
+// Put the shared copy's prices into the app's price list for the switched users' symbols. Returns the symbols
+// it could NOT fill (they go to Fyers). Never fills from a stale copy.
+function wmsPxApplyShared(list, seq) {
+    var left = [], filled = 0, want = 0, fresh = wmsPxSharedFresh();
+    (list || []).forEach(function (s) {
+        if (!wmsPxSharedUser(s)) { left.push(s); return; }
+        want++;
+        var p = fresh ? _wmsPxShared.prices[s.fyersKey] : null;
+        if (!p || !(p.lp > 0)) { left.push(s); return; }
+        var ch = p.pc > 0 ? p.lp - p.pc : 0;
+        var priceData = { lp: p.lp, ch: Math.round(ch * 100) / 100, chp: p.pc > 0 ? Math.round(ch / p.pc * 10000) / 100 : 0,
+            high: p.h || null, low: p.l || null, resolvedSymbol: s.fyersKey, at: Date.now(), seq: seq || 0, src: 'mosl' };
+        wmsLivePrices[s.cacheKey] = priceData;
+        wmsLivePrices[s.fyersKey] = priceData;
+        filled++;
+    });
+    window.wmsPxState.shared = { want: want, filled: filled, fresh: fresh, updatedAt: _wmsPxShared.updatedAt };
+    return left;
+}
+// The 5-second read (leader tab, on screen, market window): only while some user is switched. Fyers keeps its own
+// pace for everything else.
+var _wmsPxSharedTimer = null;
+function wmsPxSharedTick() {
+    if (!wmsPxSharedOn() || document.hidden) return;
+    if (_wmsTabSyncReady && !wmsTabIsLeader) return;
+    if (typeof wmsIsRefreshWindow === 'function' && !wmsIsRefreshWindow()) return;
+    wmsPxReadShared().then(function () {
+        var switched = wmsRefreshSymbols.filter(wmsPxSharedUser);
+        if (!switched.length) return;
+        var left = wmsPxApplyShared(switched, ++_wmsPxSeq);
+        if (switched.length - left.length >= 0.8 * switched.length) window.wmsPxState.lastLiveAt = Date.now();
+        if (wmsTabIsLeader && wmsTabChannel) {
+            try { wmsTabChannel.postMessage({ type: 'prices', prices: wmsLivePrices, tabId: wmsTabId, liveAt: window.wmsPxState.lastLiveAt || 0 }); } catch (e) {}
+        }
+        wmsRefreshRender();
+    }).catch(function () {});
+}
+if (typeof window.addEventListener === 'function') _wmsPxSharedTimer = setInterval(wmsPxSharedTick, WMS_PX_SHARED_MS);
+window.wmsPxSharedStatus = function () {
+    return { users: WMS_PX_SHARED_USERS, fresh: wmsPxSharedFresh(), age_s: _wmsPxShared.updatedAt ? Math.round((Date.now() - _wmsPxShared.updatedAt) / 1000) : null,
+        symbols: Object.keys(_wmsPxShared.prices).length, last: window.wmsPxState.shared || null, fails: _wmsPxShared.fails };
+};
+
 /**
  * wmsBuildRefreshSymbols — build master list of unique symbols to fetch.
  * Sources: (a) all transaction symbols, (b) all watchlist symbols.
@@ -4182,7 +4271,7 @@ function wmsBuildRefreshSymbols() {
                 fKey = dbRec.broker_tokens.fyers.nse_symbol || dbRec.broker_tokens.fyers.bse_symbol;
             }
             if (!fKey) fKey = 'NSE:' + ss + '-EQ';
-            list.push({ fyersKey: fKey, cacheKey: ss, tier: (_held[ss] > 0.0001) ? 'core' : 'slow' });
+            list.push({ fyersKey: fKey, cacheKey: ss, tier: (_held[ss] > 0.0001) ? 'core' : 'slow', user: (_held[ss] > 0.0001) ? 'holdings' : 'sold' });
         });
     }
 
@@ -4206,7 +4295,7 @@ function wmsBuildRefreshSymbols() {
                 var fKey = t.symbol.indexOf(':') >= 0
                     ? t.symbol
                     : ((t.security_type === 'MCX' ? 'MCX:' : 'NSE:') + bare);
-                list.push({ fyersKey: fKey, cacheKey: bare, tier: 'core' });
+                list.push({ fyersKey: fKey, cacheKey: bare, tier: 'core', user: 'fno' });
             }
             // Also add the underlying equity symbol so portfolio rows can look up
             // by shortSymbol (e.g., 'SHRIRAMFIN') even for F&O-only positions.
@@ -4217,7 +4306,7 @@ function wmsBuildRefreshSymbols() {
             var underlying = t.short_symbol;
             if (t.security_type !== 'MCX' && underlying && !seen[underlying]) {
                 seen[underlying] = true;
-                list.push({ fyersKey: 'NSE:' + underlying + '-EQ', cacheKey: underlying, tier: 'watch' });
+                list.push({ fyersKey: 'NSE:' + underlying + '-EQ', cacheKey: underlying, tier: 'watch', user: 'fno' });
             }
         });
     }
@@ -4238,7 +4327,7 @@ function wmsBuildRefreshSymbols() {
                 fKey = dbRec.broker_tokens.fyers.nse_symbol || dbRec.broker_tokens.fyers.bse_symbol;
             }
             if (!fKey) fKey = 'NSE:' + ss + '-EQ';
-            list.push({ fyersKey: fKey, cacheKey: ss, tier: 'slow' });
+            list.push({ fyersKey: fKey, cacheKey: ss, tier: 'slow', user: 'sold' });
         });
     }
 
@@ -4254,7 +4343,7 @@ function wmsBuildRefreshSymbols() {
                 }
                 if (!cacheKey || seen[cacheKey]) return;
                 seen[cacheKey] = true;
-                list.push({ fyersKey: item._fyersSymbol, cacheKey: cacheKey, tier: 'watch' });
+                list.push({ fyersKey: item._fyersSymbol, cacheKey: cacheKey, tier: 'watch', user: 'watchlist' });
             });
         });
     }
@@ -4266,7 +4355,7 @@ function wmsBuildRefreshSymbols() {
         (extra || []).forEach(function (s) {
             if (!s || !s.fyersKey || !s.cacheKey || seen[s.cacheKey]) return;
             seen[s.cacheKey] = true;
-            list.push({ fyersKey: s.fyersKey, cacheKey: s.cacheKey, tier: 'core' });
+            list.push({ fyersKey: s.fyersKey, cacheKey: s.cacheKey, tier: 'core', user: 'fno' });
         });
     });
 
@@ -4331,6 +4420,13 @@ async function _wmsStandardRefreshRun(forceRefresh, opts) {
         toFetch = toFetch.filter(function (s) { return opts.tiers.indexOf(s.tier || 'core') >= 0; });
     }
     var _pxStart = Date.now(), _pxSeq = ++_wmsPxSeq;
+    // Shared MOSL copy first (phase 4): switched users' symbols come from it; only the rest go to Fyers.
+    if (wmsPxSharedOn() && toFetch.length) {
+        await wmsPxReadShared();
+        var _wantShared = toFetch.filter(wmsPxSharedUser).length;
+        toFetch = wmsPxApplyShared(toFetch, _pxSeq);
+        if (_wantShared && toFetch.length === 0) window.wmsPxState.lastLiveAt = Date.now();
+    }
 
     // 2. Fetch from Fyers — ONE lean call for the whole list. The fyers-market-data EF
     //    batches to 50 internally (Fyers' cap) and, with lean:true, trims each quote to the
