@@ -85,11 +85,17 @@ class Engine {
       o.start = o.trigger;
       o.limit = this._stage1(o).price;
       o.phase = 'resting';
+      this._logMove(o, 'stage1', o.limit, 'rests as a stop-limit', { start: o.start, from: 'trigger' });   // R7.12.2 (as wms-fyers fe3ac97)
       return this._send(o, { limit: o.limit, trigger: o.trigger });   // a passed stop: MOSL accepts it as a plain limit (M5)
     }
     const q = await this._quoteFor(o);
     o.start = C.startPrice(o, q);
     o.limit = this._stage1(o).price;
+    {                                                         // R7.12.2: the start of every managed order is on its row
+      const now = this.clock.now();
+      this._logMove(o, 'stage1', o.limit, 'first limit', { start: o.start, from: 'live price', bid: q.bid ?? null, ask: q.ask ?? null,
+        last: q.last ?? null, price_age_ms: now - q.at, waited_ms: now - o.arrivedAt });
+    }
     o.phase = 'stage1';
     o.triggered = true;
     const r = await this._send(o, { limit: o.limit, trigger: null });
@@ -106,6 +112,7 @@ class Engine {
       tick: row.contract.tick, band: row.contract.band, symbol: row.broker_symbol,
       status: 'PENDING', filled: 0, avg: null, brokerId: null, phase: 'sent',
       moves: 0, log: [], lastChangeAt: 0, lastSnapAt: this.clock.now(), changes: [], trigChanges: [], qtyChanges: [],
+      arrivedAt: this.clock.now(),                          // R4.3.1 / R8.5: only a price received after this counts
     };
     if (o.trigger != null) o.trigger = Number(o.trigger);
     this.orders.set(o.id, o);
@@ -121,8 +128,12 @@ class Engine {
     const body = T.placeBody(o.row, exec);
     await this.pacer.acquire(o.account, false);
     o.lastChangeAt = this.clock.now();
+    const sentAt = this.clock.now();
+    if (o.kind === 'MARKET') this._logMove(o, 'sent', exec.limit, 'to MOSL', { since_pickup_ms: sentAt - o.arrivedAt });   // R7.12.2 step times
     const r = await this._call(() => this.broker.place(o.account, body));
     o.lastReply = r;
+    if (o.kind === 'MARKET') this._logMove(o, r.ok ? 'accepted' : 'reply', exec.limit, r.ok ? 'accepted by MOSL' : (r.message || r.code || 'no clear reply'),
+      { broker_ms: this.clock.now() - sentAt });
     if (r.ok) {
       o.brokerId = r.id; this.byBrokerId.set(r.id, o);
       o.ftype = body.type;                                   // the type is repeated on every modify (M6)
@@ -418,8 +429,10 @@ class Engine {
     if (!have() && this.bandWaitMs > 0) {
       const temp = !o.watching;
       if (temp) this._watch(o);
+      const t0 = this.clock.now();
       for (let waited = 0; !have() && waited < this.bandWaitMs; waited += 100) await this.clock.sleep(100);
       if (temp) this._unwatch(o);
+      if (o.kind === 'MARKET') this._logMove(o, 'band', null, have() ? 'day\'s band received' : 'no band', { waited_ms: this.clock.now() - t0 });
     }
     const b = have();
     if (b) { o.row.contract = { ...c, band: b }; o.band = b; }
@@ -446,7 +459,8 @@ class Engine {
     const feedUp = typeof this.priceFeedUp === 'function' ? this.priceFeedUp : () => true;
     for (let i = 0, upFor = 0; i < 150; i++) {                      // upFor: 100-ms steps with the socket connected
       const q = this.quotes.get(o.symbol);
-      if (q && (q.bid != null || q.ask != null || q.last != null)) return q;
+      // R4.3.1 / R8.5 (wms-fyers G1, 12-Dec): a price counts only if it arrived after the order did — never one held from before
+      if (q && q.at >= (o.arrivedAt ?? 0) && (q.bid != null || q.ask != null || q.last != null)) return q;
       upFor = feedUp() ? upFor + 1 : 0;
       if (upFor > 50) break;                                         // connected ~5 s and still no tick
       await this.clock.sleep(100);
@@ -590,8 +604,8 @@ class Engine {
     }
   }
 
-  _logMove(o, stage, limit, ans) {
-    o.log.push({ t: new Date(this.clock.now()).toISOString(), stage, limit, ans });
+  _logMove(o, stage, limit, ans, extra) {
+    o.log.push({ t: new Date(this.clock.now()).toISOString(), stage, limit, ans, ...(extra || {}) });
   }
 
   // ───────────────────────────── restart, stop ─────────────────────────────
@@ -615,7 +629,7 @@ class Engine {
       o.ftype = Number(x.type) || (Number(x.stopPrice || 0) ? T.TYPE.STOP_LIMIT : T.TYPE.LIMIT);
       this._apply(o, { ...x, source: 'rest' });
       if (o.kind === 'MARKET' && !FINAL.has(o.status)) {
-        const first = (row.chase_log || [])[0];
+        const first = (row.chase_log || []).find((m) => m && m.start != null);
         o.start = o.trigger != null ? o.trigger : (first && first.start) || o.limit;
         o.moves = (row.chase_log || []).filter((m) => m.stage === 'stage2').length;
         this._watch(o);

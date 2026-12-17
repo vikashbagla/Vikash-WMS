@@ -37,7 +37,7 @@ function log(event, data) { console.log(JSON.stringify({ at: new Date().toISOStr
 
 if (!['idle', 'test'].includes(MODE)) { log('bad_mode', { MODE, note: 'live is not in this version' }); process.exit(2); }
 
-let engine = null; let listener = null; let prices = null;
+let engine = null; let listener = null; let prices = null; let healthGate = null;
 const feeds = new Map();          // account → order + trade feed
 const sessions = new Map();       // account → MOSL login (memory only)
 
@@ -73,6 +73,7 @@ async function runTest() {
   mosl.allowOrders('test');
   const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
   const gate = new Gate({ url: `${CFG.supabaseUrl}/functions/v1/osr-test-gate`, anonKey: CFG.anonKey, secret: CFG.hmacSecret, log });
+  healthGate = gate;
   const broker = new MoslBroker({ log });
   const istDay = (ms = Date.now()) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
   const defaultKey = process.env.WMS_MOSL_LOGIN_KEY || 'VEINS';
@@ -198,6 +199,24 @@ setInterval(() => {
   if (chasingNow()) return log('code_changed_waiting', {});
   stop('code-changed');
 }, 60000);
+// Health check and self-heal (R9.3, C105 — brought across from wms-fyers 50c4ad7, tracker 3.3.4). On Fyers (14-Dec) a
+// restart before the 08:00 login left the service following 0 orders while 7 rested at the broker. Here the service logs
+// in to MOSL itself, but a failed login or contract read at start leaves the same gap. Every 5 minutes: if the queue has
+// working orders and this process follows none, stop cleanly so systemd restarts it — the start rebuilds them. Never
+// mid-chase; not in the first 4 minutes after a start (recovery may still be running). Each self-heal raises one alert.
+setInterval(async () => {
+  if (MODE === 'idle' || !engine || !healthGate) return;
+  if (Date.now() - STARTED < 4 * 60000) return;
+  if (engine.orders.size > 0) return;
+  let w;
+  try { w = await healthGate.working('mosl'); } catch (e) { return log('health_check_failed', { err: e.message }); }
+  const rows = Array.isArray(w) ? w : (w.rows || []);
+  if (!rows.length) return;
+  if (chasingNow()) return log('health_waiting', {});
+  log('health_orders_not_followed', { working_in_queue: rows.length, followed: 0 });
+  try { await healthGate.call('alert', { event: { code: 'ORDERS_NOT_FOLLOWED', text: `wms-mosl was following 0 of ${rows.length} working orders — restarting itself to rebuild them (R9.3)` } }); } catch (_) {}
+  stop('health-orders-not-followed');
+}, 5 * 60000);
 process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 
