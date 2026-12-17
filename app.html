@@ -553,6 +553,15 @@
     async function resolveGoldSymbol() {
         if (_resolvedGoldSymbol) return _resolvedGoldSymbol;
         var candidates = buildGoldCandidates();
+        // GOLDM front month from the shared MOSL copy first (owner, 17-Dec-2026) — no Fyers request at all.
+        if (window.wmsPxSharedAll && window.wmsPxSharedAll() && typeof window.wmsPxQuotesFromShared === 'function') {
+            try {
+                var sh = await window.wmsPxQuotesFromShared(candidates);
+                for (var j = 0; j < candidates.length; j++) {
+                    if (sh.d.some(function (x) { return x.n === candidates[j] && x.v.lp > 0; })) { _resolvedGoldSymbol = candidates[j]; return _resolvedGoldSymbol; }
+                }
+            } catch (e) {}
+        }
         for (var i = 0; i < candidates.length; i++) {
             try {
                 var res = await window.fyersCall({ action: 'quotes', symbols: [candidates[i]] });
@@ -620,7 +629,9 @@
         try {
             // DB token flag (checkFyersAuth sets window.fyersToken = 'db' after the morning login)
             var token = window.fyersToken;
-            if (!token) { idxRetrySoon(); return; }
+            var sharedOn = window.wmsPxSharedAll && window.wmsPxSharedAll();
+            if (!token && !sharedOn) { idxRetrySoon(); return; }
+            if (!token) sharedOnly = true;   // no Fyers login yet: the shared MOSL copy only
 
             // Resolve gold symbol (cached after first success)
             var goldSym = await resolveGoldSymbol();
