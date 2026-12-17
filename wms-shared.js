@@ -4150,8 +4150,9 @@ function wmsIsRefreshWindow() {
 // time under the dots turns amber. Users: holdings · watchlist · sold · fno (F&O / MCX contracts, their shares,
 // Auto Trading, Reports-only) — the header index ticker is switched separately (m-ticker.js).
 var WMS_PX_SHARED_USERS = { holdings: false, watchlist: false, sold: false, fno: false };
-// Step 4.2 (17-Dec-2026): holdings read the shared copy on the dev site only; production stays on Fyers until phase 6.
-if (window.WMS_ENV === 'dev') WMS_PX_SHARED_USERS.holdings = true;
+// Steps 4.2–4.3 (17-Dec-2026): holdings (checked by the owner 14:45) and the watchlist read the shared copy on the
+// dev site only; production stays on Fyers until phase 6.
+if (window.WMS_ENV === 'dev') { WMS_PX_SHARED_USERS.holdings = true; WMS_PX_SHARED_USERS.watchlist = true; }
 var WMS_PX_SHARED_STALE_MS = 120000;   // copy older than 2 min → Fyers backup
 var WMS_PX_SHARED_MS = 5000;           // devices read the copy every 5 s
 // Dev-site test switch (this browser only): localStorage 'wms_px_shared' = 'holdings,watchlist' or 'all'.
