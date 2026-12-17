@@ -1,6 +1,6 @@
 {
   "name": "wms-mosl",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "WMS MOSL order service (Order Service Rulebook v4). 0.3.1: weekly MOSL code refresh (Saturday 10:30 IST + Master Data button; MOSL Plan \u00a75.1). 0.3.0: the order part (engine, MOSL adapter, MOSL price feed) proven on a fake MOSL; orders only in test mode.",
   "main": "service.js",

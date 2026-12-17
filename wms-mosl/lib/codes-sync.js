@@ -38,6 +38,7 @@ const sameNum = (a, b) => a != null && b != null && Math.abs(Number(a) - Number(
  */
 function compare(lists, master) {
   const changes = [];
+  const ids = { no_longer_listed: [], not_matched: [] };      // row ids, so the report can list them (D9 / D11)
   const by = { db: { added: 0, updated: 0, no_longer_listed: 0, not_matched: 0, unchanged: 0 },
                nfo: { added: 0, updated: 0, no_longer_listed: 0, not_matched: 0, unchanged: 0 } };
 
@@ -63,8 +64,8 @@ function compare(lists, master) {
     const changed = ['nse_code', 'bse_code'].some((k) => (was[k] ?? null) !== (next[k] ?? null));
     const hadAny = was.nse_code != null || was.bse_code != null;
     if (changed) { changes.push({ t: 'db', id, mosl: next }); by.db[hadAny ? 'updated' : 'added']++; }
-    else if (dropped) by.db.no_longer_listed++;
-    else if (!listed && !hadAny) by.db.not_matched++;
+    else if (dropped) { by.db.no_longer_listed++; ids.no_longer_listed.push(id); }
+    else if (!listed && !hadAny) { by.db.not_matched++; ids.not_matched.push(id); }
     else by.db.unchanged++;
   }
 
@@ -90,7 +91,7 @@ function compare(lists, master) {
       hit = fo.get(`${base}|${String(opt).toUpperCase()}|${Number(strike)}`);
       if (!hit) for (const [k, v] of fo) { if (k.startsWith(`${base}|${String(opt).toUpperCase()}|`) && sameNum(k.split('|').pop(), strike)) { hit = v; break; } }
     }
-    if (!hit) { by.nfo[was && was.code != null ? 'no_longer_listed' : 'not_matched']++; continue; }
+    if (!hit) { const k = was && was.code != null ? 'no_longer_listed' : 'not_matched'; by.nfo[k]++; ids[k].push(id); continue; }
     if (was && Number(was.code) === hit.code && was.exchange === hit.exchange) { by.nfo.unchanged++; continue; }
     changes.push({ t: 'nfo', id, mosl: hit });
     by.nfo[was && was.code != null ? 'updated' : 'added']++;
@@ -98,7 +99,7 @@ function compare(lists, master) {
 
   const sum = (k) => by.db[k] + by.nfo[k];
   const counts = { added: sum('added'), updated: sum('updated'), no_longer_listed: sum('no_longer_listed'), not_matched: sum('not_matched'),
-    unchanged: sum('unchanged'), by, lists: Object.fromEntries(LISTS.map((l) => [l, (lists[l] || []).length])) };
+    unchanged: sum('unchanged'), by, ids, lists: Object.fromEntries(LISTS.map((l) => [l, (lists[l] || []).length])) };
   return { changes, counts };
 }
 
@@ -149,7 +150,7 @@ class CodesSync {
       const a = await this.call('apply', { run_id: runId, trigger, changes, counts });
       if (!a || !a.ok) throw new Error(`write failed: ${(a && a.error) || 'no reply'}`);
       if (trigger !== 'button') this.doneDay = p.date;
-      this.last = { at: new Date().toISOString(), ok: true, trigger, counts: { ...counts, by: undefined }, written: a.written };
+      this.last = { at: new Date().toISOString(), ok: true, trigger, counts: { ...counts, by: undefined, ids: undefined }, written: a.written };
       this.log('mosl_codes_done', this.last);
       return this.last;
     } catch (e) {

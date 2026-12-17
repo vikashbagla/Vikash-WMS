@@ -50,6 +50,7 @@ test('only changes are sent; not-listed codes are kept; iNAV codes never used', 
   assert.deepEqual(counts.by.db, { added: 2, updated: 0, no_longer_listed: 1, not_matched: 1, unchanged: 1 });
   assert.deepEqual(counts.by.nfo, { added: 1, updated: 1, no_longer_listed: 0, not_matched: 1, unchanged: 1 });
   assert.equal(counts.lists.NSEFO, 2);
+  assert.deepEqual(counts.ids, { no_longer_listed: ['d'], not_matched: ['e', 'i'] });
 });
 
 test('a share listed on one exchange only keeps its other exchange code', () => {
