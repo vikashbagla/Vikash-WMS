@@ -4173,7 +4173,17 @@ try {
 var _wmsPxShared = { prices: {}, updatedAt: 0, readAt: 0, ok: null, fails: 0, inflight: null };
 function wmsPxSharedOn() { return Object.keys(WMS_PX_SHARED_USERS).some(function (k) { return WMS_PX_SHARED_USERS[k]; }); }
 function wmsPxSharedFresh() { return _wmsPxShared.updatedAt > 0 && Date.now() - _wmsPxShared.updatedAt < WMS_PX_SHARED_STALE_MS; }
-function wmsPxSharedUser(s) { return !!(s && WMS_PX_SHARED_USERS[s.user || 'fno']); }
+// After the NSE / BSE close (15:30 IST) the exchanges publish an official closing price, which differs from the
+// last traded price MOSL's broadcast keeps showing; Fyers returns the official close. So from 15:30 every
+// non-MCX symbol (shares, NSE F&O, indices) goes back to Fyers for the rest of the day; MCX stays on MOSL.
+// (17-Dec-2026: desktop and phone Day's P&L differed after the close — one on MOSL last trades, one on Fyers closes.)
+function wmsPxShareable(fyersKey, istMin) {
+    if (/^MCX:/.test(fyersKey || '')) return true;
+    var m = istMin;
+    if (typeof m !== 'number') { var ist = new Date(Date.now() + 19800000); m = ist.getUTCHours() * 60 + ist.getUTCMinutes(); }
+    return m < 930;
+}
+function wmsPxSharedUser(s) { return !!(s && WMS_PX_SHARED_USERS[s.user || 'fno'] && wmsPxShareable(s.fyersKey)); }
 // Read the latest copy (one small request for every symbol). Joins a read already running; reuses one under 4 s old.
 function wmsPxReadShared() {
     if (_wmsPxShared.inflight) return _wmsPxShared.inflight;
@@ -4243,7 +4253,7 @@ async function wmsPxQuotesFromShared(symbols) {
     if (!wmsPxSharedFresh()) return { d: [], missing: list };
     var d = [], missing = [];
     list.forEach(function (sym) {
-        var p = _wmsPxShared.prices[sym];
+        var p = wmsPxShareable(sym) ? _wmsPxShared.prices[sym] : null;
         if (!p || !(p.lp > 0)) { missing.push(sym); return; }
         var ch = p.pc > 0 ? Math.round((p.lp - p.pc) * 100) / 100 : 0;
         d.push({ n: sym, s: 'ok', v: { lp: p.lp, ch: ch, chp: p.pc > 0 ? Math.round(ch / p.pc * 10000) / 100 : 0,
@@ -4712,6 +4722,14 @@ async function _wmsRefreshTick() {
             // MCX cadence (default 2 min) so we don't re-poll closed equities and
             // keep overnight API load low. (LESSONS §E.11.9)
             var now = Date.now();
+            // Once a day after the close (15:40 IST): fetch every symbol from Fyers so shares and NSE F&O show the
+            // official closing price (see wmsPxShareable).
+            var _istNow = new Date(now + 19800000), _istMin = _istNow.getUTCHours() * 60 + _istNow.getUTCMinutes();
+            if (_istMin >= 940 && window.__wmsPxCloseDay !== _wmsIstDay() && !wmsPxCoolingDown()) {
+                window.__wmsPxCloseDay = _wmsIstDay();
+                await wmsStandardRefresh(true, { manual: true });
+                return;
+            }
             if (now - _wmsLastMcxFetch < wmsMcxRefreshInterval) return;
             _wmsLastMcxFetch = now;
             await wmsStandardRefresh(true, { mcxOnly: true });
