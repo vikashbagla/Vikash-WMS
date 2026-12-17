@@ -135,3 +135,13 @@ test('order calls are off unless the service is in test mode', async () => {
   await assert.rejects(mosl.post({}, '/rest/trans/v9/other', {}), /not an order call/);
   mosl.allowOrders('idle');
 });
+
+test('MO5002 ("network issue") on a modify is an unclear reply, never a refusal (MOSL T5, 17-Dec)', async () => {
+  const { MoslBroker } = require('../broker/mosl.js');
+  const b = new MoslBroker({ post: async (_c, path) => path.includes('orderdetail') || path.includes('OrderDetail')
+    ? { http: 200, json: { status: 'SUCCESS', data: [{ uniqueorderid: 'U1', orderstatus: 'Confirm', ordertype: 'Limit', price: 12353, triggerprice: 0, quantityinlot: 1, totalqtytraded: 0, lastmodifiedtime: '17-Dec-2026 14:17:00' }] } }
+    : { http: 200, json: { status: 'ERROR', message: 'Response Receive Failed Due to Some Network Issue', errorcode: 'MO5002' } } });
+  b.setSession('a1', { clientId: 'X' });
+  const r = await b.modify('a1', { id: 'U1', type: 1, limitPrice: 12352 });
+  assert.equal(r.unclear, true); assert.equal(r.code, 'UNCLEAR');
+});

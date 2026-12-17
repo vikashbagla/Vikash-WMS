@@ -238,7 +238,7 @@ class Engine {
     if (ch.qty != null) o.qtyChanges.push(ch.qty);
     o.inFlight = true;
     const r = await this._call(() => this.broker.modify(o.account, body));
-    o.inFlight = false;
+    o.inFlight = false; o.lastChangeAt = this.clock.now();   // R6.3 (MOSL T5, 17-Dec): the next change waits 1 s from MOSL's answer, not from this send
     if (r.ok || r.code === 'NO_CHANGE') {                    // C17, C18
       if (ch.trigger != null) o.trigger = ch.trigger;
       if (ch.trigger === 0) o.ftype = T.TYPE.LIMIT;
@@ -270,6 +270,7 @@ class Engine {
     o.lastChangeAt = this.clock.now();
     o.cancelRequested = true;
     const r = await this._call(() => this.broker.cancel(o.account, o.brokerId));
+    o.lastChangeAt = this.clock.now();                       // R6.3: counted from MOSL's answer
     if (r.ok || r.code === 'ALREADY_CANCELLED') {
       this._endChase(o, 'cancelled by caller');
       return this._report(row, { status: 'DONE', broker_order_id: o.brokerId, note: 'cancel accepted', broker_response: r.raw });
@@ -535,7 +536,7 @@ class Engine {
     o.inFlight = true; o.lastChangeAt = now;
     o.changes.push(n.limit);
     const r = await this._call(() => this.broker.modify(o.account, body));
-    o.inFlight = false;
+    o.inFlight = false; o.lastChangeAt = this.clock.now();            // R6.3 (T5, 17-Dec): 1 s counted from MOSL's answer
     if (r.ok || r.code === 'NO_CHANGE') {
       o.limit = n.limit; o.moves += 1;
       this._logMove(o, 'stage2', n.limit, r.ok ? 'ok' : 'no change');

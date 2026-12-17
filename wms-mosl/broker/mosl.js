@@ -75,7 +75,10 @@ class MoslBroker {
 
   _refusal(j) {
     const message = String(j.message || j.status || 'refused');
-    return { ok: false, definite: true, code: T.codeOf(j.errorcode, message), message: j.errorcode ? `${j.errorcode} ${message}` : message, raw: j };
+    const code = T.codeOf(j.errorcode, message);
+    const text = j.errorcode ? `${j.errorcode} ${message}` : message;
+    if (code === 'UNCLEAR') return { ok: false, unclear: true, definite: false, code, message: text, raw: j };   // R6.4: read the order before anything else
+    return { ok: false, definite: true, code, message: text, raw: j };
   }
 
   async place(account, body) {

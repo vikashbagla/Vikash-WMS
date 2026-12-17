@@ -334,6 +334,21 @@ test('C75/C53 two changes within 1 s → second waits; rows run in the order wri
   assert.ok(seq[1][1] - seq[0][1] >= 1000 && seq[2][1] - seq[1][1] >= 1000);
 });
 
+test('C75 (MOSL T5, 17-Dec) a burst of 10 changes → sent one at a time, each ≥ 1 s after MOSL answered the one before, in the order written', async () => {
+  const h = setup();
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'BUY', lots: 1, price: 199000 } });
+  h.engine.handle(row);
+  h.broker.b.modifyDelayMs = 1500;                                     // MOSL answers a change in 1.5 s
+  for (let g = 1; g <= 10; g++) h.engine.handle({ id: `mb${g}`, action: 'modify', parent_command_id: row.id, root_command_id: row.id, order_kind: 'LIMIT', payload: { price: 199000 - g } });
+  await h.advance(40000);
+  const mods = h.broker.calls.filter((c) => c.kind === 'modify');
+  assert.equal(mods.length, 10, 'every change sent');
+  assert.equal(h.broker.maxInFlightModify, 1, 'never two changes to MOSL at once');
+  const st = h.broker.modifyStarts, en = h.broker.modifyEnds;
+  for (let i = 1; i < st.length; i++) assert.ok(st[i] - en[i - 1] >= 1000, `change ${i + 1} sent ${st[i] - en[i - 1]} ms after MOSL answered the one before`);
+  assert.deepEqual(mods.map((c) => c.body.limit ?? c.body.price ?? c.body.limitPrice), mods.map((_, i) => 199000 - (i + 1)), 'in the order written');
+});
+
 test('C35 modify arrives while chasing → applied; chase continues from the new values', async () => {
   const h = setup();
   h.quote(SYM, { bid: 200500, ask: 200510, last: 200505 });

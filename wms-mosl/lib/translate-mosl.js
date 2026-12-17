@@ -160,6 +160,7 @@ function statusOf(text, filled, qty) {
 /** Known MOSL refusal codes → the engine's codes (register M2–M8). Anything else is a plain refusal. */
 const CODES = {
   '1000310': 'FROZEN',          // M7 — after an unanswered modify, nothing more accepted
+  MO5002: 'UNCLEAR',            // M7 (T5, 17-Dec) — "Response Receive Failed Due to Some Network Issue": the change may or may not have gone through
   MO1089: 'STALE_MODIFY_TIME',  // M6 — lastmodifiedtime not current: read again, retry once
   MO3035: 'RATE',               // M8
   MO1078: 'REFUSED',            // M4 — stop limit on the wrong side of the trigger (caught before send, rule 1.7)

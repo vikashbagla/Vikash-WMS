@@ -56,6 +56,16 @@ class FakeMosl {
   }
 
   async modify(account, body) {
+    (this.modifyStarts = this.modifyStarts || []).push(this.clock.now());
+    this.inFlightModify = (this.inFlightModify || 0) + 1;
+    this.maxInFlightModify = Math.max(this.maxInFlightModify || 0, this.inFlightModify);
+    try {
+      if (this.b.modifyDelayMs) await this.clock.sleep(this.b.modifyDelayMs);   // a slow MOSL reply (T5, 17-Dec)
+      return await this._modify(account, body);
+    } finally { this.inFlightModify -= 1; (this.modifyEnds = this.modifyEnds || []).push(this.clock.now()); }
+  }
+
+  async _modify(account, body) {
     const o = this.orders.get(body.id);
     // the adapter repeats every field from a fresh read (M6) — the fake does the same, so the wire is checked
     const wire = o ? T.modifyWire(body, { uniqueorderid: o.id, ordertype: o.type === 4 ? 'Stop Loss' : 'Limit', price: o.limitPrice,
