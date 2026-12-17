@@ -4062,11 +4062,11 @@ function wmsPxLoginWatch(check) {
 }
 // 🔄 / F5: re-check the login if it is not there, then fetch every price (joins a refresh already running).
 function wmsPxManualRefresh(check) {
-    if (wmsPxCoolingDown()) {
+    if (wmsPxCoolingDown() && !wmsPxSharedOn()) {   // the shared MOSL copy is never paused by Fyers' limits
         try { if (typeof showAlert === 'function') showAlert('Fyers limit reached — prices resume in ' + Math.ceil((_wmsPxCoolUntil - Date.now()) / 1000) + ' s', 'warning', 3000); } catch (e) {}
         return;
     }
-    var go = function () { if (window.fyersToken) { wmsStandardRefresh(true, { manual: true }); wmsPxLoginReady(); } };
+    var go = function () { if (window.fyersToken || wmsPxSharedOn()) { wmsStandardRefresh(true, { manual: true }); wmsPxLoginReady(); } };
     if (!window.fyersToken && typeof check === 'function') { Promise.resolve(check()).then(go).catch(function () {}); return; }
     go();
 }
@@ -4418,7 +4418,7 @@ function wmsStandardRefresh(forceRefresh, opts) {
 async function _wmsStandardRefreshRun(forceRefresh, opts) {
     opts = opts || {};
     var _wmsMainGotPrices = false;   // set when the main request returns at least one price
-    if (!window.fyersToken || !window.fyersCall) return;
+    if ((!window.fyersToken && !wmsPxSharedOn()) || !window.fyersCall) return;   // shared MOSL copy needs no Fyers login
     if (wmsRefreshSymbols.length === 0) return;
 
     // Tab Sync note: follower protection is structural, not checked here.
@@ -4450,6 +4450,7 @@ async function _wmsStandardRefreshRun(forceRefresh, opts) {
         var _wantShared = toFetch.filter(wmsPxSharedUser).length;
         toFetch = wmsPxApplyShared(toFetch, _pxSeq);
         if (_wantShared && toFetch.length === 0) window.wmsPxState.lastLiveAt = Date.now();
+        if (!window.fyersToken) { toFetch = []; wmsRefreshRender(); }   // no Fyers login: only what the copy has
     }
 
     // 2. Fetch from Fyers — ONE lean call for the whole list. The fyers-market-data EF
