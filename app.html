@@ -287,6 +287,18 @@
         // to the metered Supabase path. Non-quote actions ('tradebook','history')
         // still use the Supabase EF below.
         if (payload && payload.action === 'quotes') {
+            // Shared MOSL copy first (Live Prices Stream Plan v3, phase 4, 17-Dec-2026): whatever the fresh copy holds is
+            // answered from it; only the symbols it lacks go to Fyers. payload.sharedOnly → never ask Fyers (5-s ticks).
+            if (!payload.__noShared && typeof window.wmsPxQuotesFromShared === 'function' && window.wmsPxSharedAll && window.wmsPxSharedAll()) {
+                const _sh = await window.wmsPxQuotesFromShared(payload.symbols);
+                if (_sh.d.length && !_sh.missing.length) { window.__priceWorkerOk(); return { s: 'ok', code: 200, message: '', d: _sh.d }; }
+                if (payload.sharedOnly) return { s: 'ok', code: 200, message: '', d: _sh.d };
+                if (_sh.d.length) {
+                    const _rest = await window.fyersCall(Object.assign({}, payload, { symbols: _sh.missing, __noShared: true }));
+                    return Object.assign({}, _rest, { s: 'ok', d: _sh.d.concat((_rest && _rest.d) || []) });
+                }
+            }
+            if (payload.sharedOnly) return { s: 'ok', code: 200, message: '', d: [] };
             // Fyers Standard-plan budget (Phase 4, 16-Dec-2026): after "too many requests" every price request
             // waits out a cool-down (no network call), and each request is counted against this device's day.
             if (typeof wmsPxCoolingDown === 'function' && wmsPxCoolingDown()) {
@@ -604,7 +616,7 @@
         _idxRetryTimer = setTimeout(function () { _idxRetryTimer = null; fetchIndexPrices(); }, 5000);
     }
 
-    async function fetchIndexPrices() {
+    async function fetchIndexPrices(sharedOnly) {
         try {
             // DB token flag (checkFyersAuth sets window.fyersToken = 'db' after the morning login)
             var token = window.fyersToken;
@@ -622,9 +634,9 @@
             var extra = (window.wmsTickerExtra || []).map(function (x) { return x && x.sym; })
                 .filter(function (s) { return s && symbols.indexOf(s) < 0; });
 
-            var result = await window.fyersCall({ action: 'quotes', symbols: symbols.concat(extra) });
-            if ((!result || !result.d) && extra.length) result = await window.fyersCall({ action: 'quotes', symbols: symbols });  // a bad extra symbol never costs the 4 indices
-            if (!result || !result.d) { idxRetrySoon(); return; }
+            var result = await window.fyersCall({ action: 'quotes', symbols: symbols.concat(extra), sharedOnly: !!sharedOnly });
+            if ((!result || !result.d) && extra.length && !sharedOnly) result = await window.fyersCall({ action: 'quotes', symbols: symbols });  // a bad extra symbol never costs the 4 indices
+            if (!result || !result.d) { if (!sharedOnly) idxRetrySoon(); return; }
 
             // Dynamic mapping — gold symbol may vary
             var mapping = {};
@@ -643,7 +655,7 @@
                 var key = mapping[q.n];
                 if (key) paintIndex(key, v, false);
             });
-            if (!got) { idxRetrySoon(); return; }
+            if (!got) { if (!sharedOnly) idxRetrySoon(); return; }
             _idxFailStreak = 0;
             cache.gold = goldSym; cache.ts = Date.now();
             idxCacheWrite(cache);
@@ -661,11 +673,17 @@
         fetchIndexPrices();
         // Phase 4 (16-Dec-2026, Fyers Standard-plan budget): every 60 s, and only while the app is on screen
         // and a market is open (it used to run every 30 s, day and night).
+        // Shared MOSL copy on (phase 4, 17-Dec-2026): every 5 s from the copy (no Fyers request); anything the copy
+        // lacks (e.g. the gold contract) is still asked of Fyers once a minute.
+        var _idxTick = 0;
         _indexRefreshTimer = setInterval(function () {
             if (document.hidden) return;
             if (typeof wmsIsMarketHours === 'function' && typeof wmsIsMcxHours === 'function' && !wmsIsMarketHours() && !wmsIsMcxHours()) return;
-            _idxFailStreak = 0; fetchIndexPrices();
-        }, 60000);
+            var shared = window.wmsPxSharedAll && window.wmsPxSharedAll();
+            _idxTick++;
+            if (!shared && _idxTick % 12 !== 0) return;
+            _idxFailStreak = 0; fetchIndexPrices(shared && _idxTick % 12 !== 0);
+        }, 5000);
     }
 
     // ============================================================

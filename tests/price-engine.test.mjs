@@ -102,5 +102,16 @@ await S.wmsStandardRefresh(true, { manual: true });
 ok('copy over 2 min old → holdings go back to Fyers', calls.length === 1 && calls[0].length === 3);
 vm.runInContext('WMS_PX_SHARED_USERS.holdings = false;', sandbox);
 
+// 6. Any price request (fyersCall): answered from the fresh copy; only missing symbols reported for Fyers.
+vm.runInContext('WMS_PX_SHARED_ALL = true; _wmsPxShared.readAt = 0;', sandbox);
+sharedAt = Date.now();
+const q = await S.wmsPxQuotesFromShared(['NSE:AAA-EQ', 'NSE:ZZZ-EQ']);
+ok('copy answers what it has, in Fyers shape', q.d.length === 1 && q.d[0].n === 'NSE:AAA-EQ' && q.d[0].v.lp === 110 && q.d[0].v.chp === 10 && q.d[0].v.symbol === 'NSE:AAA-EQ');
+ok('missing symbols left for Fyers', q.missing.length === 1 && q.missing[0] === 'NSE:ZZZ-EQ');
+sharedAt = Date.now() - 180000; vm.runInContext('_wmsPxShared.readAt = 0;', sandbox);
+const q2 = await S.wmsPxQuotesFromShared(['NSE:AAA-EQ']);
+ok('stale copy → everything to Fyers', q2.d.length === 0 && q2.missing.length === 1);
+vm.runInContext('WMS_PX_SHARED_ALL = false;', sandbox);
+
 console.log(`price-engine: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

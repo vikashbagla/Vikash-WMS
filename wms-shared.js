@@ -4150,9 +4150,13 @@ function wmsIsRefreshWindow() {
 // time under the dots turns amber. Users: holdings · watchlist · sold · fno (F&O / MCX contracts, their shares,
 // Auto Trading, Reports-only) — the header index ticker is switched separately (m-ticker.js).
 var WMS_PX_SHARED_USERS = { holdings: false, watchlist: false, sold: false, fno: false };
-// Steps 4.2–4.3 (17-Dec-2026): holdings (checked by the owner 14:45) and the watchlist read the shared copy on the
-// dev site only; production stays on Fyers until phase 6.
-if (window.WMS_ENV === 'dev') { WMS_PX_SHARED_USERS.holdings = true; WMS_PX_SHARED_USERS.watchlist = true; }
+// Steps 4.2–4.6 (17-Dec-2026): holdings and the watchlist checked by the owner (14:45, 14:53) → owner: "switch the
+// entire app". On the dev site every price user reads the shared copy, and so does every other price request in the
+// app (index ticker, Reports, order screens, Scalp, the watchlist's first load — see wmsPxQuotesFromShared, used by
+// window.fyersCall). Production stays on Fyers until phase 6.
+var WMS_PX_SHARED_ALL = false;
+if (window.WMS_ENV === 'dev') { Object.keys(WMS_PX_SHARED_USERS).forEach(function (k) { WMS_PX_SHARED_USERS[k] = true; }); WMS_PX_SHARED_ALL = true; }
+window.wmsPxSharedAll = function () { return WMS_PX_SHARED_ALL; };
 var WMS_PX_SHARED_STALE_MS = 120000;   // copy older than 2 min → Fyers backup
 var WMS_PX_SHARED_MS = 5000;           // devices read the copy every 5 s
 // Dev-site test switch (this browser only): localStorage 'wms_px_shared' = 'holdings,watchlist' or 'all'.
@@ -4227,6 +4231,25 @@ function wmsPxSharedTick() {
     }).catch(function () {});
 }
 if (typeof window.addEventListener === 'function') _wmsPxSharedTimer = setInterval(wmsPxSharedTick, WMS_PX_SHARED_MS);
+// Any price request (window.fyersCall 'quotes'): answer what the fresh shared copy has, in Fyers' own reply shape;
+// return the symbols it lacks so only those go to Fyers. A stale or unreadable copy → everything goes to Fyers.
+async function wmsPxQuotesFromShared(symbols) {
+    var list = Array.isArray(symbols) ? symbols : (symbols ? [symbols] : []);
+    if (!WMS_PX_SHARED_ALL || !list.length) return { d: [], missing: list };
+    await wmsPxReadShared();
+    if (!wmsPxSharedFresh()) return { d: [], missing: list };
+    var d = [], missing = [];
+    list.forEach(function (sym) {
+        var p = _wmsPxShared.prices[sym];
+        if (!p || !(p.lp > 0)) { missing.push(sym); return; }
+        var ch = p.pc > 0 ? Math.round((p.lp - p.pc) * 100) / 100 : 0;
+        d.push({ n: sym, s: 'ok', v: { lp: p.lp, ch: ch, chp: p.pc > 0 ? Math.round(ch / p.pc * 10000) / 100 : 0,
+            high_price: p.h || null, low_price: p.l || null, open_price: p.o || null, prev_close_price: p.pc || null,
+            symbol: sym, short_name: sym.replace(/^[A-Z]+:/, ''), src: 'mosl' } });
+    });
+    return { d: d, missing: missing };
+}
+window.wmsPxQuotesFromShared = wmsPxQuotesFromShared;
 window.wmsPxSharedStatus = function () {
     return { users: WMS_PX_SHARED_USERS, fresh: wmsPxSharedFresh(), age_s: _wmsPxShared.updatedAt ? Math.round((Date.now() - _wmsPxShared.updatedAt) / 1000) : null,
         symbols: Object.keys(_wmsPxShared.prices).length, last: window.wmsPxState.shared || null, fails: _wmsPxShared.fails };
