@@ -18,7 +18,7 @@
 const LISTS = ['NSE', 'BSE', 'NSEFO', 'BSEFO', 'MCX'];
 const FO_EXCHANGE = { NSEFO: 'NSE', BSEFO: 'BSE', MCX: 'MCX' };
 /** BSE index short names in MOSL's BSE F&O list → the master's underlying name (17-Dec; checked by bse_fo in the report). */
-const BSE_INDEX = { BSX: 'SENSEX', BKX: 'BANKEX' };
+const BSE_INDEX = { BSX: 'SENSEX', BKX: 'BANKEX', BIT: 'FOCIT', SX50: 'SENSEX50' };   // BIT = BSE Focused IT (Fyers FOCIT)
 const RETRY_MS = 30 * 60000;
 const START_MIN = 10 * 60 + 30;          // 10:30 IST, Saturday
 const LAST_MIN = 23 * 60;                // no new try after 23:00 IST; a failure then is final for the day
