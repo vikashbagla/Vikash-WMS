@@ -7,6 +7,8 @@
 //                    in this mode. Needs the test gate to hand out MOSL rows (MOSL Plan 2.1.1 — not yet).
 //   live           — not in this version (B3 / B5, with your OK).
 //
+// 0.3.1 (17-Dec-2026, MOSL Plan 3.2.3 / §5.1): the weekly MOSL code refresh (lib/codes-sync.js) — Saturday 10:30 IST and the
+// Master Data "MOSL Sync" button; read-only towards MOSL; changes written only through securities-mosl-sync.
 // 0.3.0 (10-Dec-2026, MOSL Plan 2.1.1): the order part — engine, chase, pacing, the MOSL adapter (orders, books, order +
 // trade feed), MOSL's own price feed (D1), contract lists — proven on the fake MOSL (tests/). Nothing is sent to MOSL
 // unless the mode is test. Each service keeps its own code (D3); this one mirrors wms-fyers' test mode.
@@ -47,6 +49,7 @@ function health() {
     price_feed: prices ? { connected: prices.connected, ticks: prices.ticks, symbols: [...prices.symbols.keys()] } : null,
     order_feeds: Object.fromEntries([...feeds].map(([a, f]) => [a.slice(0, 8), { state: f.state, events: f.events }])),
     engine: engine ? engine.health() : null,
+    mosl_codes: (typeof codes !== 'undefined' && codes) ? { running: codes.running, last: codes.last, done_day: codes.doneDay } : null,
   };
 }
 const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(health())); });
@@ -201,6 +204,28 @@ process.on('SIGINT', () => stop('SIGINT'));
 server.listen(PORT, '127.0.0.1', () => log('started', { version: VERSION, port: PORT }));
 
 if (MODE === 'test') runTest().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
+
+// ───────────────────────── weekly MOSL code refresh (MOSL Plan §5.1, Rulebook R3.2.3) ─────────────────────────
+// Runs in every mode (idle and test): Saturday 10:30 IST and on the Master Data button. Read-only towards MOSL; the
+// changes go to the master only through the signed function securities-mosl-sync. Skipped without settings (e.g. the
+// unit test), so the starter build still makes no call.
+let codes = null;
+if (CFG.supabaseUrl && CFG.hmacSecret && process.env.PG_HOST) {
+  const mosl = require('./lib/mosl');
+  const { callFn } = require('./lib/signed');
+  const { CodesSync } = require('./lib/codes-sync');
+  const loginKey = process.env.WMS_MOSL_LOGIN_KEY || 'VEINS';
+  codes = new CodesSync({
+    call: async (op, args) => { const r = await callFn(CFG, 'securities-mosl-sync', { op, ...args }, 60000); if (r.status !== 200) throw new Error(`securities-mosl-sync ${op}: http ${r.status}`); return r.json; },
+    login: () => mosl.login(CFG, loginKey), forget: mosl.forget, post: mosl.post, log });
+  setInterval(() => { codes.tick().catch((e) => log('mosl_codes_tick_failed', { err: e.message })); }, 60000);
+  // the Master Data button: a notice on channel wms_mosl_codes (the listen-only role — R11)
+  const pg = require('pg');
+  const { startListening } = require('./lib/listen');
+  startListening({ Client: pg.Client, channels: ['wms_mosl_codes'], probeChannel: 'wms_probe_mosl_codes',
+    pgConfig: { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432, database: process.env.PG_DATABASE || 'postgres', user: process.env.PG_USER, password: process.env.PG_PASSWORD },
+    onNotify: () => { log('mosl_codes_requested', {}); codes.request(); codes.tick().catch(() => {}); }, onConnect: () => {}, log });
+}
 
 // no-order tests (run.json); skipped without settings (e.g. the unit test) or when the plan has expired
 let plan = null; try { plan = JSON.parse(fs.readFileSync(path.join(__dirname, 'run.json'), 'utf8')); } catch (_) {}
