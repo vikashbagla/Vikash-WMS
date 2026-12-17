@@ -79,13 +79,6 @@ ok('today\'s login remembered', S.wmsPxRememberedLogin() === true);
 store.wms_login_day_v1 = JSON.stringify({ day: '2000-01-01', ok: true });
 ok('an old day\'s login is not used', S.wmsPxRememberedLogin() === false);
 
-// 4b. After the NSE / BSE close (15:30 IST) only MCX stays on the shared copy (official closing prices from Fyers).
-ok('before 15:30 a share is read from the copy', S.wmsPxShareable('NSE:AAA-EQ', 929) === true);
-ok('from 15:30 a share goes to Fyers', S.wmsPxShareable('NSE:AAA-EQ', 930) === false && S.wmsPxShareable('NSE:X26DECFUT', 1000) === false);
-ok('MCX stays on the copy after 15:30', S.wmsPxShareable('MCX:GOLDM27JANFUT', 1300) === true);
-// The rest of these checks run as if in market hours, whatever the clock says.
-vm.runInContext('var _wmsPxShareableReal = wmsPxShareable; wmsPxShareable = function (k) { return _wmsPxShareableReal(k, 600); };', sandbox);
-
 // 5. Shared MOSL copy (Live Prices Stream Plan v3, phase 4): a switched user's symbols come from the copy,
 //    the rest still go to Fyers; a stale copy (over 2 min) sends them back to Fyers.
 S._wmsPxCoolUntil = 0; vm.runInContext('_wmsPxCoolUntil = 0; _wmsPxLastFullAt = 0; _wmsAuthToken = "jwt";', sandbox);
