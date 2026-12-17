@@ -17,6 +17,8 @@
 
 const LISTS = ['NSE', 'BSE', 'NSEFO', 'BSEFO', 'MCX'];
 const FO_EXCHANGE = { NSEFO: 'NSE', BSEFO: 'BSE', MCX: 'MCX' };
+/** BSE index short names in MOSL's BSE F&O list → the master's underlying name (17-Dec; checked by bse_fo in the report). */
+const BSE_INDEX = { BSX: 'SENSEX', BKX: 'BANKEX' };
 const RETRY_MS = 30 * 60000;
 const START_MIN = 10 * 60 + 30;          // 10:30 IST, Saturday
 const LAST_MIN = 23 * 60;                // no new try after 23:00 IST; a failure then is final for the day
@@ -70,12 +72,32 @@ function compare(lists, master) {
   }
 
   // ---- F&O and MCX: exchange + underlying + expiry (+ option type + strike) ----
+  // BSE F&O uses BSE's own short names (BSX = SENSEX, AXISBANK options under a BSE asset code), so its underlying is
+  // read from MOSL's own lists (tracker 3.2.5, your OK 17-Dec): an index by BSE_INDEX; a stock by its underlying
+  // token (ultoken) looked up in MOSL's BSE share list. bse_fo in the report shows how each name was resolved.
+  const bseCash = new Map((lists.BSE || []).map((x) => [Number(x.scripcode), String(x.scripshortname || '').trim().toUpperCase()]));
+  const bseFo = { index: {}, stock_by_token: 0, unresolved: 0, unresolved_names: {} };
+  const underlyingOf = (list, x) => {
+    const short = String(x.scripshortname || '').trim().toUpperCase();
+    if (list !== 'BSEFO') return short;
+    const instr = String(x.instrumentname || '').toUpperCase();
+    if (/IDX$/.test(instr)) {
+      const name = BSE_INDEX[short] || short;
+      if (!bseFo.index[short]) bseFo.index[short] = { as: name, ultoken: x.ultoken ?? null, sample: String(x.scripname || '') };
+      return name;
+    }
+    const viaToken = bseCash.get(Number(x.ultoken));
+    if (viaToken) { bseFo.stock_by_token++; return viaToken; }
+    bseFo.unresolved++;
+    if (Object.keys(bseFo.unresolved_names).length < 40 && !bseFo.unresolved_names[short]) bseFo.unresolved_names[short] = { ultoken: x.ultoken ?? null, sample: String(x.scripname || '') };
+    return short;
+  };
   const fo = new Map();
   for (const list of ['NSEFO', 'BSEFO', 'MCX']) {
     for (const x of lists[list] || []) {
       const instr = String(x.instrumentname || '').toUpperCase(); const exp = expiryOf(x); const code = Number(x.scripcode);
       if (!exp || !code) continue;
-      const base = `${FO_EXCHANGE[list]}|${String(x.scripshortname || '').trim().toUpperCase()}|${exp}`;
+      const base = `${FO_EXCHANGE[list]}|${underlyingOf(list, x)}|${exp}`;
       let key = null;
       if (/^FUT/.test(instr)) key = `${base}|FUT`;
       else if (/^OPT/.test(instr)) key = `${base}|${String(x.optiontype || '').trim().toUpperCase()}|${Number(x.strikeprice)}`;
@@ -99,7 +121,7 @@ function compare(lists, master) {
 
   const sum = (k) => by.db[k] + by.nfo[k];
   const counts = { added: sum('added'), updated: sum('updated'), no_longer_listed: sum('no_longer_listed'), not_matched: sum('not_matched'),
-    unchanged: sum('unchanged'), by, ids, lists: Object.fromEntries(LISTS.map((l) => [l, (lists[l] || []).length])) };
+    unchanged: sum('unchanged'), by, ids, bse_fo: bseFo, lists: Object.fromEntries(LISTS.map((l) => [l, (lists[l] || []).length])) };
   return { changes, counts };
 }
 
@@ -150,7 +172,7 @@ class CodesSync {
       const a = await this.call('apply', { run_id: runId, trigger, changes, counts });
       if (!a || !a.ok) throw new Error(`write failed: ${(a && a.error) || 'no reply'}`);
       if (trigger !== 'button') this.doneDay = p.date;
-      this.last = { at: new Date().toISOString(), ok: true, trigger, counts: { ...counts, by: undefined, ids: undefined }, written: a.written };
+      this.last = { at: new Date().toISOString(), ok: true, trigger, counts: { ...counts, by: undefined, ids: undefined, bse_fo: undefined }, written: a.written };
       this.log('mosl_codes_done', this.last);
       return this.last;
     } catch (e) {
