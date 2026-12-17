@@ -916,6 +916,64 @@ test('R7.17.4 learned late: a resting CARRY order from an earlier day, gone from
   assert.equal(h.calls('place').length, 2, 'placed again this session');
 });
 
+// 18-Dec (T-B4, owner's rule): MOSL lists an unfilled order overnight and clears it early next morning without a
+// message; the service looks 30 min before the open, every 5 min until the open, and once at the open.
+const IST_OPEN = (now) => Date.parse(new Date(now + 5.5 * 3600e3).toISOString().slice(0, 10) + 'T09:00:00+05:30');
+const D8 = (hhmm) => Date.parse(`2026-12-08T${hhmm}:00+05:30`);
+
+test('R7.17.4 (18-Dec): no look through the night; at 08:30 the order is gone → held, sent at the 09:00 open', async () => {
+  const h = setup({ openAt: IST_OPEN });
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);     // sent 07-Dec 09:30
+  const o = h.engine.orders.get(row.id);
+  h.clock.t = D8('00:30'); h.market.open = false; await h.advance(1000);
+  assert.equal(h.calls('orderBook').length, 0, 'no look at night');
+  h.broker.orders.delete(o.brokerId);                                       // MOSL clears it early morning
+  h.clock.t = D8('08:29'); await h.advance(1000);
+  assert.equal(h.calls('orderBook').length, 0, 'not before 08:30');
+  await h.advance(2 * 60e3);                                                // 08:31
+  assert.equal(h.replaced.length, 1, 'gone → held as a linked order');
+  assert.equal(h.calls('place').length, 1, 'not sent while closed');
+  h.clock.t = D8('09:00'); h.market.open = true; await h.advance(1000);
+  assert.equal(h.calls('place').length, 2, 'sent at the open');
+});
+
+test('R7.17.4 (18-Dec): still listed at 08:30, cleared at 08:45 → caught by the 5-minute look, sent at the open', async () => {
+  const h = setup({ openAt: IST_OPEN });
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  const o = h.engine.orders.get(row.id);
+  h.clock.t = D8('08:30'); h.market.open = false; await h.advance(1000);
+  assert.equal(h.replaced.length, 0, 'still listed → left alone');
+  h.broker.orders.delete(o.brokerId);
+  await h.advance(16 * 60e3);                                               // 08:47
+  assert.equal(h.replaced.length, 1);
+  h.clock.t = D8('09:00'); h.market.open = true; await h.advance(1000);
+  assert.equal(h.calls('place').length, 2);
+});
+
+test('R7.17.4 (18-Dec): still working at MOSL after the open → MOSL carried it; not sent again, no more looks', async () => {
+  const h = setup({ openAt: IST_OPEN });
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  h.clock.t = D8('08:55'); h.market.open = false; await h.advance(1000);
+  h.clock.t = D8('09:00'); h.market.open = true; await h.advance(6 * 60e3);
+  const n = h.calls('orderBook').length;
+  await h.advance(30 * 60e3);
+  assert.equal(h.replaced.length, 0); assert.equal(h.calls('place').length, 1);
+  assert.equal(h.calls('orderBook').length, n, 'no further looks once settled');
+});
+
+test('R7.17.4 (18-Dec): MOSL\'s book cannot be read → not taken as "gone" (no duplicate); read again in 5 min', async () => {
+  const h = setup({ openAt: IST_OPEN });
+  const row = carryLimit(); h.engine.handle(row); await h.advance(500);
+  const o = h.engine.orders.get(row.id);
+  const real = h.broker.orderBook.bind(h.broker); let fail = true;
+  h.broker.orderBook = async (a) => (fail ? { ok: false, message: 'session expired' } : real(a));
+  h.broker.orders.delete(o.brokerId);
+  h.clock.t = D8('08:30'); h.market.open = false; await h.advance(1000);
+  assert.equal(h.replaced.length, 0, 'an unread book never carries the order');
+  fail = false; await h.advance(6 * 60e3);
+  assert.equal(h.replaced.length, 1, 'read OK, gone → held');
+});
+
 test('C59 held CARRY MARKET + trigger, the open is already past the trigger → sent at the open, held gap_wait_s, then the chase', async () => {
   const start = Date.parse('2026-12-07T03:29:00Z');           // 08:59 IST, market closed
   const h = setup({ start, openAt: Date.parse('2026-12-07T03:30:00Z') });

@@ -51,7 +51,7 @@ export function setup({ start = Date.parse('2026-12-07T04:00:00Z'), openAt } = {
   };
   const prices = { subscribe(s) { subs.add(s); subLog.push(['sub', s]); }, unsubscribe(s) { subs.delete(s); subLog.push(['unsub', s]); } };
   const market = { open: true };                                                       // B4: the calendar's answer (true / false / null)
-  const sessions = { openAt: () => (openAt != null ? openAt : Date.parse('2026-12-07T03:30:00Z')),   // 09:00 IST
+  const sessions = { openAt: (ex, now) => (typeof openAt === 'function' ? openAt(now) : openAt != null ? openAt : Date.parse('2026-12-07T03:30:00Z')),   // 09:00 IST
     isOpen: () => market.open };
   const pacerAlerts = [];
   const pacer = new Pacer({ clock, onHigh: (a, k) => pacerAlerts.push({ a, k }) });

@@ -331,14 +331,23 @@ class Engine {
     for (const o of [...this.orders.values()]) {
       if (!o.carry || o.dropped || FINAL.has(o.status)) continue;
       if (o.phase === 'held' && !o.sending && this._marketOpen(o) === true) await this._carrySend(o);
-      else if (o.brokerId && o.sentDay && o.sentDay < today && !o.dayChecked) {
-        o.dayChecked = true;                               // R7.17.4: learned late — read MOSL's book once
+      else if (o.brokerId && o.sentDay && o.sentDay < today && !o.dayDone && now >= (o.dayCheckAt || 0)) {
+        // R7.17.4 (owner's rule, 18-Dec): MOSL keeps an unfilled order listed overnight and clears it early next
+        // morning without a message (T-B4). So the next-day look is made 30 min before the open, again every
+        // 5 min until the open, and a last time at the open — never through the night.
+        const open = this.sessions.openAt(o.row.contract.exchange, now);
+        const firstLook = open - 30 * 60000;
+        if (now < firstLook) { o.dayCheckAt = firstLook; continue; }
+        o.dayCheckAt = now + 5 * 60000;
         await this._refresh(o);
-        if (!FINAL.has(o.status) && !o.dropped) {
-          const book = await this._call(() => this.broker.orderBook(o.account));
-          const there = book.ok && (book.orders || []).some((y) => y.id === o.brokerId && !FINAL.has(T.statusOf(y.status, y.filledQty, y.qty)));
-          if (!there) await this._carryDropped(o, 'not in today\'s book');
-        }
+        if (FINAL.has(o.status) || o.dropped) continue;
+        const book = await this._call(() => this.broker.orderBook(o.account));
+        if (!book.ok) { this.log('carry_book_unread', { row: o.row.id, err: book.message }); continue; }   // not "gone": no duplicate
+        const there = (book.orders || []).some((y) => y.id === o.brokerId && !FINAL.has(T.statusOf(y.status, y.filledQty, y.qty)));
+        if (!there) { o.dayDone = true; await this._carryDropped(o, 'cleared by MOSL overnight'); continue; }
+        if (this._marketOpen(o) === true) {               // still working at MOSL after the open: MOSL carried it
+          o.dayDone = true; this.log('carry_kept_by_mosl', { row: o.row.id, broker_order_id: o.brokerId });
+        } else this.log('carry_still_listed', { row: o.row.id, broker_order_id: o.brokerId });
       }
     }
   }
