@@ -2777,6 +2777,36 @@ async function runFOSyncEF() {
     }
 }
 
+// MOSL Sync — the weekly MOSL code refresh on demand (17-Dec-2026; MOSL Order Build Plan §5.1, Rulebook R3.2.3).
+// MOSL answers only the Droplet, so this button only asks: the securities-mosl-sync Edge Function notifies the
+// MOSL service (wms-mosl), which downloads MOSL's lists within a minute, writes only the changed MOSL codes and
+// emails the result. Runs by itself every Saturday 10:30 IST.
+async function runMoslSyncEF() {
+    const btn = document.getElementById('btnMoslSync');
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Asking…'; }
+    try {
+        const call = async (op) => {
+            const res = await fetch(SUPABASE_URL + '/functions/v1/securities-mosl-sync', {
+                method: 'POST', headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ op }) });
+            return { res, body: await res.json().catch(() => ({})) };
+        };
+        const r = await call('request');
+        if (!r.res.ok || !r.body.ok) { alert('MOSL Sync could not be started:\n\n' + JSON.stringify(r.body, null, 2)); return; }
+        const l = await call('last');
+        const last = (l.body.runs || [])[0];
+        const when = (iso) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+        const lastLine = last
+            ? 'Last run: ' + when(last.started_at) + ' (' + last.trigger + ') — ' + (last.ok === true ? 'done' : last.ok === false ? 'failed: ' + (last.error || '') : 'running')
+            : 'No earlier run.';
+        alert('✓ MOSL Sync asked for.\n\nThe MOSL service starts it within a minute; it takes about 2 minutes and emails you the result.\n\n' + lastLine);
+    } catch (e) {
+        alert('MOSL Sync error: ' + (e && e.message ? e.message : e));
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+}
+
 // The old browser-side F&O sync (startFOSync / commitFOSync / diffFORecord and its own
 // MCX lot-size list) was removed 12-Nov-2026. The ONE sync is the securities-fno-sync
 // server function (this button + the Saturday run). MCX lot sizes live in the master
