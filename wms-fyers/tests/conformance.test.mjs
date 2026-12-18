@@ -1164,3 +1164,20 @@ test('R7.17 restart while the fired order still rests (same day) → linked, and
   assert.equal(o.brokerId, fired.id); assert.equal(o.firedRowId, 'F1');
   assert.ok(h.reports.some((r) => r.row === row.id && r.broker_response && r.broker_response.fired_id === String(fired.id)));
 });
+
+test('T1 timing (Build Plan 3.8.30): a claimed row carries one timing entry on its first accepted report; rows without timing unchanged', async () => {
+  const h = setup();
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, created_at: '2026-12-18T07:10:29.073Z',
+    payload: { side: 'BUY', lots: 1, price: 199000, _meta: { timing: { clicked_at: '2026-12-18T07:10:28.500Z', server_up_ms: 900 } } },
+    timing: { heard_at: '2026-12-18T07:10:29.100Z', why: 'notify', asked_gate_at: '2026-12-18T07:10:29.101Z', gate_back_at: '2026-12-18T07:10:29.600Z', gate_ms: 480, gate_db_ms: 30, gate_up_ms: 5 } });
+  h.engine.handle(row); await h.advance(300);
+  const rep = h.reports.find((r) => r.status === 'OPEN');
+  const t = (rep.chase_log || []).filter((e) => e.stage === 'timing');
+  assert.equal(t.length, 1);
+  assert.equal(t[0].clicked_at, '2026-12-18T07:10:28.500Z'); assert.equal(t[0].gate_ms, 480); assert.equal(t[0].row_created_at, '2026-12-18T07:10:29.073Z');
+  assert.ok(t[0].picked_up_at && t[0].sent_at && t[0].accepted_at && typeof t[0].broker_ms === 'number');
+  const h2 = setup();
+  const row2 = makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'BUY', lots: 1, price: 199000 } });
+  h2.engine.handle(row2); await h2.advance(300);
+  assert.equal(h2.reports.find((r) => r.status === 'OPEN').chase_log, undefined);
+});

@@ -152,7 +152,16 @@ class Engine {
       o.brokerId = r.id; this.byBrokerId.set(r.id, o);
       o.ftype = body.type;                                   // Fyers needs the type on every modify (T3, 07-Dec)
       this._advance(o, 'OPEN');
-      await this._report(o.row, { status: o.status, broker_order_id: r.id, broker_response: r.raw });
+      const extra = {};
+      if (o.row.timing && !o.timed) {                        // timing (Build Plan 3.8.30): once per order, every kind
+        o.timed = true;
+        const m = (o.row.payload && o.row.payload._meta && o.row.payload._meta.timing) || {};
+        this._logMove(o, 'timing', exec.limit, 'where the time went', { ...m, row_created_at: o.row.created_at || null, ...o.row.timing,
+          picked_up_at: new Date(o.arrivedAt).toISOString(), sent_at: new Date(sentAt).toISOString(),
+          accepted_at: new Date(this.clock.now()).toISOString(), broker_ms: this.clock.now() - sentAt });
+        extra.chase_log = o.log.slice();
+      }
+      await this._report(o.row, { status: o.status, broker_order_id: r.id, broker_response: r.raw, ...extra });
       this._applyPending(o);
       return r;
     }
