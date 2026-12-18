@@ -1,0 +1,59 @@
+// wms-mosl/lib/contracts-mosl.js — scrip code, tick, MOSL lot, band and per-order cap per contract, from MOSL's own
+// contract lists (getscripsbyexchangename; T10, register M13). Loaded once a day per exchange list, in memory only.
+//
+// The row's `broker_symbol` for MOSL is "<MOSL exchange>:<scrip code>" (e.g. "MCX:458305", "NSEFO:61234",
+// "NSE:14309") in this version — exact, no name matching. The final form kept in the securities master is set by
+// B2 (MOSL Plan 3.2.1, for your review); only `get()` changes then.
+
+'use strict';
+
+const LISTS = { MCX: 'MCX', NSEFO: 'NSEFO', NSE: 'NSE', BSE: 'BSE' };
+const SEGMENT = { MCX: 'COMM', NSEFO: 'FNO', NSE: 'EQ', BSE: 'EQ' };
+const EXCHANGE = { MCX: 'MCX', NSEFO: 'NSE', NSE: 'NSE', BSE: 'BSE' };   // WMS exchange (market hours, R4.6)
+
+class MoslContracts {
+  constructor({ post, ctx, log = () => {} }) {
+    Object.assign(this, { post, ctx, log });            // ctx: a function returning a logged-in MOSL session
+    this.lists = new Map();                               // list → { day, map: scripcode → row }
+    this.loading = new Map();
+  }
+
+  async _list(name) {
+    const day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+    const have = this.lists.get(name);
+    if (have && have.day === day) return have.map;
+    if (this.loading.has(name)) return this.loading.get(name);
+    const p = (async () => {
+      try {
+        const r = await this.post(await this.ctx(), '/rest/report/v3/getscripsbyexchangename', { clientcode: '', exchangename: name }, 120000);
+        const rows = (r.json && Array.isArray(r.json.data)) ? r.json.data : [];
+        if (!rows.length) throw new Error(`empty list (http ${r.http})`);
+        const map = new Map(rows.map((x) => [Number(x.scripcode), x]));
+        this.lists.set(name, { day, map });
+        return map;
+      } catch (e) {
+        this.log('contract_list_failed', { list: name, err: String(e.message).slice(0, 160) });
+        return have ? have.map : new Map();               // yesterday's list rather than nothing
+      } finally { this.loading.delete(name); }
+    })();
+    this.loading.set(name, p);
+    return p;
+  }
+
+  /** { token, tick, moslLot, band, maxQty, wireExchange, exchange, segment, name } or null (then refused before sending). */
+  async get(symbol) {
+    const m = /^([A-Z]+):(\d+)$/.exec(String(symbol || ''));
+    if (!m || !LISTS[m[1]]) return null;
+    const x = (await this._list(LISTS[m[1]])).get(Number(m[2]));
+    if (!x) return null;
+    const lo = Number(x.lowercircuitprice), hi = Number(x.uppercircuitprice);
+    return {
+      token: Number(x.scripcode), tick: Number(x.ticksize) || 0, moslLot: Number(x.marketlot) || null,
+      band: lo > 0 && hi > 0 ? { low: lo, high: hi } : undefined,    // stale intraday (M13): the feed's band replaces it
+      maxQty: Number(x.maxqtyperorder) || null,                     // unit to confirm in T7
+      wireExchange: m[1], exchange: EXCHANGE[m[1]], segment: SEGMENT[m[1]], name: x.scripname || x.scripshortname || null,
+    };
+  }
+}
+
+module.exports = { MoslContracts, SEGMENT, EXCHANGE };

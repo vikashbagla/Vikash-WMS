@@ -1,0 +1,46 @@
+[Unit]
+Description=WMS MOSL live-price stream (TEST phase). INDEPENDENT of wms-mosl (MOSL orders), wms-live, wms-fyers, wms-scalp-ws.
+Documentation=https://github.com/vikashbagla/Vikash-WMS/blob/dev/wms-mosl-prices/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=wms
+Group=wms
+WorkingDirectory=/opt/Vikash-WMS/wms-mosl-prices
+EnvironmentFile=/opt/Vikash-WMS/wms-live/.env
+Environment=MOSL_PRICES_PAD=60
+Environment=MOSL_PRICES_PORT=3020
+ExecStart=/usr/bin/node --max-old-space-size=128 service.js
+Restart=always
+RestartSec=10s
+RestartPreventExitStatus=78
+TimeoutStopSec=20s
+KillMode=mixed
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wms-mosl-prices
+
+MemoryMax=192M
+LimitNOFILE=4096
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -183,7 +183,7 @@ const brokerOrderIdToCommandId = new Map();   // broker_order_id → command_id
 // that id is registered, replay it. Last event wins — Fyers sends PENDING then
 // FILLED, and the terminal one is the one that matters.
 const pendingWsEvents = new Map();   // broker_order_id → { fields, at }
-const PENDING_WS_EVENT_TTL_MS = 60_000;
+const PENDING_WS_EVENT_TTL_MS = 120_000;   // 09-Dec-2026: above EXTERNAL_FORWARD_DELAY_MS (60 s), so a waiting fill is never dropped early
 let totalWsEventsBuffered = 0;
 let totalWsEventsReplayed = 0;
 
@@ -237,7 +237,10 @@ function registerBrokerOrder(brokerOrderId, commandId) {
 // so git is the enable lever. Kill switch = set BOOK_EXTERNAL_FILLS=false in the
 // droplet .env, or revert this commit (auto-deploys within ~60s).
 const BOOK_EXTERNAL_FILLS       = String(process.env.BOOK_EXTERNAL_FILLS ?? 'true').toLowerCase() !== 'false';
-const EXTERNAL_FORWARD_DELAY_MS = Number(process.env.EXTERNAL_FORWARD_DELAY_MS) || 20_000;
+// 09-Dec-2026: 20 s → 60 s. cmd-complete now checks the filled order numbers against
+// WMS's own order list before importing; a fired Scalp take-profit's number lands on
+// that list a few seconds after it fires, so the longer wait keeps that check safe.
+const EXTERNAL_FORWARD_DELAY_MS = Number(process.env.EXTERNAL_FORWARD_DELAY_MS) || 60_000;
 let totalExternalFillsForwarded = 0;
 
 // 2026-07-20 — the WS event is now ONLY A TRIGGER. We do not parse it for booking.
@@ -263,13 +266,15 @@ let totalExternalFillsForwarded = 0;
 // read-then-write overlap risk.
 let lastExternalTriggerAt   = 0;
 let externalTriggerPending  = false;
+const externalTriggerIds    = new Set();   // 09-Dec-2026: every filled order number waiting for the next trigger
 const EXTERNAL_TRIGGER_MIN_GAP_MS = Number(process.env.EXTERNAL_TRIGGER_MIN_GAP_MS) || 60_000;
 
-async function triggerTradebookImport(sampleOrderId) {
+async function triggerTradebookImport(sampleOrderId, orderIds) {
   await callCmdComplete({
     external_fill_trigger: {
-      broker_order_id: sampleOrderId,          // for the log trail only — NOT used to book
-      detected_at:     new Date().toISOString(),
+      broker_order_id:  sampleOrderId,         // for the log trail only — NOT used to book
+      broker_order_ids: orderIds,              // 09-Dec-2026: cmd-complete skips the import when all are WMS orders (e.g. Scalp's)
+      detected_at:      new Date().toISOString(),
     },
   });
   totalExternalFillsForwarded++;
@@ -281,8 +286,11 @@ function maybeFireExternalTrigger(sampleOrderId) {
   if (Date.now() - lastExternalTriggerAt < EXTERNAL_TRIGGER_MIN_GAP_MS) return;  // too soon — a later sweep retries
   externalTriggerPending = false;
   lastExternalTriggerAt  = Date.now();
-  triggerTradebookImport(sampleOrderId).catch((e) => {
+  const orderIds = [...externalTriggerIds];
+  externalTriggerIds.clear();
+  triggerTradebookImport(sampleOrderId ?? orderIds[0] ?? null, orderIds).catch((e) => {
     externalTriggerPending = true;    // put it back; the next sweep retries. 23:55 is the backstop.
+    for (const x of orderIds) externalTriggerIds.add(x);
     console.error('[external-fill] trigger failed:', e.message);
   });
 }
@@ -301,6 +309,7 @@ function sweepExternalFills() {
       pendingWsEvents.delete(id);                                                       // consume it either way
       if (!isFill) continue;                                                            // nothing to book (unfilled / cancelled)
       externalTriggerPending = true;
+      externalTriggerIds.add(id);
       if (!sampleId) sampleId = id;
     }
   }
@@ -575,6 +584,47 @@ async function modifyOrderFyers(command, broker) {
   };
 }
 
+// ── placeGttFyers — GTT test (owner, 26-Nov-2026) ──────────────────────────────
+// Fyers v3 GTT single order: POST /api/v3/gtt/orders/sync (fyers-api-v3 SDK
+// `place_gtt_order`). Body: { side, symbol, productType, orderInfo: { leg1: { price,
+// triggerPrice, qty } } }. Success: { s:'ok', code:1101, id:'<GTT id>' }.
+// Sent from the Droplet because Fyers takes API orders only from the whitelisted IP.
+// The result is reported as 'placed' with broker_status NULL: a GTT is not an order in
+// the order book, so it must stay OUT of the working-orders check (that polls the order
+// book by id) and its id is NOT registered for the order WebSocket.
+// gtt_cancel = DELETE, gtt_modify = PATCH on the same endpoint (SDK gtt_cancel_order / gtt_modify_order);
+// body { id } / { id, orderInfo }. Same reporting as a placement.
+async function placeGttFyers(command, broker, method = 'POST') {
+  const url = `${FYERS_BASE}/api/v3/gtt/orders/sync`;
+  const cleanPayload = Object.fromEntries(
+    Object.entries(command.payload || {}).filter(([k]) => !k.startsWith('_')),
+  );
+  const body = JSON.stringify(cleanPayload);
+  console.log(`[gtt ${command.id}] ${method} →`, url);
+  console.log(`[gtt ${command.id}] payload:`, body);
+  const t0 = Date.now();
+  const res = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'Authorization': `${FYERS_APP_ID}:${broker.api_access_token}` },
+    body,
+  });
+  const dt = Date.now() - t0;
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch (_) {}
+  console.log(`[gtt ${command.id}] response (${res.status}, ${dt}ms):`, text.slice(0, 500));
+  if (res.ok && json?.s === 'ok' && (json?.id || method !== 'POST')) {
+    return { outcome: 'placed', broker_order_id: String(json.id ?? command.payload?.id ?? ''), broker_response: json,
+             broker_status: null, error_code: null, error_message: null };
+  }
+  if (json?.s === 'error' || json?.code) {
+    return { outcome: 'rejected', broker_order_id: null, broker_response: json, broker_status: 'REJECTED',
+             error_code: 'BROKER_GTT_REJECT', error_message: json?.message || `Fyers code ${json?.code}` };
+  }
+  return { outcome: 'error', broker_order_id: null, broker_response: json ?? { raw: text.slice(0, 1000) }, broker_status: null,
+           error_code: 'BROKER_UNKNOWN_RESPONSE', error_message: `HTTP ${res.status}: ${text.slice(0, 200)}` };
+}
+
 // ── cancelOrderFyers — Phase 13 Task #48a (SL cancel then market on exit) ────
 // Fyers v3 cancel endpoint: DELETE /api/v3/orders/sync
 // Body: { id: <broker_order_id> }
@@ -688,6 +738,13 @@ async function processCommand(command, broker) {
       } else {
         throw new Error(`modify not supported for broker_code='${broker.broker_code}'`);
       }
+    } else if (actionType === 'gtt_place' || actionType === 'gtt_cancel' || actionType === 'gtt_modify') {
+      // GTT (owner, 26-Nov-2026) — Fyers only. Place = POST, cancel = DELETE, modify = PATCH.
+      if (adapterKey === 'fyers') {
+        result = await placeGttFyers(command, broker, actionType === 'gtt_cancel' ? 'DELETE' : actionType === 'gtt_modify' ? 'PATCH' : 'POST');
+      } else {
+        throw new Error(`${actionType} not supported for broker_code='${broker.broker_code}'`);
+      }
     } else if (actionType === 'cancel') {
       // cancelOrderFyers is Fyers-specific for now; broker-agnostic refactor when 2nd
       // broker adds cancel support. Phase 13 Task #48a.
@@ -755,7 +812,7 @@ async function processCommand(command, broker) {
   // arrive while we are still awaiting the placement response, before we know
   // the id at all. `registerBrokerOrder` therefore also REPLAYS any event that
   // was buffered for this id. Never re-order these two calls.
-  if (result.outcome === 'placed' && result.broker_order_id) {
+  if (result.outcome === 'placed' && result.broker_order_id && !actionType.startsWith('gtt_')) {
     registerBrokerOrder(result.broker_order_id, command.id);
   }
 
@@ -846,6 +903,54 @@ async function triggerClaimAttempt(reason) {
 // ── Postgres LISTEN client ──────────────────────────────────────────────────
 
 const { Client } = pg;
+
+// ── LISTEN-PROBE BEGIN ─ identical copy in wms-live/index.js, wms-mosl.js, wms-scalp-ws.js (test: listen-probe.test.mjs) ──
+// WHY (26-Nov-2026): on 25-Nov ~22:52 IST the Supabase database crashed and restarted.
+// The connection pooler kept OUR side of the line open, so no error ever arrived: the
+// LISTEN was gone and this program heard nothing until a manual restart next morning.
+// Every `everyMs` we NOTIFY our own private channel on this same connection and expect
+// to hear it back within `waitMs`. No echo (or the NOTIFY itself fails) = dead line ->
+// onDead(reason) once -> the caller drops the connection and reconnects.
+// Cost: one tiny statement a minute on the already-open connection. No new connection,
+// no Edge Function call, and Postgres does not log it (log_statement = ddl).
+function armListenProbe(client, channel, onDead, opts = {}) {
+  const everyMs = opts.everyMs ?? 60_000;
+  const waitMs  = opts.waitMs  ?? 15_000;
+  const st = { okAt: null, checks: 0, dead: false, reason: null };
+  let pending = null;
+  let stopped = false;
+  const onNote = (msg) => {
+    if (!pending || msg.channel !== channel || msg.payload !== pending.nonce) return;
+    clearTimeout(pending.timer); pending = null; st.okAt = Date.now();
+  };
+  function stop() {
+    stopped = true; clearInterval(iv);
+    if (pending) { clearTimeout(pending.timer); pending = null; }
+    if (typeof client.removeListener === 'function') client.removeListener('notification', onNote);
+  }
+  const fail = (reason) => {
+    if (stopped) return;
+    st.dead = true; st.reason = reason; stop();
+    try { onDead(reason); } catch (_) { /* never throw out of a timer */ }
+  };
+  const tick = () => {
+    if (stopped || pending) return;
+    st.checks++;
+    const nonce = `p${process.pid}x${Date.now().toString(36)}`;
+    pending = { nonce, timer: setTimeout(() => fail(`no echo within ${waitMs / 1000}s`), waitMs) };
+    Promise.resolve().then(() => client.query(`NOTIFY ${channel}, '${nonce}'`))
+      .catch((e) => fail(`probe failed: ${String((e && e.message) || e).slice(0, 120)}`));
+  };
+  client.on('notification', onNote);
+  const iv = setInterval(tick, everyMs);
+  return { stop, state: st, tick };
+}
+// ── LISTEN-PROBE END ──
+
+const PROBE_CHANNEL = 'wms_probe_live';   // private to this program (26-Nov-2026)
+let listenProbe = null;                   // current connection's probe
+let listenProbeReconnects = 0;            // times the probe found the line dead
+let listenProbeLastFail = null;           // { at, reason }
 let pgClient = null;
 
 async function startListenClient() {
@@ -884,9 +989,10 @@ async function startListenClient() {
         });
       });
 
+      const thisClient = pgClient;   // 26-Nov-2026: a dropped old connection's late 'end' must not mark the NEW one down
       pgClient.on('end', () => {
         console.warn('[pg] connection ended');
-        pgConnected = false;
+        if (pgClient === thisClient) pgConnected = false;
       });
 
       console.log(`[pg] connecting (attempt #${attemptId}) to ${PG_HOST}:${PG_PORT} as ${PG_USER}...`);
@@ -896,6 +1002,19 @@ async function startListenClient() {
       pgReconnectAttempts = 0; // reset backoff after a successful connect
 
       await pgClient.query(`LISTEN ${LISTEN_CHANNEL}`);
+      await pgClient.query(`LISTEN ${PROBE_CHANNEL}`);
+
+      // Dead-line check (26-Nov-2026): prove every minute that this connection
+      // still hears notifications; if not, drop it and reconnect (+ gap-fill).
+      let probeDead;
+      const probeDeadP = new Promise((r) => { probeDead = r; });
+      listenProbe = armListenProbe(pgClient, PROBE_CHANNEL, (why) => {
+        listenProbeReconnects++;
+        listenProbeLastFail = { at: new Date().toISOString(), reason: why };
+        console.error(`[pg] listen probe: ${why} — dropping the connection and reconnecting`);
+        probeDead();
+      });
+      listenProbe.tick();   // first check now, so a bad line is caught at once
 
       // Gap-fill on (re)connect — anything inserted while we were disconnected
       // is invisible to LISTEN. Run one cmd-poll to catch up.
@@ -906,12 +1025,23 @@ async function startListenClient() {
 
       // Block here until the connection ends. pg.Client doesn't have an
       // explicit "wait for end" promise, so we wrap the events.
-      await new Promise((resolve) => {
-        pgClient.once('end', resolve);
-        pgClient.once('error', resolve);
-      });
+      await Promise.race([
+        new Promise((resolve) => {
+          pgClient.once('end', resolve);
+          pgClient.once('error', resolve);
+        }),
+        probeDeadP,
+      ]);
+      listenProbe.stop();
 
       pgConnected = false;
+      // Close this connection for good (it may be half-dead: end() can hang on a
+      // dead socket, so destroy the socket if it hasn't closed within 3 s).
+      {
+        const dead = pgClient;
+        dead.end().catch(() => {});
+        setTimeout(() => { try { dead.connection?.stream?.destroy(); } catch (_) { /* ignore */ } }, 3000).unref?.();
+      }
       console.warn('[pg] connection terminated, will reconnect');
     } catch (err) {
       pgConnected = false;
@@ -1562,6 +1692,7 @@ app.get('/health', (_req, res) => {
     droplet_id:            DROPLET_ID,
     architecture:          'F2-ws+rest-safety-net',
     pg_connected:          pgConnected,
+    listen_probe:          listenProbeView(),
     pg_reconnect_attempts: pgReconnectAttempts,
     last_notification_at:  lastNotificationAt ? new Date(lastNotificationAt).toISOString() : null,
     last_safety_net_poll_at: lastSafetyNetPollAt ? new Date(lastSafetyNetPollAt).toISOString() : null,
@@ -1655,6 +1786,19 @@ ordersMonitoringLoop().catch((err) => {
 // is the visibility that was missing when the WS sat dead for 2.5 days
 // (2026-07-11..13). MUST NOT throw into the process — a heartbeat failure is
 // itself only a monitoring gap, never a reason to crash the order placer.
+// Is the order line (LISTEN wms_live_commands_new) proven to be listening?
+// ok = connected AND our own probe echoed within the last 3 minutes.
+function listenProbeView() {
+  const okAt = listenProbe?.state.okAt ?? null;
+  return {
+    ok:          !!(pgConnected && okAt && Date.now() - okAt < 180_000),
+    ok_at:       okAt ? new Date(okAt).toISOString() : null,
+    checks:      listenProbe?.state.checks ?? 0,
+    reconnects:  listenProbeReconnects,
+    last_fail:   listenProbeLastFail,
+  };
+}
+
 async function postHeartbeat() {
   try {
     const fyers = [...wsPool.values()].find((s) => (s.broker_code || '').toLowerCase() === 'fyers');
@@ -1674,6 +1818,7 @@ async function postHeartbeat() {
       last_order_event_at: fyers && fyers.lastOrderEventAt ? new Date(fyers.lastOrderEventAt).toISOString() : null,
       last_message_at:     fyers && fyers.lastMessageAt ? new Date(fyers.lastMessageAt).toISOString() : null,
       uptime_seconds:      Math.round(process.uptime()),
+      raw:                 { listen: listenProbeView() },   // 26-Nov-2026: is the order line really listening?
     };
     const body = JSON.stringify(payload);
     const path = new URL(HEARTBEAT_URL).pathname;

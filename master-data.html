@@ -323,6 +323,7 @@
                     <div class="sec-panel-title">Futures &amp; Options (F&amp;O)</div>
                     <div class="sec-panel-actions">
                         <button class="btn-primary" onclick="runFOSyncEF()" id="btnFOSync" title="Server-side sync via securities-fno-sync Edge Function. Downloads Fyers NSE_FO / BSE_FO / MCX_COM CSVs, upserts futures, adds one reference row per new options bucket, deactivates expired. Also runs automatically every Sat 10:00 IST.">⟳ F&amp;O Sync</button>
+                        <button class="btn-secondary" onclick="runMoslSyncEF()" id="btnMoslSync" title="MOSL codes for shares and F&amp;O, from MOSL's own lists (MOSL Plan §5.1). The MOSL service on the Droplet runs it within a minute and emails the result. Also runs automatically every Sat 10:30 IST.">⟳ MOSL Sync</button>
                         <button class="btn-secondary" onclick="exportFOExcel()" id="btnFOExport">⬇ Export</button>
                     </div>
                     <div class="sec-panel-stats">

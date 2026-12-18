@@ -1,5 +1,5 @@
 // scalp-poke.test.mjs — the level-aware poke decision (mig 114). Run: node wms-live/scalp-poke.test.mjs
-import { decidePoke } from './scalp-poke.js';
+import { decidePoke, bookPokeState, PARKED_RETRY_MS, decideOldPaperPoke } from './scalp-poke.js';
 let pass=0, fail=0;
 const T=(n,f)=>{ try{ f(); console.log('PASS  '+n); pass++; }catch(e){ console.error('FAIL  '+n+'\n      '+e.message); fail++; } };
 const eq=(a,b,m)=>{ if(a!==b) throw new Error((m||'')+' expected '+JSON.stringify(b)+' got '+JSON.stringify(a)); };
@@ -52,6 +52,28 @@ T('entry level-cross still wins over rearm when price is at the arm', ()=>{ cons
 
 T('legacy (no band): pokes on a move >= threshold', ()=>{ const d=decidePoke({levelAware:false,threshold:5,lastPokePrice:100}, 106, 1e6, CD, HRS); eq(d.poke,true); eq(d.why,'legacy-move'); eq(d.set.lastPokePrice,106); });
 T('legacy: no poke on a small move', ()=>{ eq(decidePoke({levelAware:false,threshold:5,lastPokePrice:100}, 102, 1e6, CD, HRS).poke, false); });
+
+// --- PARKED-NEAR (09-Dec-2026, Scalp S10): a take-profit parked for "price range" retried when price nears it ---
+T('long parked: price reaches parkedNear (target − interval) -> poke parked-near', ()=>{ const d=decidePoke(longSt({parkedNear:368}), 368, 1e6, CD, HRS); eq(d.poke,true); eq(d.why,'parked-near'); eq(d.set.lastParkedLevel,368); });
+T('long parked: fires above the entry band (not band-gated)', ()=>{ eq(decidePoke(longSt({parkedNear:368}), 370, 1e6, CD, HRS).why, 'parked-near'); });
+T('long parked: price still below parkedNear -> no parked poke', ()=>{ eq(decidePoke(longSt({parkedNear:368}), 359, 1e6, CD, HRS).why!=='parked-near', true); });
+T('long parked: same level within 5 min -> no repeat', ()=>{ eq(decidePoke(longSt({parkedNear:368,lastParkedLevel:368,lastParkedMs:1e6}), 369, 1e6+60_000, CD, HRS).why!=='parked-near', true); });
+T('long parked: same level after 5 min, price still near -> retried', ()=>{ eq(decidePoke(longSt({parkedNear:368,lastParkedLevel:368,lastParkedMs:1e6}), 369, 1e6+PARKED_RETRY_MS, CD, HRS).why, 'parked-near'); });
+T('long parked: a new parked level -> pokes at once', ()=>{ eq(decidePoke(longSt({parkedNear:366,lastParkedLevel:368,lastParkedMs:1e6}), 367, 1e6+1000, CD, HRS).why, 'parked-near'); });
+T('short parked: price falls to parkedNear -> poke', ()=>{ eq(decidePoke(shortSt({parkedNear:21500}), 21480, 1e6, CD, HRS).why, 'parked-near'); });
+T('parked: out of hours -> never', ()=>{ eq(decidePoke(longSt({parkedNear:368}), 370, 1e6, CD, false).poke, false); });
+T('bookPokeState: parkedNear for live books only', ()=>{ eq(bookPokeState({book_id:'b',mode:'live',parked_near:'368'}).parkedNear, 368); eq(bookPokeState({book_id:'b',mode:'paper',parked_near:'368'}).parkedNear, null); eq(bookPokeState({book_id:'b',mode:'live',parked_near:null}).parkedNear, null); });
+
+// --- ROLL DAY, PAPER: old-contract targets watched at the old contract's price (§3.8 1.2, mig 203, 09-Dec-2026) ---
+const paperOld=(o={})=>({ mode:'paper', direction:'long', oldSymbol:'MCX:X26NOVFUT', oldTarget:150000, lastOldTarget:null, ...o });
+T('paper old: old price reaches the old target -> poke once', ()=>{ const d=decideOldPaperPoke(paperOld(), 150000, true); eq(d.poke,true); eq(d.set.lastOldTarget,150000); });
+T('paper old: de-duped on the same target', ()=>{ eq(decideOldPaperPoke(paperOld({lastOldTarget:150000}), 150500, true).poke, false); });
+T('paper old: next old target re-arms', ()=>{ eq(decideOldPaperPoke(paperOld({oldTarget:151000,lastOldTarget:150000}), 151000, true).poke, true); });
+T('paper old: below target -> no poke', ()=>{ eq(decideOldPaperPoke(paperOld(), 149999, true).poke, false); });
+T('paper old: short book exits down', ()=>{ eq(decideOldPaperPoke(paperOld({direction:'short',oldTarget:140000}), 139900, true).poke, true); });
+T('paper old: live book never (its take-profits rest at the broker)', ()=>{ eq(decideOldPaperPoke(paperOld({mode:'live'}), 150000, true).poke, false); });
+T('paper old: out of hours / no price -> never', ()=>{ eq(decideOldPaperPoke(paperOld(), 150000, false).poke, false); eq(decideOldPaperPoke(paperOld(), undefined, true).poke, false); });
+T('bookPokeState: paper_old read for paper books only', ()=>{ const b={book_id:'b',mode:'paper',paper_old:{symbol:'MCX:X26NOVFUT',target:'150000'}}; eq(bookPokeState(b).oldSymbol,'MCX:X26NOVFUT'); eq(bookPokeState(b).oldTarget,150000); eq(bookPokeState({...b,mode:'live'}).oldSymbol,null); eq(bookPokeState({book_id:'b',mode:'paper',paper_old:null}).oldTarget,null); });
 
 console.log('\n  Passed: '+pass+'\n  Failed: '+fail);
 if (fail) process.exit(1);

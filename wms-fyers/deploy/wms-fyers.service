@@ -1,0 +1,46 @@
+[Unit]
+Description=WMS Fyers order service (Order Service Rulebook v2) — shadow mode until go-live
+Documentation=https://github.com/vikashbagla/Vikash-WMS/blob/dev/wms-fyers/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wms
+Group=wms
+WorkingDirectory=/opt/Vikash-WMS/wms-fyers
+# the same secrets wms-live already uses — nothing new to set up
+EnvironmentFile=/opt/Vikash-WMS/wms-live/.env
+Environment=WMS_ENV_FILE=/opt/Vikash-WMS/wms-live/.env
+Environment=WMS_FYERS_MODE=shadow
+Environment=WMS_FYERS_PORT=3010
+Environment=WMS_FYERS_LOG_DIR=/var/log/wms-fyers
+ExecStart=/usr/bin/node service.js
+# exits by itself when its own code changes (and no chase is running); systemd starts it again
+Restart=always
+RestartSec=5s
+
+# stop window: a chase in progress finishes first (≤ 20 s, Rulebook R9.4)
+TimeoutStopSec=30s
+KillMode=mixed
+KillSignal=SIGTERM
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wms-fyers
+
+MemoryMax=256M
+LimitNOFILE=8192
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/log/wms-fyers
+
+[Install]
+WantedBy=multi-user.target

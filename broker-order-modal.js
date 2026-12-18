@@ -27,6 +27,8 @@
 
 (function () {
   'use strict';
+  // GTT (test) tab — dev site only (owner, 26-Nov-2026).
+  var GTT_TEST = /(^|\.)vikash-wms\.pages\.dev$/.test(location.hostname);
 
   var BOM = {
     accounts: [],            // login-status rows (Fyers + MOSL) with investor + broker ids
@@ -183,7 +185,7 @@
       '<div class="bom-m" role="dialog" aria-label="Broker order">' +
         '<div class="bom-h"><h3>Broker order <span class="bom-live">LIVE</span></h3>' +
           '<div class="bom-hr"><span class="bom-done" id="bomDone"></span><button class="bom-x" id="bomClose" title="Close (Esc)">×</button></div></div>' +
-        '<div class="bom-tabs"><button class="bom-tab on" data-tab="new">New order</button><button class="bom-tab" data-tab="today">Today\'s orders</button><button class="bom-tab" data-tab="roll">Rollover</button></div>' +
+        '<div class="bom-tabs"><button class="bom-tab on" data-tab="new">New order</button><button class="bom-tab" data-tab="today">Today\'s orders</button><button class="bom-tab" data-tab="roll">Rollover</button>' + (GTT_TEST ? '<button class="bom-tab" data-tab="gtt" title="Dev site only — test of Fyers GTT through the API">GTT (test)</button><button class="bom-tab" data-tab="mosl" title="Dev site only — MOSL API test campaign (Veins › MOSL, GOLDPETAL)">MOSL (test)</button>' : '') + '</div>' +
         '<div id="bomNew" style="display:flex;flex-direction:column;min-height:0;flex:1">' +
           '<div class="bom-b" style="flex:1">' +
             '<div class="bom-lbl">Account</div><div class="bom-accs" id="bomAccs"></div>' +
@@ -207,6 +209,7 @@
             '<div style="display:flex;gap:8px"><button class="bom-btn" id="bomClear" title="Remove all rows and start again">Clear</button><button class="bom-btn" id="bomCancel">Close</button><button class="bom-btn go" id="bomPlace" disabled>Place</button></div></div>' +
         '</div>' +
         '<div id="bomToday" class="bom-b bom-today" style="display:none;flex:1"></div>' +
+        (GTT_TEST ? '<div id="bomGtt" class="bom-b" style="display:none;flex:1"></div><div id="bomMosl" class="bom-b" style="display:none;flex:1"></div>' : '') +
       '</div>';
     document.body.appendChild(ov);
 
@@ -269,6 +272,8 @@
     document.querySelectorAll('#bomOverlay .bom-tab').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === t); });
     document.getElementById('bomNew').style.display = t === 'new' || t === 'roll' ? 'flex' : 'none';
     document.getElementById('bomToday').style.display = t === 'today' ? 'block' : 'none';
+    if (GTT_TEST) { document.getElementById('bomGtt').style.display = t === 'gtt' ? 'block' : 'none'; if (t === 'gtt') { document.getElementById('bomNew').style.display = 'none'; gttRender(); } }
+    if (GTT_TEST) { document.getElementById('bomMosl').style.display = t === 'mosl' ? 'block' : 'none'; if (t === 'mosl') { document.getElementById('bomNew').style.display = 'none'; moslRender(); } }
     document.getElementById('bomNewBody').style.display = t === 'roll' ? 'none' : 'block';
     document.getElementById('bomRollBody').style.display = t === 'roll' ? 'block' : 'none';
     closePassword();
@@ -1426,6 +1431,245 @@
   };
 
   // ---------------------------------------------------------------------------
+  // GTT (test) — DEV SITE ONLY (owner, 26-Nov-2026: does Fyers accept a GTT on MCX through the API?)
+  // One GTT, placed by the owner with the order password, sent by the order server from the Droplet
+  // (wms-broker-order `gtt_test` → order queue → wms-live `gtt_place`). The server refuses a trigger
+  // within 10% of the price, so the test GTT cannot trigger. `gtt_book` reads Fyers' GTT book.
+  // ---------------------------------------------------------------------------
+  // ── MOSL (test) — dev site only (owner, 27-Nov-2026 · MOSL Order Build Plan v2 §5) ────────────────
+  // Sends ONE test request at a time to wms-broker-order (action mosl_test), which signs it and wakes the
+  // MOSL relay on the Droplet. Veins › MOSL, front-month GOLDPETAL, 1 lot; far from the market unless
+  // "Allow fill" is ticked (second click). Nothing is booked in WMS — this tests MOSL's API itself.
+  function moslRender() {
+    var box = document.getElementById('bomMosl'); if (!box) return;
+    var $ = function (id) { return document.getElementById(id); };
+    var inp = function (id, w, ph) { return '<input id="' + id + '" class="r" style="width:' + w + 'px" placeholder="' + (ph || '') + '">'; };
+    var btn = function (id, t, title) { return '<button class="bom-btn" id="' + id + '" title="' + esc(title || '') + '">' + t + '</button>'; };
+    var row = function (label, html) { return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><span style="width:110px;font-weight:600">' + label + '</span>' + html + '</div>'; };
+    box.innerHTML =
+      '<div class="bom-note" style="margin-bottom:6px">Test only (dev site): MOSL API tests on <b>Veins › MOSL</b>, <b>GOLDPETAL</b> (the next contract if the current one expires within 7 days), 1 lot. ' +
+        'Nothing is booked in WMS. Every order is placed where it cannot fill, unless “Allow fill” is ticked. Blank price = a far default.</div>' +
+      row('Read', btn('bomMsStatus', 'Status (orders, positions, margin)') + btn('bomMsScrip', 'Contract codes') + btn('bomMsLast', 'Read last result')) +
+      row('Place', '<select id="bomMsSide"><option>BUY</option><option>SELL</option></select><select id="bomMsType"><option value="LIMIT">Limit</option><option value="STOPLOSS">Stop-limit</option></select>' +
+        'Price ' + inp('bomMsPx', 90, 'far') + ' Trigger ' + inp('bomMsTrg', 90, 'far') +
+        '<select id="bomMsDur"><option>DAY</option><option>IOC</option><option>GTC</option><option>GTD</option></select>' + inp('bomMsGtd', 110, 'GTD dd-Mmm-yyyy') +
+        '<label><input type="checkbox" id="bomMsAmo"> After-market (AMO)</label>' + btn('bomMsPlace', 'Place')) +
+      row('Carry-over', btn('bomMsCarry', 'Carry-over set (5 orders)', 'GTC + GTD, limit + stop-limit, plus a DAY control — all far; leave them overnight and read Status tomorrow') +
+        btn('bomMsCarryAmo', 'Carry-over set as AMO', 'The same five, sent with the after-market flag (use outside market hours)')) +
+      row('Change', 'Order id ' + inp('bomMsUid', 170, 'click an id below') + ' New price ' + inp('bomMsNPx', 90) + ' New trigger ' + inp('bomMsNTrg', 90) +
+        btn('bomMsMod', 'Modify') + btn('bomMsMod30', 'Modify ×30', 'How many changes MOSL allows on one order') + btn('bomMsCan', 'Cancel') + btn('bomMsCanAll', 'Cancel all test orders')) +
+      row('Checks', btn('bomMsBurst', 'Rate burst (11)', '11 far orders in one second, then cancelled') + btn('bomMsBand', 'Band test', 'Limits beyond the day\'s price band') +
+        btn('bomMsPassed', 'Passed stop', 'A stop whose trigger is already passed (unfillable limit)') + btn('bomMsFeedMod', 'Feed modify', 'Modify using the live feed\'s last-changed time, no read') +
+        ' Feed minutes ' + inp('bomMsMin', 50, '5') + '<label><input type="checkbox" id="bomMsRecon"> drop &amp; reconnect halfway</label>' + btn('bomMsFeed', 'Feed watch')) +
+      row('Real fills', '<label style="color:#b91c1c"><input type="checkbox" id="bomMsAllow"> Allow fill (a REAL 1-lot trade)</label>' +
+        btn('bomMsRT', 'Round trip', 'Buy 1 → stop-limit → trail ×3 → cancel → sell 1') + btn('bomMsChase', 'Chase', 'Buy 1 → stop-limit 2 ticks below → when triggered and not filled, move its limit until filled') +
+        btn('bomMsPair', 'Pair', 'Buy 1 → stop-loss + take-profit both resting → when one fills, cancel the other') + ' Seconds ' + inp('bomMsSec', 50, '180')) +
+      '<div style="margin-top:10px;display:flex;gap:8px;align-items:center">Order password: <input type="password" id="bomMsPw" autocomplete="off"></div>' +
+      '<div id="bomMsView" style="margin-top:12px;max-height:52vh;overflow:auto"></div>';
+    var view = $('bomMsView'), lastReq = null, armed = false;
+    var api = async function (body) {
+      var r = await fetch(window.SUPABASE_URL + '/functions/v1/wms-broker-order', { method: 'POST', headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
+      return await r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; });
+    };
+    var tbl = function (title, rows, cols) {
+      if (!rows || !rows.length) return '';
+      return '<div style="font-weight:600;margin:10px 0 4px">' + esc(title) + ' (' + rows.length + ')</div><table class="bom-t" style="font-size:12px"><thead><tr>' +
+        cols.map(function (c) { return '<th>' + esc(c[0]) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        rows.map(function (o) { return '<tr>' + cols.map(function (c) { var v = o[c[1]]; v = v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : v);
+          return '<td>' + (c[1] === 'uniqueorderid' && v ? '<a href="#" data-ms-uid="' + esc(v) + '">' + esc(v) + '</a>' : esc(v)) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>';
+    };
+    var show = function (j) {
+      if (!j) return;
+      var run = j.run, rep = (run && run.report) || {};
+      var good = j.ok && (!run || run.ok);
+      var headTxt = !j.ok ? (j.error || 'failed') : !j.done ? (j.note || 'still running') : (run.ok ? 'Done — ' : 'Finished with a problem — ') + (rep.action || '') + (rep.error ? ': ' + rep.error : '') + (rep.position_left_open ? ' ⚠ A LOT MAY STILL BE OPEN — check Status' : '');
+      view.innerHTML = '<div style="font-weight:600;margin-bottom:6px;color:' + (good && j.done ? '#047857' : j.ok && !j.done ? '#b45309' : '#b91c1c') + '">' + esc(headTxt) + '</div>' +
+        tbl('Steps', rep.steps, [['Step', 'step'], ['Status', 'status'], ['Message', 'message'], ['Code', 'errorcode'], ['ms', 'ms'], ['Order id', 'uniqueorderid'], ['Final', 'final']]) +
+        tbl('Test orders (WMSV)', rep.test_orders, [['Order id', 'uniqueorderid'], ['Tag', 'tag'], ['Side', 'buyorsell'], ['Type', 'ordertype'], ['Validity', 'orderduration'], ['GTD', 'goodtilldate'], ['Price', 'price'], ['Trigger', 'triggerprice'], ['Status', 'orderstatus'], ['Error', 'error'], ['Entered', 'entrydatetime'], ['Last change', 'lastmodifiedtime']]) +
+        tbl('Other orders (MOSL app)', rep.other_orders, [['Order id', 'uniqueorderid'], ['Side', 'buyorsell'], ['Type', 'ordertype'], ['Price', 'price'], ['Status', 'orderstatus']]) +
+        tbl('Margin', rep.margin_summary, [['Item', 'particulars'], ['Amount', 'amount']]) +
+        '<details><summary class="bom-note" style="cursor:pointer">Full reply</summary><pre style="white-space:pre-wrap;font-size:12px;background:#f7fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px">' + esc(JSON.stringify(j, null, 2)) + '</pre></details>';
+      view.querySelectorAll('[data-ms-uid]').forEach(function (a) { a.addEventListener('click', function (e) { e.preventDefault(); $('bomMsUid').value = a.dataset.msUid; }); });
+    };
+    var send = async function (test, params, opts) {
+      opts = opts || {};
+      if (opts.fill) {
+        if (!$('bomMsAllow').checked) { view.innerHTML = '<div class="bom-err">This test makes a REAL 1-lot trade — tick “Allow fill” first.</div>'; return; }
+        if (!armed) { armed = true; setTimeout(function () { armed = false; }, 15000); view.innerHTML = '<div class="bom-err">“Allow fill” is ticked: this buys and sells 1 lot of GOLDPETAL for real. Click the button again within 15 s to send it.</div>'; return; }
+        armed = false;
+      }
+      view.innerHTML = '<span class="bom-note">Sent — waiting for MOSL (up to 25 s)…</span>';
+      var j = await api({ action: 'mosl_test', test: test, params: params || {}, password: $('bomMsPw').value, allow_fill: !!opts.fill, confirm_fill: opts.fill ? 'YES' : '' });
+      if (!opts.keepPw) $('bomMsPw').value = '';
+      if (j && j.req) lastReq = j.req;
+      show(j);
+    };
+    var num = function (id) { var v = Number($(id).value); return v > 0 ? v : undefined; };
+    $('bomMsStatus').addEventListener('click', function () { send('status', {}, { keepPw: true }); });
+    $('bomMsScrip').addEventListener('click', function () { send('scrip', {}, { keepPw: true }); });
+    $('bomMsLast').addEventListener('click', async function () {
+      if (!lastReq) { view.innerHTML = '<span class="bom-note">Nothing sent yet in this window.</span>'; return; }
+      show(await api({ action: 'mosl_result', req: lastReq }));
+    });
+    $('bomMsPlace').addEventListener('click', function () {
+      send('place', { side: $('bomMsSide').value, type: $('bomMsType').value, price: num('bomMsPx'), trigger: num('bomMsTrg'), duration: $('bomMsDur').value,
+        gtd: $('bomMsGtd').value.trim() || undefined, amo: $('bomMsAmo').checked ? 'Y' : 'N' });
+    });
+    $('bomMsCarry').addEventListener('click', function () { send('carry_set', { amo: 'N' }); });
+    $('bomMsCarryAmo').addEventListener('click', function () { send('carry_set', { amo: 'Y' }); });
+    $('bomMsMod').addEventListener('click', function () { send('modify', { uid: $('bomMsUid').value.trim(), price: num('bomMsNPx'), trigger: num('bomMsNTrg') }); });
+    $('bomMsMod30').addEventListener('click', function () { send('modify_repeat', { uid: $('bomMsUid').value.trim(), n: 30 }); });
+    $('bomMsCan').addEventListener('click', function () { send('cancel', { uid: $('bomMsUid').value.trim() }); });
+    $('bomMsCanAll').addEventListener('click', function () { send('cancel_all', {}); });
+    $('bomMsBurst').addEventListener('click', function () { send('rate_burst', {}); });
+    $('bomMsBand').addEventListener('click', function () { send('band_test', {}); });
+    $('bomMsPassed').addEventListener('click', function () { send('passed_stop', {}); });
+    $('bomMsFeedMod').addEventListener('click', function () { send('feed_modify', { minutes: 1 }); });
+    $('bomMsFeed').addEventListener('click', function () { send('feed_watch', { minutes: num('bomMsMin') || 5, reconnect: $('bomMsRecon').checked }); });
+    $('bomMsRT').addEventListener('click', function () { send('round_trip', {}, { fill: true }); });
+    $('bomMsChase').addEventListener('click', function () { send('chase', { seconds: num('bomMsSec') || 180 }, { fill: true }); });
+    $('bomMsPair').addEventListener('click', function () { send('pair', { seconds: num('bomMsSec') || 180 }, { fill: true }); });
+  }
+
+  function gttRender() {
+    var box = document.getElementById('bomGtt'); if (!box) return;
+    var a = BOM.acct, $ = function (id) { return document.getElementById(id); };
+    var inp = function (id, w, v) { return '<input id="' + id + '" class="r" style="width:' + w + 'px" value="' + (v || '') + '">'; };
+    var typ = function (id) { return '<select id="' + id + '"><option value="LIMIT">Limit</option><option value="MARKET">Market (after trigger)</option></select>'; };
+    box.innerHTML =
+      '<div class="bom-note" style="margin-bottom:10px">Test only (dev site): GTT orders sent through the Fyers API from the order server. Account: <b>' +
+        (a ? esc((a.investor_short || a.account || '') + ' › ' + (a.broker_code === 'FYERS' ? 'Fyers' : a.broker_code)) : 'pick one on New order') +
+        '</b>. Each leg must be ≥ 10% away from the price unless “Allow trigger” is ticked.</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(8,auto);gap:8px 12px;align-items:center;justify-content:start">' +
+        '<span>Contract</span><input id="bomGttSym" class="bom-sym-in" style="width:220px" value="MCX:GOLDPETAL26DECFUT">' +
+        '<span>Side</span><select id="bomGttSide"><option value="BUY">BUY</option><option value="SELL">SELL</option></select>' +
+        '<span>Lots</span>' + inp('bomGttLots', 60, '1') + '<span>LTP</span><b id="bomGttLtp">…</b>' +
+        '<span>Leg 1</span>' + typ('bomGttType') + '<span>Trigger</span>' + inp('bomGttTrig', 100) + '<span>Limit</span>' + inp('bomGttPx', 100) + '<span></span><span></span>' +
+        '<span class="bomGttL2" style="display:none">Leg 2</span><span class="bomGttL2" style="display:none">' + typ('bomGttType2') + '</span>' +
+        '<span class="bomGttL2" style="display:none">Trigger</span><span class="bomGttL2" style="display:none">' + inp('bomGttTrig2', 100) + '</span>' +
+        '<span class="bomGttL2" style="display:none">Limit</span><span class="bomGttL2" style="display:none">' + inp('bomGttPx2', 100) + '</span><span></span><span></span>' +
+      '</div>' +
+      '<div style="margin-top:8px;display:flex;gap:18px;flex-wrap:wrap">' +
+        '<label><input type="checkbox" id="bomGttOco"> Two legs (OCO: leg 1 above the price, leg 2 below)</label>' +
+        '<label><input type="checkbox" id="bomGttTag" checked> Order tag</label>' +
+        '<label style="color:#b91c1c"><input type="checkbox" id="bomGttAllow"> Allow trigger (a REAL trade if the price reaches it)</label>' +
+        '<span id="bomGttEdit" class="bom-note"></span>' +
+      '</div>' +
+      '<div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">Order password: <input type="password" id="bomGttPw" autocomplete="off">' +
+        '<button class="bom-btn go" id="bomGttGo">Place GTT (test)</button><button class="bom-btn" id="bomGttBook">Read GTT book</button>' +
+        '<button class="bom-btn" id="bomGttOrd">Read orders &amp; trades</button></div>' +
+      '<div id="bomGttView" style="margin-top:12px;max-height:58vh;overflow:auto"></div>';
+    var symIn = $('bomGttSym'), ltpEl = $('bomGttLtp'), editId = null;
+    var view = $('bomGttView');
+    var raw = function (o) { return '<details' + (typeof o === 'string' ? ' open' : '') + '><summary class="bom-note" style="cursor:pointer">Full reply</summary><pre style="white-space:pre-wrap;font-size:12px;background:#f7fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px">' + esc(typeof o === 'string' ? o : JSON.stringify(o, null, 2)) + '</pre></details>'; };
+    var out = function (o, head) { view.innerHTML = (head || '') + raw(o); };
+    var readLtp = async function () {
+      ltpEl.textContent = '…';
+      try {
+        var d = await window.fyersCall({ action: 'quotes', symbols: [symIn.value.trim()] });
+        var lp = d && d.d && d.d[0] && d.d[0].v && d.d[0].v.lp;
+        ltpEl.textContent = lp ? price2(lp) : 'no price';
+        if (lp && !editId) {
+          var oco = $('bomGttOco').checked, buy = $('bomGttSide').value === 'BUY';
+          var t1 = Math.round(lp * (oco ? 1.2 : (buy ? 0.8 : 1.2))), t2 = Math.round(lp * 0.8);
+          $('bomGttTrig').value = t1; if ($('bomGttType').value === 'LIMIT') $('bomGttPx').value = t1;
+          $('bomGttTrig2').value = t2; if ($('bomGttType2').value === 'LIMIT') $('bomGttPx2').value = t2;
+        }
+      } catch (e) { ltpEl.textContent = 'no price'; }
+    };
+    var syncType = function (t, px, tr) { var m = $(t).value === 'MARKET'; $(px).disabled = m; $(px).value = m ? '' : $(tr).value; };
+    $('bomGttType').addEventListener('change', function () { syncType('bomGttType', 'bomGttPx', 'bomGttTrig'); });
+    $('bomGttType2').addEventListener('change', function () { syncType('bomGttType2', 'bomGttPx2', 'bomGttTrig2'); });
+    $('bomGttOco').addEventListener('change', function () { var on = this.checked; box.querySelectorAll('.bomGttL2').forEach(function (e) { e.style.display = on ? '' : 'none'; }); readLtp(); });
+    symIn.addEventListener('change', readLtp);
+    $('bomGttSide').addEventListener('change', readLtp);
+    readLtp();
+    var api = async function (body) {
+      var r = await fetch(window.SUPABASE_URL + '/functions/v1/wms-broker-order', { method: 'POST', headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
+      return await r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; });
+    };
+    var acctBody = function () { return { investor_id: BOM.acct.investor_id, broker_id: BOM.acct.broker_id }; };
+    var legs = function () {
+      return { order_type: $('bomGttType').value, trigger_price: Number($('bomGttTrig').value), limit_price: Number($('bomGttPx').value),
+               oco: $('bomGttOco').checked, order_type2: $('bomGttType2').value, trigger_price2: Number($('bomGttTrig2').value),
+               limit_price2: Number($('bomGttPx2').value), allow_trigger: $('bomGttAllow').checked };
+    };
+    var stopEdit = function () { editId = null; $('bomGttGo').textContent = 'Place GTT (test)'; $('bomGttEdit').innerHTML = ''; };
+    var head = function (j) { return '<div style="font-weight:600;margin-bottom:6px;color:' + (j.ok && j.result && j.result.status === 'placed' ? '#047857' : '#b91c1c') + '">' + esc(j.note || j.error || '') + '</div>'; };
+    $('bomGttGo').addEventListener('click', async function () {
+      if (!BOM.acct) { out('Pick the account on New order first.'); return; }
+      if ($('bomGttAllow').checked && !confirmAllow()) return;
+      var btn = this; btn.disabled = true; out('Sending… (the order server sends it to Fyers; up to 25 s)');
+      try {
+        var body = Object.assign({ confirm: true, password: $('bomGttPw').value, account: acctBody(), symbol: symIn.value.trim(), side: $('bomGttSide').value }, legs());
+        var j = editId
+          ? await api(Object.assign(body, { action: 'gtt_modify', gtt_id: editId, qty: Number($('bomGttEdit').dataset.qty || 0) }))
+          : await api(Object.assign(body, { action: 'gtt_test', lots: Number($('bomGttLots').value), order_tag: $('bomGttTag').checked }));
+        out(j, head(j)); if (editId && j.ok) stopEdit();
+      } catch (e) { out('Could not reach the server: ' + e.message); }
+      $('bomGttPw').value = ''; btn.disabled = false;
+    });
+    // "Allow trigger" needs a second click on Place — the screen asks once, in the page.
+    var armed = false;
+    function confirmAllow() {
+      if (armed) { armed = false; return true; }
+      armed = true; out('“Allow trigger” is ticked: this GTT can fire and make a REAL trade. Click Place again to send it.');
+      setTimeout(function () { armed = false; }, 15000); return false;
+    }
+    var pick = function (o, keys) { for (var i = 0; i < keys.length; i++) { if (o[keys[i]] != null && o[keys[i]] !== '') return o[keys[i]]; } return ''; };
+    var flat = function (o, pre, acc) { acc = acc || {}; Object.keys(o || {}).forEach(function (k) { var v = o[k]; if (v && typeof v === 'object' && !Array.isArray(v)) flat(v, (pre ? pre + '.' : '') + k, acc); else acc[(pre ? pre + '.' : '') + k] = v; }); return acc; };
+    $('bomGttBook').addEventListener('click', async function () {
+      if (!BOM.acct) { out('Pick the account on New order first.'); return; }
+      view.innerHTML = '<span class="bom-note">Reading the GTT book…</span>';
+      var j = await api(Object.assign({ action: 'gtt_book' }, acctBody()));
+      var rows = (j.gtt_book && j.gtt_book.orderBook) || [];
+      var t = '<table class="bom-t" style="font-size:12px"><thead><tr><th>GTT id</th><th>Symbol</th><th>Side</th><th>Status</th><th>Details (prices / qty / tag)</th><th></th></tr></thead><tbody>' +
+        rows.map(function (o, i) {
+          var f = flat(o), det = Object.keys(f).filter(function (k) { return /price|trig|qty|tag|oco|leg|status|msg|message/i.test(k) && f[k] !== '' && f[k] != null; })
+            .map(function (k) { return esc(k) + ' ' + esc(String(f[k])); }).join(' · ');
+          var side = Number(pick(o, ['side', 'transactionType'])), st = pick(o, ['gtt_status', 'status']);
+          return '<tr><td>' + esc(String(o.id || '')) + '</td><td>' + esc(String(o.symbol || '')) + '</td><td class="' + (side < 0 ? 'bom-sell' : 'bom-buy') + '">' + (side < 0 ? 'SELL' : side > 0 ? 'BUY' : '?') + '</td>' +
+            '<td>' + esc(String(st)) + '</td><td style="white-space:normal">' + det + '</td>' +
+            '<td style="white-space:nowrap"><button class="bom-btn" data-gtt-mod="' + i + '">Modify</button> <button class="bom-btn" data-gtt-can="' + i + '">Cancel</button></td></tr>';
+        }).join('') + '</tbody></table>';
+      out(j, rows.length ? t : '<span class="bom-note">No GTTs in the book (or an unexpected reply — see below).</span>');
+      view.querySelectorAll('[data-gtt-can]').forEach(function (b) { b.addEventListener('click', async function () {
+        var o = rows[Number(b.dataset.gttCan)];
+        if (!$('bomGttPw').value) { alert_('Type the order password first, then Cancel.'); return; }
+        b.disabled = true;
+        var r = await api(Object.assign({ action: 'gtt_cancel', confirm: true, password: $('bomGttPw').value, account: acctBody(), gtt_id: String(o.id), symbol: o.symbol }));
+        $('bomGttPw').value = ''; out(r, head(r));
+      }); });
+      view.querySelectorAll('[data-gtt-mod]').forEach(function (b) { b.addEventListener('click', function () {
+        var o = rows[Number(b.dataset.gttMod)], f = flat(o);
+        var find = function (re) { var k = Object.keys(f).find(function (x) { return re.test(x); }); return k ? f[k] : ''; };
+        editId = String(o.id); symIn.value = o.symbol || symIn.value;
+        $('bomGttSide').value = Number(pick(o, ['side', 'transactionType'])) < 0 ? 'SELL' : 'BUY';
+        $('bomGttTrig').value = find(/trig.*1|leg1.*trig|^trigger_?price$|^triggerPrice$/i);
+        $('bomGttPx').value = find(/(limit_?)?price.*1$|leg1.*price$|^price$|^limitPrice$/i);
+        $('bomGttGo').textContent = 'Modify GTT ' + editId;
+        $('bomGttEdit').dataset.qty = find(/qty/i);
+        $('bomGttEdit').innerHTML = 'Editing GTT <b>' + esc(editId) + '</b> (qty ' + esc(String(find(/qty/i))) + ') — check the prices, then click Modify. <a href="#" id="bomGttStop">stop editing</a>';
+        $('bomGttStop').addEventListener('click', function (e) { e.preventDefault(); stopEdit(); });
+        readLtp();
+      }); });
+    });
+    function alert_(m) { view.insertAdjacentHTML('afterbegin', '<div class="bom-err" style="margin-bottom:6px">' + esc(m) + '</div>'); }
+    $('bomGttOrd').addEventListener('click', async function () {
+      if (!BOM.acct) { out('Pick the account on New order first.'); return; }
+      view.innerHTML = '<span class="bom-note">Reading today’s orders and trades…</span>';
+      var j = await api(Object.assign({ action: 'gtt_orders' }, acctBody()));
+      var ob = (j.orders && j.orders.orderBook) || [], tb = (j.trades && j.trades.tradeBook) || [];
+      var tbl = function (title, rows, cols) {
+        return '<div style="font-weight:600;margin:8px 0 4px">' + title + ' (' + rows.length + ')</div><table class="bom-t" style="font-size:12px"><thead><tr>' + cols.map(function (c) { return '<th>' + c[0] + '</th>'; }).join('') + '</tr></thead><tbody>' +
+          rows.map(function (o) { return '<tr>' + cols.map(function (c) { return '<td>' + esc(String(pick(o, c[1]))) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>';
+      };
+      out(j, tbl('Orders today', ob, [['Time', ['orderDateTime']], ['Order id', ['id']], ['Symbol', ['symbol']], ['Side', ['side']], ['Qty', ['qty']], ['Type', ['type']], ['Status', ['status']], ['Filled', ['filledQty']], ['Avg', ['tradedPrice']], ['Tag', ['orderTag']], ['Message', ['message']]]) +
+        tbl('Trades today', tb, [['Time', ['orderDateTime']], ['Order id', ['orderNumber', 'id']], ['Symbol', ['symbol']], ['Side', ['side']], ['Qty', ['tradedQty', 'qty']], ['Price', ['tradePrice', 'tradedPrice']], ['Tag', ['orderTag']]]));
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // Today's orders
   // ---------------------------------------------------------------------------
   // The chip beside × : 'ok' = every order final and booked (nothing pending — safe to close); 'wip' = still working.
@@ -1442,8 +1686,9 @@
     var ist = new Date(Date.now() + 330 * 60000);
     var startUtc = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60000).toISOString();
     try {
-      var cmds = await fetch(window.SUPABASE_URL + '/rest/v1/wms_live_commands?select=id,created_at,status,broker_status,filled_qty,avg_fill_price,error_message,payload' +
-        '&signal_source=eq.manual&payload->_manual_meta->>placed_via=in.(broker_order_modal,broker_order_rollover)&created_at=gte.' + encodeURIComponent(startUtc) + '&order=created_at.desc&limit=100',
+      var cmds = await fetch(window.SUPABASE_URL + '/rest/v1/wms_live_commands?select=id,created_at,status,broker_status,filled_qty,avg_fill_price,error_message,payload,action,order_kind,broker_symbol' +
+        // both formats (18-Dec-2026, Build Plan 4.2): old rows carry _manual_meta, new-format rows _meta (cancel rows of a roll left out)
+        '&signal_source=eq.manual&or=(payload->_manual_meta->>placed_via.in.(broker_order_modal,broker_order_rollover),payload->_meta->>placed_via.in.(broker_order_modal,broker_order_rollover))&created_at=gte.' + encodeURIComponent(startUtc) + '&order=created_at.desc&limit=100',
         { headers: wmsHeaders() }).then(function (x) { return x.json(); });
       if (!Array.isArray(cmds)) throw new Error((cmds && cmds.message) || 'could not read');
       var lines = cmds.length ? await fetch(window.SUPABASE_URL + '/rest/v1/at2_trade?select=entry_command_id,trader_id,status,qty_lots,entry_price&entry_command_id=in.(' +
@@ -1455,11 +1700,15 @@
         var mine = (Array.isArray(lines) ? lines : []).filter(function (l) { return l.entry_command_id === c.id; });
         if (cls === 'wip' || (cls === 'done' && mine.some(function (l) { return l.status === 'pending' || l.status === 'open_unprotected'; }))) { working = true; pending++; }
         var t = new Date(new Date(c.created_at).getTime() + 330 * 60000).toISOString().slice(11, 16);
-        var isRoll = pl._manual_meta && pl._manual_meta.roll;
-        return '<div class="bom-ord"><span class="bom-note">' + t + '</span> ' + (isRoll ? '<span class="bom-badge" title="Rollover ' + esc(pl._manual_meta.leg_role === 'roll_exit' ? 'exit' : 'entry') + ' leg">roll</span> ' : '') + '<b class="' + (pl.side === -1 ? 'bom-sell' : 'bom-buy') + '">' + (pl.side === -1 ? 'SELL' : 'BUY') + ' ' + qtyFmt(pl.qty) + '</b> ' + esc(pl.symbol || '') +
-          ' · ' + (pl.type === 1 ? 'limit ' + price2(pl.limitPrice) : 'market') +
+        // New format (action set): lots, side BUY/SELL, the broker symbol column, kind column; old: Fyers payload
+        var nf = !!c.action, meta = (nf ? pl._meta : pl._manual_meta) || {};
+        var isRoll = !!meta.roll, sell = nf ? pl.side === 'SELL' : pl.side === -1;
+        var qtyTxt = nf ? (pl.lots + (Number(pl.lots) === 1 ? ' lot' : ' lots')) : qtyFmt(pl.qty);
+        var kindTxt = nf ? (c.order_kind === 'LIMIT' ? 'limit ' + price2(pl.price) : 'market') : (pl.type === 1 ? 'limit ' + price2(pl.limitPrice) : 'market');
+        return '<div class="bom-ord"><span class="bom-note">' + t + '</span> ' + (isRoll ? '<span class="bom-badge" title="Rollover ' + esc(meta.leg_role === 'roll_exit' ? 'exit' : 'entry') + ' leg">roll</span> ' : '') + '<b class="' + (sell ? 'bom-sell' : 'bom-buy') + '">' + (sell ? 'SELL' : 'BUY') + ' ' + qtyTxt + '</b> ' + esc((nf ? c.broker_symbol : pl.symbol) || '') +
+          ' · ' + kindTxt +
           ' &nbsp;<span class="bom-st ' + cls + '">' + esc(bs || 'QUEUED') + '</span>' +
-          (c.filled_qty ? ' <span class="bom-note">filled ' + qtyFmt(c.filled_qty) + ' @ ' + price2(c.avg_fill_price) + '</span>' : '') +
+          (c.filled_qty ? ' <span class="bom-note">filled ' + (nf ? c.filled_qty + ' lot' + (c.filled_qty === 1 ? '' : 's') : qtyFmt(c.filled_qty)) + ' @ ' + price2(c.avg_fill_price) + '</span>' : '') +
           (c.error_message ? ' <span class="bom-err">' + esc(String(c.error_message).slice(0, 160)) + '</span>' : '') +
           '<div class="bom-split">' + mine.map(function (l) { return esc(invName(l.trader_id)) + ' ' + l.qty_lots + ' · ' + esc(l.status); }).join(' &nbsp;|&nbsp; ') + '</div></div>';
       }).join('') : '<span class="bom-note">No broker orders from this screen today.</span>';
