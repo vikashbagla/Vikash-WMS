@@ -168,9 +168,10 @@
             + '<small>' + (f.px.live ? '' : 'last close · ') + 'next buy ' + sdPx(nb, f.exch) + (dist != null ? ' · ' + sdPct(dist, 1) : '') + '</small></div>'
             + '<div class="msc-card msc-tile"><small>Net P&amp;L</small><b>' + sdMoney(f.real.net + f.g.unrealised) + '</b><small>realised ' + plain(sdAmt(f.real.net)) + ' + live ' + plain(sdAmt(f.g.unrealised)) + '</small></div></div>'
             + '<div class="msc-card"><div class="msc-ctop"><span class="msc-name">Grid now</span><span class="msc-flex"></span><span class="msc-mut">' + f.g.lotsUsed + ' of ' + f.g.lotCap + ' lots · ' + f.g.rungsLeft + ' left</span></div>'
-            + sdGridSvg(f.s, f.g, f.px.price, f.exch)
-            + '<div class="msc-mut msc-small">' + (f.g.capPrice != null ? 'cap reached at ' + sdPx(f.g.capPrice, f.exch) : (f.g.rungsLeft ? 'buys blocked' : 'cap reached'))
-            + ' · exposure @ cap ' + plain(sdAmt(f.g.exposureCap)) + ' · margin ' + plain(sdAmt(f.g.marginCap)) + '</div></div>';
+            + (wide() ? snap(f) + '</div>'   // Duo upright: the same card as the Dashboard — grid picture beside its details (owner 18-Dec)
+              : sdGridSvg(f.s, f.g, f.px.price, f.exch)
+                + '<div class="msc-mut msc-small">' + (f.g.capPrice != null ? 'cap reached at ' + sdPx(f.g.capPrice, f.exch) : (f.g.rungsLeft ? 'buys blocked' : 'cap reached'))
+                + ' · exposure @ cap ' + plain(sdAmt(f.g.exposureCap)) + ' · margin ' + plain(sdAmt(f.g.marginCap)) + '</div></div>');
         // Open rungs
         var open = f.rs.filter(ScalpCalc.isOpen).sort(function (a, c) { return (c.rung_no || 0) - (a.rung_no || 0); });
         var co = chev('o:' + bid);
