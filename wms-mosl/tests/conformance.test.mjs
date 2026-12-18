@@ -1082,3 +1082,20 @@ test('MOSL status words → one status language (Results v1 §3: feed upper case
   assert.equal(T.codeOf('1000310'), 'FROZEN'); assert.equal(T.codeOf('MO1089'), 'STALE_MODIFY_TIME');
   assert.equal(T.codeOf('', 'Order already traded'), 'ALREADY_FILLED'); assert.equal(T.codeOf('X', 'bad'), 'REFUSED');
 });
+
+test('C108 timing (Rulebook R7.12.2, level with wms-fyers 0.1.2): one timing entry on the first accepted report; rows without timing unchanged', async () => {
+  const h = setup();
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, created_at: '2026-12-18T07:10:29.073Z',
+    payload: { side: 'BUY', lots: 1, price: 199000, _meta: { timing: { clicked_at: '2026-12-18T07:10:28.500Z', server_up_ms: 900 } } },
+    timing: { heard_at: '2026-12-18T07:10:29.100Z', why: 'notify', asked_gate_at: '2026-12-18T07:10:29.101Z', gate_back_at: '2026-12-18T07:10:29.600Z', gate_ms: 480, gate_db_ms: 30, gate_up_ms: 5 } });
+  h.engine.handle(row); await h.advance(3000);
+  const rep = h.reports.find((r) => r.status === 'OPEN');
+  const t = (rep.chase_log || []).filter((e) => e.stage === 'timing');
+  assert.equal(t.length, 1);
+  assert.equal(t[0].clicked_at, '2026-12-18T07:10:28.500Z'); assert.equal(t[0].gate_ms, 480); assert.equal(t[0].row_created_at, '2026-12-18T07:10:29.073Z');
+  assert.ok(t[0].picked_up_at && t[0].sent_at && t[0].accepted_at && typeof t[0].broker_ms === 'number');
+  const h2 = setup();
+  const row2 = makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'BUY', lots: 1, price: 199000 } });
+  h2.engine.handle(row2); await h2.advance(3000);
+  assert.equal(h2.reports.find((r) => r.status === 'OPEN').chase_log, undefined);
+});

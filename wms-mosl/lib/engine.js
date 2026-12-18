@@ -142,7 +142,16 @@ class Engine {
       o.brokerId = r.id; this.byBrokerId.set(r.id, o);
       o.ftype = body.type;                                   // the type is repeated on every modify (M6)
       this._advance(o, 'OPEN');
-      await this._report(o.row, { status: o.status, broker_order_id: r.id, broker_response: r.raw });
+      const extra = {};
+      if (o.row.timing && !o.timed) {                        // timing (Rulebook R7.12.2, C108 — level with wms-fyers 0.1.2)
+        o.timed = true;
+        const m = (o.row.payload && o.row.payload._meta && o.row.payload._meta.timing) || {};
+        this._logMove(o, 'timing', exec.limit, 'where the time went', { ...m, row_created_at: o.row.created_at || null, ...o.row.timing,
+          picked_up_at: new Date(o.arrivedAt).toISOString(), sent_at: new Date(sentAt).toISOString(),
+          accepted_at: new Date(this.clock.now()).toISOString(), broker_ms: this.clock.now() - sentAt });
+        extra.chase_log = o.log.slice();
+      }
+      await this._report(o.row, { status: o.status, broker_order_id: r.id, broker_response: r.raw, ...extra });
       this._applyPending(o);
       return r;
     }
