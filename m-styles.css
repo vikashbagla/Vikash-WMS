@@ -914,8 +914,6 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     body.msc-scalp #au-fam-scalpdash.active { display: flex; flex-direction: column; }
     #msc-root { flex: 1; min-height: 0; color: #1a202c; font-size: 12.5px; font-variant-numeric: tabular-nums; padding-bottom: 92px; }
     .msc-pane { min-width: 0; }
-    .msc-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
-    .msc-pane2 { border-left: 1px solid #e2e8f0; }
     .msc-head { position: sticky; top: 0; z-index: 5; background: var(--ph-bg, #f3f5f9); padding: 8px 12px 6px; border-bottom: 1px solid #e2e8f0; }
     .msc-hrow { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .msc-chips { flex-wrap: wrap; margin-top: 5px; gap: 5px; }
@@ -963,6 +961,17 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     .msc-tbl small { font-size: 10px; color: #64748b; font-weight: 400; }
     .msc-tbl .r { text-align: right; } .msc-tbl .c { text-align: center; }
     .msc-blist { cursor: pointer; }
+    /* Duo upright (601–699 px): the desktop's card — grid picture beside its details; the whole card opens the book */
+    .msc-open { cursor: pointer; }
+    .msc-snap { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 10px; align-items: stretch; margin-top: 4px; }
+    .msc-snap .sd-grid { margin: 0; }
+    .msc-kv { width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed; }
+    .msc-kv td { padding: 4px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+    .msc-kv td:first-child { color: #64748b; white-space: nowrap; width: 46%; }
+    .msc-kv .r { text-align: right; } .msc-kv small { font-size: 10px; color: #64748b; }
+    .msc-ktot td { border-top: 1px solid #e2e8f0; border-bottom: none; font-weight: 600; }
+    .msc-lotbar { height: 7px; border-radius: 4px; background: #eef2f6; overflow: hidden; }
+    .msc-lotbar i { display: block; height: 100%; background: #94a3b8; }
     .msc-scard { background: #ffffff; border: 1px solid #e5e9f0; border-radius: 12px; overflow: hidden; }
     .msc-shead { background: #1e3a8a; color: #ffffff; padding: 8px 10px; }
     .msc-shead .msc-dot.o { background: #cbd5e1; }

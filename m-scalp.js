@@ -31,7 +31,7 @@
     function plain(h) { return String(h).replace(/<[^>]+>/g, ''); }
     function day(iso) { return iso ? sdDT(iso).slice(0, 6) : '-'; }            // '14-Dec'
     var UPRIGHT = window.matchMedia('screen and (orientation: portrait) and (min-width: 601px) and (max-width: 699px)');
-    function wide() { return UPRIGHT.matches; }   // Duo opened upright: list left, Book right (plan §10)
+    function wide() { return UPRIGHT.matches; }   // Duo opened upright: one pane, cards as the desktop's (chart + details) (owner 18-Dec)
     function dot(st) { return st ? '<i class="sd-sd ' + (st === 'amber' ? 'a' : st === 'red' ? 'r' : '') + '"></i>' : ''; }
     function chev(k, deflt) { var shut = MSC.fold[k] == null ? !!deflt : MSC.fold[k]; return { shut: shut, ch: shut ? '▸' : '▾' }; }
 
@@ -97,11 +97,13 @@
         if (!books.length) h += '<div class="msc-card msc-empty">No books in this view.</div>';
         books.forEach(function (b) {
             var f = bookFacts(b); var c = chev('b:' + b.id); var net = f.real.net + f.g.unrealised;
-            h += '<div class="msc-card"><div class="msc-ctop"><span class="msc-tog" data-msc-fold="b:' + b.id + '">' + c.ch + '</span>'
+            h += '<div class="msc-card' + (wide() ? ' msc-open' : '') + '"' + (wide() ? ' data-msc-book="' + b.id + '"' : '') + '><div class="msc-ctop"><span class="msc-tog" data-msc-fold="b:' + b.id + '">' + c.ch + '</span>'
                 + '<span class="msc-name" data-msc-book="' + b.id + '">' + esc((f.s.display_name || b.display_name)) + ' <span class="msc-mut">›</span></span>'
                 + '<span class="msc-flex"></span>' + dot(f.worst) + '<span class="msc-mut">' + f.g.lotsUsed + ' of ' + f.g.lotCap + ' lots</span>'
                 + (c.shut ? ' · ' + sdMoney(net) : '') + '</div>';
-            if (!c.shut) {
+            if (!c.shut && wide()) {
+                h += snap(f);
+            } else if (!c.shut) {
                 h += sdGridSvg(f.s, f.g, f.px.price, f.exch)
                     + '<div class="msc-r"><span class="msc-mut">' + (f.ct.expiry ? 'exp ' + sdD(f.ct.expiry) + ' · rolls ' + sdD(f.rd) : '')
                     + (f.g.capPrice != null ? ' · cap at ' + sdPx(f.g.capPrice, f.exch) : '') + '</span>'
@@ -119,6 +121,25 @@
             h += sdLineChart(series) + '<div class="msc-mut msc-small">— realised · - - marked to market · ' + esc(sdUnitCaption()) + '</div>';
         }
         return h + '</div>';
+    }
+
+    // Duo upright: the desktop's strategy card (C4) for one book — the grid picture beside its details (scalp-dash.js sdRenderC4).
+    function snap(f) {
+        var g = f.g, exch = f.exch, left = g.rungsLeft;
+        var pct = g.lotCap ? Math.min(100, g.lotsUsed / g.lotCap * 100) : 0;
+        var capTxt = g.capPrice != null ? sdPx(g.capPrice, exch) : (left === 0 ? '— (cap reached)' : '— (buys blocked)');
+        var rows = [
+            ['Lots used', '<b>' + g.lotsUsed + ' of ' + g.lotCap + '</b> · ' + (left === 0 ? '<span class="msc-amber">0 left</span>' : '<b>' + left + ' left</b>')],
+            ['<div class="msc-lotbar"><i style="width:' + pct.toFixed(0) + '%"></i></div>', null],
+            ['Cap reached at', capTxt],
+            ['Exp · margin now', sdAmt(g.exposureNow) + ' / ' + sdAmt(g.marginNow)],
+            ['Exp · margin @ cap', '<b>' + sdAmt(g.exposureCap) + ' / ' + sdAmt(g.marginCap) + '</b>'],
+            ['Expiry · roll', f.ct.expiry ? sdD(f.ct.expiry) + ' · ' + sdD(f.rd) : '-']
+        ];
+        return '<div class="msc-snap">' + sdGridSvg(f.s, g, f.px.price, exch) + '<table class="msc-kv">'
+            + rows.map(function (r) { return r[1] == null ? '<tr><td colspan="2">' + r[0] + '</td></tr>' : '<tr><td>' + r[0] + '</td><td class="r">' + r[1] + '</td></tr>'; }).join('')
+            + '<tr class="msc-ktot"><td>Net P&amp;L<br><small>realised + unrealised</small></td><td class="r">' + sdMoney(f.real.net) + ' + ' + sdMoney(g.unrealised)
+            + ' = <b>' + sdMoney(f.real.net + g.unrealised) + '</b></td></tr></table></div>';
     }
 
     // ── Books (list) ──────────────────────────────────────────────────────────
@@ -222,9 +243,7 @@
         if (!root || !document.body.classList.contains('msc-scalp')) return;
         if (!ready()) { root.innerHTML = header0() + '<div class="msc-body"><div class="msc-card msc-empty">' + (_sd && _sd.err ? '⛔ ' + esc(_sd.err) : 'Loading…') + '</div></div>'; return; }
         var scroll = root.querySelector('.msc-pane') ? [].map.call(root.querySelectorAll('.msc-pane'), function (p) { return p.scrollTop; }) : [];
-        var two = wide();
-        if (two && !MSC.bookId) { var tb = tradingBooks(false)[0]; if (tb) MSC.bookId = tb.id; }
-        var mainTab = MSC.tab === 'book' && two ? MSC.prev : MSC.tab;
+        var mainTab = MSC.tab;
         var titles = { dash: 'Scalp', books: 'Books', controls: 'Controls' };
         var left;
         if (mainTab === 'book') {
@@ -233,13 +252,7 @@
         } else {
             left = header(titles[mainTab] || 'Scalp', 'leave') + '<div class="msc-body">' + (mainTab === 'books' ? booksList() : mainTab === 'controls' ? controls() : dash()) + '</div>';
         }
-        if (two) {
-            var bb = _sd.data.booksById[MSC.bookId];
-            var right = header(esc(bb ? bb.display_name : 'Book'), 'none') + '<div class="msc-body">' + book(MSC.bookId) + '</div>';
-            root.innerHTML = '<div class="msc-split"><div class="msc-pane">' + left + '</div><div class="msc-pane msc-pane2">' + right + '</div></div>' + bnav();
-        } else {
-            root.innerHTML = '<div class="msc-pane">' + left + '</div>' + bnav();
-        }
+        root.innerHTML = '<div class="msc-pane">' + left + '</div>' + bnav();
         [].forEach.call(root.querySelectorAll('.msc-pane'), function (p, i) { if (scroll[i]) p.scrollTop = scroll[i]; });
         MSC.last = Date.now();
     }
@@ -268,8 +281,8 @@
         }
         if (t.hasAttribute('data-msc-book')) {
             MSC.bookId = t.getAttribute('data-msc-book');
-            if (!wide()) { if (MSC.tab !== 'book') MSC.prev = MSC.tab; MSC.tab = 'book'; }
-            save(); render(); return;
+            if (MSC.tab !== 'book') MSC.prev = MSC.tab; MSC.tab = 'book';
+            save(); render(); var bp = q('#msc-root .msc-pane'); if (bp) bp.scrollTop = 0; return;
         }
         if (t.hasAttribute('data-msc-tab')) { MSC.tab = t.getAttribute('data-msc-tab'); MSC.prev = MSC.tab; save(); render(); var p = q('#msc-root .msc-pane'); if (p) p.scrollTop = 0; return; }
         var v = t.getAttribute('data-msc');
