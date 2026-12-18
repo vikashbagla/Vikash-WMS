@@ -416,7 +416,7 @@ test('C76 cancel of an order already cancelled → done, no broker call', async 
   h.engine.handle({ id: 'c7', action: 'cancel', parent_command_id: row.id, root_command_id: row.id, payload: {} }); await h.advance(1500);
   h.engine.handle({ id: 'c8', action: 'cancel', parent_command_id: row.id, root_command_id: row.id, payload: {} }); await h.advance(1500);
   assert.equal(h.calls('cancel').length, 1);
-  assert.equal(h.reports.find((r) => r.row === 'c8').status, 'DONE');
+  assert.equal(h.reports.find((r) => r.row === 'c8').status, 'CANCELLED'); assert.equal(h.reports.find((r) => r.row === 'c7').status, 'CANCELLED');
 });
 
 test('C21 cancel then re-place written by the caller → each carried out as written', async () => {

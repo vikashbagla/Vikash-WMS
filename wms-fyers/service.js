@@ -163,7 +163,7 @@ function makeEngine() {
   return new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions,
     priceFeedUp: () => !!(prices && prices.connected),
     foreignOrders: process.env.WMS_FYERS_FOREIGN === 'nudge' ? 'nudge' : 'ignore',   // parallel run with wms-live
-    bandWaitMs: 2000,                                                                  // day's band before the first send (T3, 07-Dec)
+    bandWaitMs: 0,      // 18-Dec (owner): Fyers' price feed never sends the day's band (9 of 9 orders waited 2 s for nothing) — no band check before sending; Fyers refuses an out-of-band price itself (Rulebook F15)
     pacer: new Pacer({ clock: realClock, onHigh: (a, k) => gate.call('alert', { event: { code: 'RATE_HIGH', account: a, text: `Order calls above 80% of the budget (${k.sec}/s, ${k.min}/min)` } }).catch(() => {}) }),
     log });
 }

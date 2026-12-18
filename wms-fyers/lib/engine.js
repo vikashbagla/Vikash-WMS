@@ -378,7 +378,7 @@ class Engine {
     const o = this._target(row);
     if (!o) throw new T.RefuseBeforeSend('NO_ORDER', 'order to cancel is not managed by this service');
     if (o.status === 'CANCELLED' || o.status === 'EXPIRED') {          // C76
-      return this._report(row, { status: 'DONE', note: `already ${o.status.toLowerCase()}` });
+      return this._report(row, { status: o.status, note: `already ${o.status.toLowerCase()}` });   // 18-Dec: a cancel row carries its order's end
     }
     if (o.status === 'FILLED') return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg });
     await this._waitChangeGap(o);
@@ -396,7 +396,9 @@ class Engine {
         this._report(o.row, { status: 'CANCELLED', broker_order_id: o.gttId, note: 'GTT cancelled' });   // no feed message for GTTs (T1)
       }
       this._endChase(o, 'cancelled by caller');
-      return this._report(row, { status: 'DONE', broker_order_id: o.brokerId || o.gttId, note: 'cancel accepted', broker_response: r.raw });
+      // 18-Dec (Week 2 check): a cancel row carries its order's end (CANCELLED), not a blank broker status — a blank one
+      // read as "stuck" to the 15-minute reconciliation (16-Dec row, 100 warnings)
+      return this._report(row, { status: 'CANCELLED', broker_order_id: o.brokerId || o.gttId, note: 'cancel accepted', broker_response: r.raw });
     }
     if (r.code === 'ALREADY_FILLED') { await this._refresh(o); return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg }); }  // C22
     if (r.code === 'FROZEN') return this._frozen(o, row, r);

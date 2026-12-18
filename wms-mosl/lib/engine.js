@@ -434,12 +434,12 @@ class Engine {
     const o = this._target(row);
     if (!o) throw new T.RefuseBeforeSend('NO_ORDER', 'order to cancel is not managed by this service');
     if (o.status === 'CANCELLED' || o.status === 'EXPIRED') {          // C76
-      return this._report(row, { status: 'DONE', note: `already ${o.status.toLowerCase()}` });
+      return this._report(row, { status: o.status, note: `already ${o.status.toLowerCase()}` });   // a cancel row carries its order's end (18-Dec, as wms-fyers)
     }
     if (o.status === 'FILLED') return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg });
     if (o.carry && o.phase === 'held') {                     // B4: nothing at MOSL — the held copy ends
       o.status = 'CANCELLED'; o.phase = 'done';
-      await this._report(row, { status: 'DONE', note: 'held order cancelled — nothing was at MOSL' });
+      await this._report(row, { status: 'CANCELLED', note: 'held order cancelled — nothing was at MOSL' });
       await this._report(o.row, { status: 'CANCELLED', note: 'cancelled while held' });
       return this._carryEnd(o);
     }
@@ -451,7 +451,7 @@ class Engine {
     o.lastChangeAt = this.clock.now();                       // R6.3: counted from MOSL's answer
     if (r.ok || r.code === 'ALREADY_CANCELLED') {
       this._endChase(o, 'cancelled by caller');
-      return this._report(row, { status: 'DONE', broker_order_id: o.brokerId, note: 'cancel accepted', broker_response: r.raw });
+      return this._report(row, { status: 'CANCELLED', broker_order_id: o.brokerId, note: 'cancel accepted', broker_response: r.raw });   // 18-Dec: never blank
     }
     if (r.code === 'ALREADY_FILLED') { await this._refresh(o); return this._report(row, { status: 'FILLED', note: 'already filled', filled_lots: o.filled, avg_price: o.avg }); }  // C22
     if (r.code === 'FROZEN') return this._frozen(o, row, r);
