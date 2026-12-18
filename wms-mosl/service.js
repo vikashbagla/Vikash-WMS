@@ -5,7 +5,12 @@
 //   test           — works the TEST queue (osr_test) through the TEST gate `osr-test-gate`, with REAL MOSL calls, for
 //                    the order tests you run (MOSL Plan 2.7–2.11). The order path in lib/mosl.js is switched on only
 //                    in this mode. Needs the test gate to hand out MOSL rows (MOSL Plan 2.1.1 — not yet).
-//   live           — not in this version (B3 / B5, with your OK).
+//   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
+//                    (B5), with REAL MOSL calls (0.5.0, MOSL Plan 3.3.6). Same code as test mode; only the gate, the
+//                    notice channel and the claimed-by name differ. Writes heartbeat row 4 (B6, migration 224).
+//
+// 0.5.0 (18-Dec-2026, MOSL Plan 3.3.5–3.3.6): live mode; timing on every row (Rulebook R7.12.2, C108 — level with
+// wms-fyers 0.1.2); a 60-s safety poll as wms-fyers; the account's own MOSL login key from the gate (claim, working).
 //
 // 0.4.0 (17-Dec-2026, MOSL Plan 3.4 / §5.2, B4): CARRY orders held by the service — sent at once when the market is open
 // (D12), held and sent at the session's open otherwise, carried after a drop at the close, rebuilt on restart; the
@@ -38,7 +43,7 @@ const CFG = { supabaseUrl: process.env.SUPABASE_URL, anonKey: process.env.SUPABA
 const { scrub } = require('./lib/scrub');
 function log(event, data) { console.log(JSON.stringify({ at: new Date().toISOString(), service: 'wms-mosl', mode: MODE, event, ...scrub(data || {}) })); }
 
-if (!['idle', 'test'].includes(MODE)) { log('bad_mode', { MODE, note: 'live is not in this version' }); process.exit(2); }
+if (!['idle', 'test', 'live'].includes(MODE)) { log('bad_mode', { MODE }); process.exit(2); }
 
 let engine = null; let listener = null; let prices = null; let healthGate = null;
 const feeds = new Map();          // account → order + trade feed
@@ -57,8 +62,10 @@ function health() {
 }
 const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(health())); });
 
-// ───────────────────────── test mode (real MOSL, test queue) ─────────────────────────
-async function runTest() {
+// ───────────────────────── test and live modes (real MOSL) ─────────────────────────
+// test: the test queue through osr-test-gate; live: the live queue through wms-fyers-gate (0.5.0). Nothing else differs.
+const LIVE = MODE === 'live';
+async function runOrders() {
   for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'WMS_LIVE_HMAC_SECRET', 'PG_HOST', 'PG_USER', 'PG_PASSWORD']) {
     if (!process.env[k]) { log('missing_env', { name: k }); process.exit(2); }
   }
@@ -73,9 +80,9 @@ async function runTest() {
   const { MoslPrices } = require('./lib/prices-mosl');
   const { MoslBroker, MoslOrderFeed } = require('./broker/mosl');
 
-  mosl.allowOrders('test');
+  mosl.allowOrders(MODE);
   const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
-  const gate = new Gate({ url: `${CFG.supabaseUrl}/functions/v1/osr-test-gate`, anonKey: CFG.anonKey, secret: CFG.hmacSecret, log });
+  const gate = new Gate({ url: `${CFG.supabaseUrl}/functions/v1/${LIVE ? 'wms-fyers-gate' : 'osr-test-gate'}`, anonKey: CFG.anonKey, secret: CFG.hmacSecret, log });
   healthGate = gate;
   const broker = new MoslBroker({ log });
   const istDay = (ms = Date.now()) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -142,14 +149,16 @@ async function runTest() {
       onHigh: (a, k) => gate.call('alert', { event: { code: 'RATE_HIGH', account: a, text: `MOSL order calls above 80% of the budget (${k.sec}/s, ${k.min}/min)` } }).catch(() => {}) }) });
 
   let draining = false; let again = false;
-  async function drainQueue(why) {
+  async function drainQueue(why, heardAt = null) {   // heardAt: when the database's notice arrived (timing, R7.12.2)
     if (draining) { again = true; return; }
     draining = true;
     try {
       do {
         again = false;
         for (;;) {
-          const r = await gate.claim('mosl', 'wms-mosl-test');
+          const askedAt = Date.now();
+          const r = await gate.claim('mosl', LIVE ? 'wms-mosl' : 'wms-mosl-test');
+          const backAt = Date.now();
           if (r.kill_switch || !r.command) break;
           const c = r.command;
           if (r.session && r.session.open_at) opens.set(r.contract.exchange, Date.parse(r.session.open_at));
@@ -160,7 +169,11 @@ async function runTest() {
           log('claimed', { id: c.id, why, action: c.action, kind: c.order_kind, validity: c.validity, symbol: c.broker_symbol, tag: c.broker_tag });
           if (!k) { await gate.reporter().result(base, { status: 'REJECTED', error: 'NO_CONTRACT: no MOSL session or contract not in MOSL\'s list — not sent' }); continue; }
           engine.handle({ ...base, contract: { exchange: k.exchange, segment: k.segment, wireExchange: k.wireExchange, token: k.token,
-            lot_size: (r.contract && r.contract.lot_size) || 1, tick: k.tick } });
+            lot_size: (r.contract && r.contract.lot_size) || 1, tick: k.tick },
+            // timing (Rulebook R7.12.2, C108): where the row's time goes — one 'timing' entry on its step log
+            timing: { heard_at: heardAt ? new Date(heardAt).toISOString() : null, why, asked_gate_at: new Date(askedAt).toISOString(),
+              gate_back_at: new Date(backAt).toISOString(), gate_ms: r._t ? r._t.gate_ms : null, gate_db_ms: r._t ? r._t.db_ms : null,
+              gate_up_ms: r._t ? r._t.up_ms : null } });
         }
       } while (again);
     } catch (e) { log('drain_failed', { err: e.message }); }
@@ -174,7 +187,7 @@ async function runTest() {
     const byAcct = new Map();
     for (const r of (Array.isArray(w) ? w : (w.rows || []))) { if (!byAcct.has(r.iba_id)) byAcct.set(r.iba_id, []); byAcct.get(r.iba_id).push(r); }
     for (const [account, list] of byAcct) {
-      await session(account);
+      await session(account, (list[0] && list[0].login_key) || undefined);   // 0.5.0: the account's own login (gate 'working')
       const rows = [];
       for (const r of list) {
         const k = await contracts.get(r.broker_symbol);
@@ -187,8 +200,29 @@ async function runTest() {
   } catch (e) { log('recover_failed', { err: e.message }); }
 
   const pgConfig = { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432, database: process.env.PG_DATABASE || 'postgres', user: process.env.PG_USER, password: process.env.PG_PASSWORD };
-  listener = startListening({ Client: pg.Client, pgConfig, channels: ['osr_test_commands_new'], probeChannel: 'wms_probe_mosl',
-    onNotify: () => drainQueue('notify'), onConnect: () => drainQueue('gap-fill-on-connect'), log });
+  listener = startListening({ Client: pg.Client, pgConfig, channels: [LIVE ? 'wms_live_commands_new' : 'osr_test_commands_new'],
+    probeChannel: LIVE ? 'wms_probe_mosl_live' : 'wms_probe_mosl',
+    onNotify: () => drainQueue('notify', Date.now()), onConnect: () => drainQueue('gap-fill-on-connect'), log });
+  if (LIVE) {
+    setInterval(() => drainQueue('safety-poll'), 60000);   // as wms-fyers: a missed notice waits at most 60 s
+    // B6 (Rulebook R9.1.1, migration 224): heartbeat row 4 every minute on the listen line (a test copy never writes)
+    // same shape as wms-fyers' row 3 (Rulebook R9.1.1): an account's feeds open on its first order — none yet = idle
+    const beat = () => {
+      if (!listener || typeof listener.query !== 'function') return;
+      const h = health(); const st = listener.state || {};
+      const okAt = st.probe && st.probe.okAt;
+      const listen = { ok: !!(st.connected && okAt && Date.now() - okAt < 180000), ok_at: okAt ? new Date(okAt).toISOString() : null,
+        checks: st.probe ? st.probe.checks : 0, reconnects: st.reconnects || 0, last_fail: st.lastFail || null };
+      const feeds = Object.values(h.order_feeds);
+      const idle = feeds.length === 0;
+      const up = idle || (!!(prices && prices.connected) && feeds.every((f) => f.state === 'open'));
+      listener.query('select public.wms_mosl_beat($1::jsonb)', [JSON.stringify({ service: 'wms-mosl', mode: MODE, version: VERSION,
+        ws_subscribed: up, ws_status: up ? 'subscribed' : (h.uptime_s < 120 ? 'starting' : 'down'), uptime_seconds: h.uptime_s, listen,
+        order_feeds_idle: idle, order_feeds: h.order_feeds, engine: h.engine })])
+        .catch((e) => log('beat_failed', { err: e.message }));
+    };
+    setTimeout(() => { beat(); setInterval(beat, 60000); }, 20000);
+  }
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
   loop();
   setInterval(() => log('heartbeat', health()), 60000);
@@ -250,7 +284,7 @@ process.on('SIGINT', () => stop('SIGINT'));
 
 server.listen(PORT, '127.0.0.1', () => log('started', { version: VERSION, port: PORT }));
 
-if (MODE === 'test') runTest().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
+if (MODE === 'test' || MODE === 'live') runOrders().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
 
 // ───────────────────────── weekly MOSL code refresh (MOSL Plan §5.1, Rulebook R3.2.3) ─────────────────────────
 // Runs in every mode (idle and test): Saturday 10:30 IST and on the Master Data button. Read-only towards MOSL; the

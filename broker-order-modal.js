@@ -298,13 +298,15 @@
     if (pick) selectAccount(pick.investor_id, pick.broker_id, !!keep);
     else { BOM.acct = null; renderPanel(); }
   }
-  function canPlace(r) { return r && r.broker_code === 'FYERS' && r.logged_in_today === true; }
+  // MOSL accounts place too since 18-Dec (MOSL Plan 3.9.5 — wms-mosl live); any other broker comes later
+  var PLACE_BROKERS = ['FYERS', 'MOSL'];
+  function canPlace(r) { return r && PLACE_BROKERS.indexOf(r.broker_code) >= 0 && r.logged_in_today === true; }
   function renderAccounts() {
     var box = document.getElementById('bomAccs');
     if (!BOM.accounts.length) { box.innerHTML = '<span class="bom-note">No broker account with a login is set up.</span>'; return; }
     box.innerHTML = BOM.accounts.map(function (r) {
       var on = BOM.acct && r.investor_id === BOM.acct.investor_id && r.broker_id === BOM.acct.broker_id;
-      var state = r.broker_code !== 'FYERS'
+      var state = PLACE_BROKERS.indexOf(r.broker_code) < 0
         ? (r.logged_in_today ? '● Logged in · ' : '○ ') + r.broker_code + ' orders come later'
         : (r.logged_in_today ? '● Live' : '○ Offline · not logged in today');
       var brk = r.broker_code === 'FYERS' ? 'Fyers' : r.broker_code;
@@ -1266,8 +1268,8 @@
   // Can this account place from the modal? { ok, why }
   function accountState(inv, brk) {
     var r = liveRow(inv, brk), code = r ? r.broker_code : brkCode(brk);
-    if (String(code).toUpperCase() !== 'FYERS') return { ok: false, why: (code || 'This broker') + ' orders come later' };
-    if (!r || r.logged_in_today !== true) return { ok: false, why: (invName(inv) + ' › Fyers is not logged in today') };
+    if (PLACE_BROKERS.indexOf(String(code).toUpperCase()) < 0) return { ok: false, why: (code || 'This broker') + ' orders come later' };
+    if (!r || r.logged_in_today !== true) return { ok: false, why: (invName(inv) + ' › ' + (String(code).toUpperCase() === 'MOSL' ? 'MOSL' : 'Fyers') + ' is not logged in today') };
     return { ok: true, why: '' };
   }
   function liveFyersFor(inv) {
