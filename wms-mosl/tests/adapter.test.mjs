@@ -152,3 +152,53 @@ test('cancel reply "Success" (title case, MOSL T8 17-Dec) counts as accepted', a
   b.setSession('a1', { clientId: 'X' });
   assert.equal((await b.cancel('a1', 'U1')).ok, true);
 });
+
+test('C50 a trade message (MOSL puts no tag on trades) arriving before any order message → still carries the MOSL order id, with lots and price', () => {
+  const b = new MoslBroker({ post: async () => ({ json: {} }) });
+  const got = [];
+  const f = new MoslOrderFeed({ account: 'a1', ctx: { clientId: 'C1' }, broker: b, WebSocket: FakeWS, onOrder: (a, u) => got.push(u) });
+  f.handle(JSON.stringify({ tradeno: '9001', uniqueorderid: 'U7', orderid: '777', tradeqty: 2, tradeprice: 12600 }));
+  assert.equal(got.length, 1);
+  assert.equal(got[0].id, 'U7');
+  assert.equal(got[0].tag, null);
+  assert.deepEqual([got[0].filledQty, got[0].avgPrice], [2, 12600]);
+});
+
+test('C79 MOSL messages with wrong dates (1980, yesterday) → no time is taken from them; the update holds no date of MOSL\'s except lastmodifiedtime (sent back on a modify, M6)', () => {
+  const b = new MoslBroker({ post: async () => ({ json: {} }) });
+  const got = [];
+  const f = new MoslOrderFeed({ account: 'a1', ctx: { clientId: 'C1' }, broker: b, WebSocket: FakeWS, onOrder: (a, u) => got.push(u) });
+  f.handle(JSON.stringify({ uniqueorderid: 'U8', tag: 'W000000008', orderstatus: 'CONFIRM', orderqty: 1, price: 12600, ordertype: 'LIMIT', buyorsell: 'BUY',
+    ordertime: '01-Jan-1980 00:00:00', exchangetime: '17-Dec-2026 23:59:59', recordinserttime: '01-Jan-1980 00:00:00', lastmodifiedtime: '01-Jan-1980 00:00:00' }));
+  f.handle(JSON.stringify({ tradeno: '9002', uniqueorderid: 'U8', tradeqty: 1, tradeprice: 12598, tradetime: '01-Jan-1980 00:00:00' }));
+  assert.equal(got.length, 2);
+  for (const u of got) {
+    const dated = Object.keys(u).filter((k) => /time|date|_at$/i.test(k));
+    assert.deepEqual(dated, ['lastmodifiedtime']);
+    assert.equal(u.tag, 'W000000008');
+  }
+  assert.deepEqual([got[1].filledQty, got[1].avgPrice], [1, 12598]);
+});
+
+test('C6 / R9.1.1 listen line (same code as wms-fyers): the probe is echoed and the MOSL heartbeat runs on the same connection', async () => {
+  const { startListening } = require('../lib/listen.js');
+  const ran = [];
+  class FakeClient extends EventEmitter {
+    async connect() {}
+    async query(text, params) {
+      ran.push({ text, params });
+      const m = /^NOTIFY (\w+), '(.+)'$/.exec(text);
+      if (m) setImmediate(() => this.emit('notification', { channel: m[1], payload: m[2] }));
+      return { rows: [] };
+    }
+    async end() { this.emit('end'); }
+  }
+  const l = startListening({ Client: FakeClient, pgConfig: {}, channels: ['wms_live_commands_new'], probeChannel: 'wms_probe_mosl_live', onNotify() {}, onConnect() {} });
+  await assert.rejects(l.query('select 1'), /not connected/, 'no beat before the line is up');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(l.state.connected, true);
+  assert.ok(l.state.probe && l.state.probe.okAt, 'first probe echoed');
+  await l.query('select public.wms_mosl_beat($1::jsonb)', ['{}']);
+  assert.ok(ran.some((x) => x.text.startsWith('select public.wms_mosl_beat')));
+  l.stop();
+});
