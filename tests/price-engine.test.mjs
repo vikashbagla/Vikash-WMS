@@ -113,5 +113,18 @@ const q2 = await S.wmsPxQuotesFromShared(['NSE:AAA-EQ']);
 ok('stale copy → everything to Fyers', q2.d.length === 0 && q2.missing.length === 1);
 vm.runInContext('WMS_PX_SHARED_ALL = false;', sandbox);
 
+// 7. Device copy (18-Dec-2026): stamped with the time its prices arrived, never the clock; nothing saved without a live price.
+delete store.wms_px_cache_v1;
+const liveT = Date.now() - 3600000;
+W.wmsPxState.lastLiveAt = liveT;
+S.wmsPxSave(true);
+ok('copy stamped with the live time, not now', JSON.parse(store.wms_px_cache_v1).at === liveT);
+delete store.wms_px_cache_v1;
+W.wmsPxState.lastLiveAt = 0;
+S.wmsLivePrices.HHH = { lp: 5, ch: 0, chp: 0 };   // a price without the saved mark, but no live time on this page
+S.wmsPxSave(true);
+ok('no live time on this page → nothing saved', !('wms_px_cache_v1' in store));
+delete S.wmsLivePrices.HHH;
+
 console.log(`price-engine: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

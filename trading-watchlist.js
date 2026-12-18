@@ -372,6 +372,7 @@ async function trWlLoadBrokerTokens() {
 // FYERS PRICE FETCHING
 // ============================================================================
 
+var trWlLastLiveAt = 0;   // time of the last real price reply to the watchlist's own fetch (0 = none yet)
 async function trWlFetchPrices() {
     try {
         if (!window.fyersToken) {
@@ -414,8 +415,10 @@ async function trWlFetchPrices() {
                                 ch: item.v.ch || 0,
                                 chp: item.v.chp || 0,
                                 high: item.v.high_price || null,
-                                low: item.v.low_price || null
+                                low: item.v.low_price || null,
+                                at: Date.now()
                             };
+                            if (priceData.lp > 0) trWlLastLiveAt = priceData.at;
                             trWlPrices[item.v.symbol] = priceData;
                             respondedSymbols[item.v.symbol] = true;
 
@@ -538,6 +541,8 @@ function trWlSyncToSharedCache() {
                 high: price.high, low: price.low,
                 resolvedSymbol: item._fyersSymbol
             };
+            // A saved price stays saved when copied (18-Dec-2026: dropping the mark made old prices count as live).
+            if (price._saved) wmsLivePrices[sym]._saved = true;
             count++;
         });
     });
@@ -557,10 +562,13 @@ function trWlSyncAllToSharedCache() {
             if (!item._fyersSymbol) return;
             var price = trWlPrices[item._fyersSymbol];
             if (!price || price.lp <= 0) return;
+            // Never overwrite a newer live price (e.g. the 5-second shared copy) with this older reply.
+            var cur = wmsLivePrices[item._fyersSymbol];
+            if (wmsPxLive(cur) && cur.at && price.at && cur.at > price.at) return;
             var priceData = {
                 lp: price.lp, ch: price.ch, chp: price.chp,
                 high: price.high, low: price.low,
-                resolvedSymbol: item._fyersSymbol
+                resolvedSymbol: item._fyersSymbol, at: price.at || Date.now()
             };
             // Store under fyersKey (for watchlist reads)
             wmsLivePrices[item._fyersSymbol] = priceData;
@@ -827,9 +835,19 @@ async function trWlYahooFallback_LEGACY() {
 function trWlUpdatePriceStatus(status) {
     var el = document.getElementById('trWlPriceStatus');
     if (!el) return;
-    var now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    var _hm = function (t) { return new Date(t).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }); };
+    var now = _hm(Date.now());
     if (status === 'live') {
-        el.innerHTML = '🟢 Live as of ' + now;
+        // 18-Dec-2026: the time of the last price that really arrived — never the clock. None yet → "Saved".
+        var st = window.wmsPxState || {};
+        var liveAt = Math.max(st.lastLiveAt || 0, trWlLastLiveAt || 0);
+        if (!liveAt) {
+            var sv = st.savedAt ? new Date(st.savedAt) : null;
+            el.innerHTML = '🔴 Saved prices' + (sv ? ' · ' + sv.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }).replace(' ', '-') + ' ' + _hm(st.savedAt) : '');
+            el.style.color = '#dc2626';
+            return;
+        }
+        el.innerHTML = '🟢 Live as of ' + _hm(liveAt);
         el.style.color = '#059669';
     } else if (status === 'loading') {
         el.innerHTML = '⏳ Fetching prices...';
