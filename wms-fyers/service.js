@@ -117,14 +117,16 @@ async function runShadow() {
 
 // ───────────────────────── test (real Fyers, test queue) ─────────────────────────
 let draining = false; let again = false;
-async function drainQueue(why) {
+async function drainQueue(why, heardAt = null) {   // heardAt: when the database's notice arrived (timing, 3.8.30)
   if (draining) { again = true; return; }
   draining = true;
   try {
     do {
       again = false;
       for (;;) {
+        const askedAt = Date.now();
         const r = await gate.claim('fyers', CLAIMED_BY);
+        const backAt = Date.now();
         if (r.kill_switch || !r.command) break;
         const c = r.command;
         broker.setSession(c.iba_id, r.broker.api_access_token);
@@ -132,7 +134,11 @@ async function drainQueue(why) {
         if (r.session && r.session.open_at) opens.set(r.contract.exchange, Date.parse(r.session.open_at));
         const k = await contracts.get(c.broker_symbol);
         const row = { ...c, account_id: c.iba_id, rule_set: r.rule_set,
-          contract: { exchange: r.contract.exchange, lot_size: r.contract.lot_size || (k && k.lot) || 1, tick: k ? k.tick : 0 } };
+          contract: { exchange: r.contract.exchange, lot_size: r.contract.lot_size || (k && k.lot) || 1, tick: k ? k.tick : 0 },
+          // timing (Build Plan 3.8.30): where an order's time goes, on its row (chase_log 'timing' entry)
+          timing: { heard_at: heardAt ? new Date(heardAt).toISOString() : null, why, asked_gate_at: new Date(askedAt).toISOString(),
+            gate_back_at: new Date(backAt).toISOString(), gate_ms: r._t ? r._t.gate_ms : null, gate_db_ms: r._t ? r._t.db_ms : null,
+            gate_up_ms: r._t ? r._t.up_ms : null } };
         log('claimed', { id: c.id, why, action: c.action, kind: c.order_kind, validity: c.validity, symbol: c.broker_symbol, tag: c.broker_tag });
         if (!k) { await gate.reporter().result(row, { status: 'REJECTED', error: 'NO_TICK: contract not in the Fyers symbol master' }); continue; }
         engine.handle(row);
@@ -230,7 +236,7 @@ async function runLive() {
   catch (e) { log('recover_failed', { err: e.message }); }
   // the live queue's existing NOTIFY channel (the shadow listens on it too); the claim hands out new-format rows only
   listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'], probeChannel: 'wms_probe_fyers_live',
-    onNotify: (_ch, id) => { drainQueue('notify'); if (shadow) shadow.onLiveRow(id).catch((e) => log('shadow_row_failed', { id, err: e.message })); },
+    onNotify: (_ch, id) => { drainQueue('notify', Date.now()); if (shadow) shadow.onLiveRow(id).catch((e) => log('shadow_row_failed', { id, err: e.message })); },
     onConnect: () => drainQueue('gap-fill-on-connect'), log });
   setInterval(() => drainQueue('safety-poll'), 60000);   // belt and braces: a missed notice waits at most 60 s (~1,440 gate calls a day)
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };

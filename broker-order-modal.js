@@ -898,7 +898,7 @@
     try {
       var r = await fetch(window.SUPABASE_URL + '/functions/v1/wms-broker-order', {
         method: 'POST', headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ action: 'place', confirm: true, password: pw, client_ref: ref,
+        body: JSON.stringify({ action: 'place', confirm: true, password: pw, client_ref: ref, clicked_at: new Date().toISOString(),   // timing, Build Plan 3.8.30
           account: { investor_id: BOM.acct.investor_id, broker_id: BOM.acct.broker_id }, rows: rows }) });
       var j = await r.json().catch(function () { return {}; });
       if (!j.ok) {
