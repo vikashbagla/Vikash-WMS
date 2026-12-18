@@ -633,7 +633,7 @@ async function initTrading() {
         // Build master symbol list and do initial price fetch + render
         if (typeof wmsBuildRefreshSymbols === 'function') wmsBuildRefreshSymbols();
         // Fyers not logged in (before 08:00 / failed login): use the nightly saved last-close prices (Phase 2).
-        if (window.fyersToken === null && typeof wmsPxLoadNightly === 'function') { try { await wmsPxLoadNightly(); } catch (_e) {} }
+        if (typeof wmsPxLoadNightly === 'function') { try { await wmsPxLoadNightly(); } catch (_e) {} }   // no-op once live prices are in
         // first load: non-forced (triggers Stage 2+3 for unresolved).
         // Saved prices on this device (Phone Prices Plan v1, 07-Dec-2026): when the app opened with saved
         // prices, show them straight away and fetch live prices in the background — no "Loading…" cover /

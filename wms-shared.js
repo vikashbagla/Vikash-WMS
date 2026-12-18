@@ -3409,6 +3409,11 @@ var _wmsPxLastSaveAt = 0;
 function wmsPxSave(force) {
     var now = Date.now();
     if (!force && now - _wmsPxLastSaveAt < 30000) return;     // at most every 30 s
+    // The copy is stamped with the time its prices arrived — never the clock. No live price on this page yet →
+    // nothing to save (18-Dec-2026: a page with only old prices stamped them "now", so yesterday's prices looked
+    // newer than the 23:56 closes and hid them).
+    var liveAt = window.wmsPxState.lastLiveAt || 0;
+    if (!liveAt) return;
     try {
         var out = {}, n = 0;
         for (var k in wmsLivePrices) {
@@ -3418,7 +3423,7 @@ function wmsPxSave(force) {
             n++;
         }
         if (!n) return;
-        localStorage.setItem(WMS_PX_KEY, JSON.stringify({ at: window.wmsPxState.lastLiveAt || now, p: out }));
+        localStorage.setItem(WMS_PX_KEY, JSON.stringify({ at: liveAt, p: out }));
         _wmsPxLastSaveAt = now;
     } catch (e) { /* storage full / blocked — nothing saved, nothing breaks */ }
 }
@@ -3428,9 +3433,11 @@ window.wmsPxSave = wmsPxSave;
 // live-priced security in market_prices (resolution 'LC', mig 192). When Fyers is NOT logged in (before the
 // 08:00 login, or a failed login), the app reads the latest saved day once and shows it like any saved price
 // (red "Saved · date time") — unless this device already holds a newer copy. Two small reads per opening.
+// 18-Dec-2026: read also when a Fyers login exists — until the first live price arrives (outside market hours
+// that is never) the closes are the best prices; they never replace a live price.
 var _wmsPxNightlyDone = false;
 async function wmsPxLoadNightly() {
-    if (_wmsPxNightlyDone || window.fyersToken || !window.SUPABASE_URL) return false;
+    if (_wmsPxNightlyDone || !window.SUPABASE_URL || (window.wmsPxState && window.wmsPxState.lastLiveAt)) return false;
     _wmsPxNightlyDone = true;
     try {
         var base = window.SUPABASE_URL + '/rest/v1/market_prices?resolution=eq.LC';
