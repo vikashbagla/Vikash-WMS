@@ -965,7 +965,7 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     .msc-open { cursor: pointer; }
     .msc-snap { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 10px; align-items: stretch; margin-top: 4px; }
     .msc-snap .sd-grid { margin: 0; }
-    .msc-kv { width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed; }
+    .msc-kv { width: 100%; min-width: 0 !important; border-collapse: collapse; font-size: 11.5px; table-layout: fixed; }
     .msc-kv td { padding: 4px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
     .msc-kv td:first-child { color: #64748b; white-space: nowrap; width: 46%; }
     .msc-kv .r { text-align: right; } .msc-kv small { font-size: 10px; color: #64748b; }
