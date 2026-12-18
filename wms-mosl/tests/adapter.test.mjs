@@ -127,11 +127,11 @@ test('order feed: quiet 45 s → onStale (books read) and reopened → onReconne
   f.stop();
 });
 
-test('order calls are off unless the service is in test mode', async () => {
+test('order calls are off unless the service is in live mode (test mode removed 0.6.0)', async () => {
   mosl.allowOrders('idle');
   await assert.rejects(mosl.post({}, '/rest/trans/v2/placeorder', {}), /order calls are off/);
-  assert.equal(mosl.allowOrders('live'), true, 'live mode sends orders (0.5.0, MOSL Plan 3.3.6)');
-  assert.equal(mosl.allowOrders('test'), true);
+  assert.equal(mosl.allowOrders('test'), false, 'test mode no longer exists');
+  assert.equal(mosl.allowOrders('live'), true, 'live mode sends orders');
   await assert.rejects(mosl.post({}, '/rest/trans/v9/other', {}), /not an order call/);
   mosl.allowOrders('idle');
 });

@@ -34,12 +34,4 @@ function scrub(o) {
   return out;
 }
 
-/** Record one finding in the test area (osr_test.gate_events, kind 'alert', code mosl_…) — record only:
- *  no push, no order (the test gate's `alert` op). */
-async function record(cfg, code, body) {
-  const r = await callFn(cfg, 'osr-test-gate', { op: 'alert', event: scrub({ kind: 'alert', code, ...body }) });
-  if (r.status !== 200) throw new Error(`record ${code}: http ${r.status}`);
-  return r.json;
-}
-
-module.exports = { sign, callFn, scrub, record };
+module.exports = { sign, callFn, scrub };

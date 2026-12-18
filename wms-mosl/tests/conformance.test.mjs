@@ -4,7 +4,7 @@
 //   no orders itself (M3, M21); CARRY held by the service comes with B4 and its own scenarios.
 //   C72 (broker refuses a passed stop): MOSL accepts it as a plain limit (M5) — tested below as M5.
 //   'no band arrives in time': same code path as wms-fyers; MOSL's feed sends the band (Test Results v3 §3).
-// Gate-side scenarios (C2–C8, C64, C65 claim, C58) are in gates.test.mjs against the osr_test copies.
+// Gate-side scenarios (C2–C8, C64, C65 claim, C58) belong to the gate (wms-fyers-gate) and its database functions.
 // Run: node --test wms-fyers/tests/
 import test from 'node:test';
 import assert from 'node:assert/strict';

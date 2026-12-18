@@ -1,13 +1,9 @@
-// wms-fyers — the Fyers order service (Order Service Rulebook v2; Build Plan v1 phase 2).
+// wms-fyers — the Fyers order service (Order Service Rulebook v5; Order Services Build Plan v2).
 //
-// MODES (env WMS_FYERS_MODE):
-//   shadow (default) — watch and log only: replays every live Fyers MARKET / stop order on a paper
-//                      book with live prices, logs to disk. Never sends to Fyers, never writes the DB.
-//   test             — works the TEST queue (osr_test) through the TEST gate, with REAL Fyers calls.
-//                      Used only for the small Fyers live tests you run (Build Plan 2.7–2.11).
-//   live             — works the LIVE queue (wms_live_commands), NEW-FORMAT rows only, through the live
-//                      gate `wms-fyers-gate` (migration 185). Today's-format rows stay with wms-live.
-//                      Switched on only at Scalp's go-live (Build Plan 3.8), with the owner's OK.
+// Live only (18-Dec-2026, owner): works the LIVE queue (wms_live_commands), NEW-FORMAT rows only, through the
+// live gate `wms-fyers-gate`. Today's-format rows (MS007) stay with wms-live until MS007 moves (Build Plan 4.6.2).
+// The shadow (paper copy of MS007's orders, 07–18 Dec) and the test mode (test queue osr_test) were removed
+// 18-Dec — their record is in the Build Plan (2.6) and the saved test-area workbook.
 //
 // Secrets: read from wms-live's existing .env on the Droplet (WMS_ENV_FILE) — nothing new to set up.
 // Broker sessions arrive in signed gate replies, stay in memory, are never logged (R11.2).
@@ -30,17 +26,17 @@ const { Gate } = require('./lib/gate');
 const { Contracts } = require('./lib/contracts');
 const { FyersPrices } = require('./lib/prices');
 const { startListening } = require('./lib/listen');
-const { Shadow, realClock } = require('./lib/shadow');
 const { FyersBroker, FyersOrderFeed } = require('./broker/fyers');
 const { scrub } = require('./lib/scrub');
 
-const MODE = (process.env.WMS_FYERS_MODE || 'shadow').toLowerCase();
+const MODE = 'live';                                     // the only mode since 18-Dec (shadow and test removed)
+const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
 const PORT = Number(process.env.WMS_FYERS_PORT) || 3010;
 const LOG_DIR = process.env.WMS_FYERS_LOG_DIR || path.join(__dirname, 'logs');
 const APP_ID = process.env.FYERS_APP_ID;
-const GATE_NAME = MODE === 'live' ? 'wms-fyers-gate' : 'osr-test-gate';
+const GATE_NAME = 'wms-fyers-gate';
 const GATE_URL = `${process.env.SUPABASE_URL}/functions/v1/${GATE_NAME}`;
-const CLAIMED_BY = MODE === 'live' ? 'wms-fyers' : 'wms-fyers-test';
+const CLAIMED_BY = 'wms-fyers';
 const START = Date.now();
 
 fs.mkdirSync(LOG_DIR, { recursive: true });
@@ -50,7 +46,7 @@ function log(event, data = {}) {
   fs.appendFile(path.join(LOG_DIR, `service-${line.slice(7, 17)}.jsonl`), line + '\n', () => {});
 }
 
-if (!['shadow', 'test', 'live'].includes(MODE)) { log('bad_mode', { MODE }); process.exit(2); }
+if (process.env.WMS_FYERS_MODE && process.env.WMS_FYERS_MODE.toLowerCase() !== 'live') log('mode_setting_ignored', { set: process.env.WMS_FYERS_MODE });
 for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'WMS_LIVE_HMAC_SECRET', 'FYERS_APP_ID', 'PG_HOST', 'PG_USER', 'PG_PASSWORD']) {
   if (!process.env[k]) { log('missing_env', { name: k }); process.exit(2); }
 }
@@ -79,7 +75,7 @@ async function priceSession() {
   return rows[0]?.u?.token || null;
 }
 
-let engine; let shadow; let prices; let listener;
+let engine; let prices; let listener;
 const feeds = new Map();
 const broker = new FyersBroker({ appId: APP_ID, log });
 
@@ -97,25 +93,15 @@ async function startPrices(onQuote) {
     log('no_price_session_yet', {}); await realClock.sleep(60000);
   }
 }
-// one price socket for the whole process (socket budget, Build Plan §2.3.1); counted per symbol, because in
-// live mode the live engine and the shadow share it and must not drop each other's contracts
+// one price socket for the whole process (socket budget, Build Plan §2.3.1); counted per symbol, so two orders
+// on one contract never drop each other's subscription
 const priceUsers = new Map();
 const lazyPrices = {
   subscribe: (s) => { const n = priceUsers.get(s) || 0; priceUsers.set(s, n + 1); if (n === 0 && prices) prices.subscribe(s); },
   unsubscribe: (s) => { const n = (priceUsers.get(s) || 1) - 1; priceUsers.set(s, n); if (n === 0 && prices) prices.unsubscribe(s); },
 };
 
-// ───────────────────────── shadow ─────────────────────────
-async function runShadow() {
-  shadow = new Shadow({ gate, contracts, prices: lazyPrices, sessions, dir: path.join(LOG_DIR, 'shadow'), log });
-  startPrices((s, q) => shadow.onQuote(s, q));            // in the background: listening never waits for prices
-  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'], probeChannel: 'wms_probe_fyers',
-    onNotify: (_ch, id) => shadow.onLiveRow(id).catch((e) => log('shadow_row_failed', { id, err: e.message })),
-    onConnect: () => log('listening', { channel: 'wms_live_commands_new' }), log });
-  setInterval(() => shadow.tick().catch((e) => log('tick_failed', { err: e.message })), 200);
-}
-
-// ───────────────────────── test (real Fyers, test queue) ─────────────────────────
+// ───────────────────────── claiming rows (live queue, new-format rows only) ─────────────────────────
 let draining = false; let again = false;
 async function drainQueue(why, heardAt = null) {   // heardAt: when the database's notice arrived (timing, 3.8.30)
   if (draining) { again = true; return; }
@@ -174,23 +160,6 @@ function makeEngine() {
     log });
 }
 
-async function runTest() {
-  engine = makeEngine();
-  startPrices((s, q) => engine.onQuote(s, q));
-  // restart recovery (R9.3): working test orders rebuilt from the test queue + Fyers' book
-  try {
-    const w = await gate.working('fyers');
-    const byAcct = new Map();
-    for (const r of (w.rows || [])) { if (!byAcct.has(r.iba_id)) byAcct.set(r.iba_id, []); byAcct.get(r.iba_id).push(r); }
-    if (byAcct.size) log('recovering', { orders: (w.rows || []).length });
-    // sessions for recovery come with the next claim; orders are rebuilt when a session is known
-  } catch (e) { log('recover_failed', { err: e.message }); }
-  listener = startListening({ Client: pg.Client, pgConfig, channels: ['osr_test_commands_new'], probeChannel: 'wms_probe_fyers',
-    onNotify: () => drainQueue('notify'), onConnect: () => drainQueue('gap-fill-on-connect'), log });
-  const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
-  loop();
-}
-
 // ───────────────────────── live (real Fyers, live queue, new-format rows only) ─────────────────────────
 /** Restart recovery (R9.3): every working new-format order rebuilt from the live queue + Fyers' book,
  *  before any new row is claimed. Each row gets its contract (Fyers symbol master) and its rule set. */
@@ -223,20 +192,12 @@ async function recoverLive() {
 
 async function runLive() {
   engine = makeEngine();
-  // the shadow keeps watching today's-format MS007 orders beside live mode (proof for MS007's move, Build Plan 4.5);
-  // it reads them through the TEST gate's read-only peek and shares this process's one price socket
-  const shadowOn = process.env.WMS_FYERS_SHADOW !== 'off';
-  if (shadowOn) {
-    const testGate = new Gate({ url: `${process.env.SUPABASE_URL}/functions/v1/osr-test-gate`, anonKey: process.env.SUPABASE_ANON_KEY, secret: process.env.WMS_LIVE_HMAC_SECRET, log });
-    shadow = new Shadow({ gate: testGate, contracts, prices: lazyPrices, sessions, dir: path.join(LOG_DIR, 'shadow'), log });
-    setInterval(() => shadow.tick().catch((e) => log('tick_failed', { err: e.message })), 200);
-  }
-  startPrices((s, q) => { engine.onQuote(s, q); if (shadow) shadow.onQuote(s, q); });
+  startPrices((s, q) => engine.onQuote(s, q));
   try { const n = await recoverLive(); log('recovered', { orders: n }); }
   catch (e) { log('recover_failed', { err: e.message }); }
-  // the live queue's existing NOTIFY channel (the shadow listens on it too); the claim hands out new-format rows only
+  // the live queue's NOTIFY channel; the claim hands out new-format rows only
   listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'], probeChannel: 'wms_probe_fyers_live',
-    onNotify: (_ch, id) => { drainQueue('notify', Date.now()); if (shadow) shadow.onLiveRow(id).catch((e) => log('shadow_row_failed', { id, err: e.message })); },
+    onNotify: () => drainQueue('notify', Date.now()),
     onConnect: () => drainQueue('gap-fill-on-connect'), log });
   setInterval(() => drainQueue('safety-poll'), 60000);   // belt and braces: a missed notice waits at most 60 s (~1,440 gate calls a day)
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
@@ -251,7 +212,6 @@ function health() {
     price_feed: prices ? { connected: prices.connected, ticks: prices.ticks, symbols: [...prices.symbols] } : null,
     order_feeds: Object.fromEntries([...feeds].map(([a, f]) => [a.slice(0, 8), { state: f.state, events: f.events }])),
     engine: engine ? engine.health() : null,
-    shadow: shadow ? { ...shadow.stats, engine: shadow.engine.health() } : null,
   };
 }
 http.createServer((req, res) => {
@@ -263,7 +223,6 @@ setInterval(() => log('heartbeat', health()), 60000);
 // Database heartbeat (Rulebook R9.1.1, owner 07-Dec): every minute, row 3 of wms_live_heartbeat — the same shape as
 // wms-live's row 1 — written on the listen line (public.wms_fyers_beat, migration 196). The 15-minute checker
 // (wms-live-heartbeat) alerts email + iPhone when the row goes stale, the feeds are down or the line is deaf.
-// Not in test mode: the test copy runs beside the installed service and must not overwrite its row.
 function beatState() {
   const h = health();
   const st = listener ? listener.state : null;
@@ -277,17 +236,16 @@ function beatState() {
   // an account's order feed opens on its first claim (ensureFeed); live with no account yet = idle, not down
   // (owner 07-Dec, go-live night). Once any feed exists, every feed must be open.
   const feedsUp = feeds.every((f) => f.state === 'open');
-  const up = MODE === 'live' ? priceUp && feedsUp : priceUp;          // shadow has no order feed (R9.1.1)
+  const up = priceUp && feedsUp;
   const status = up ? 'subscribed' : (h.up_s < 120 ? 'starting' : 'down');
   return { service: 'wms-fyers', mode: MODE, ws_subscribed: up, ws_status: status, uptime_seconds: h.up_s, listen,
-    order_feeds_idle: MODE === 'live' && feeds.length === 0,
+    order_feeds_idle: feeds.length === 0,
     price_feed: h.price_feed && { connected: priceUp, ticks: h.price_feed.ticks, symbols: h.price_feed.symbols.length },
-    order_feeds: h.order_feeds, engine: h.engine && { working: h.engine.working, chasing: h.engine.chasing },
-    shadow: h.shadow && { seen: h.shadow.seen, replayed: h.shadow.replayed, compared: h.shadow.compared } };
+    order_feeds: h.order_feeds, engine: h.engine && { working: h.engine.working, chasing: h.engine.chasing } };
 }
 let beatFailLogged = false;
 function dbBeat() {
-  if (MODE === 'test' || !listener || typeof listener.query !== 'function') return;
+  if (!listener || typeof listener.query !== 'function') return;
   listener.query('select public.wms_fyers_beat($1::jsonb)', [JSON.stringify(beatState())])
     .then(() => { beatFailLogged = false; })
     .catch((e) => { if (!beatFailLogged) { beatFailLogged = true; log('db_beat_failed', { err: e.message }); } });
@@ -319,7 +277,7 @@ function codePrint() {
 }
 const BOOT_PRINT = codePrint();
 function chasingNow() {
-  const e = engine || (shadow && shadow.engine);
+  const e = engine;
   return !!e && [...e.orders.values()].some((o) => ['stage1', 'stage2', 'gap'].includes(o.phase) && !['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status));
 }
 setInterval(() => {
@@ -336,7 +294,7 @@ setInterval(() => {
 // restarts the service — the start reads the new session for the price socket and restart recovery (R9.3)
 // reopens each account's order feed with it. Same approach as wms-scalp-ws ("token rotated — restarting").
 setInterval(async () => {
-  if (MODE === 'test' || !prices) return;
+  if (!prices) return;
   let token = null;
   try { token = await priceSession(); } catch (_) { return; }
   if (!token || token === prices.token) return;
@@ -353,7 +311,7 @@ setInterval(async () => {
 // not in the first 4 minutes after a start (recovery may still be running). Each self-heal raises one alert.
 const STARTED_AT = Date.now();
 setInterval(async () => {
-  if (MODE !== 'live' || !engine) return;
+  if (!engine) return;
   if (Date.now() - STARTED_AT < 4 * 60000) return;
   if (engine.orders.size > 0) return;
   let w;
@@ -372,8 +330,4 @@ process.on('SIGINT', () => stop('SIGINT'));
 
 log('starting', { port: PORT, gate: GATE_NAME });
 
-// shadow heartbeat into the test event log (code 'shadow_heartbeat'): one a minute after start, then every
-// 30 minutes — so "is the shadow running, and what has it seen" can be answered from the database
-function shadowBeat() { if (shadow) shadow.write('heartbeat', { mode: MODE, ...shadow.stats }); }
-setTimeout(() => { shadowBeat(); setInterval(shadowBeat, 30 * 60000); }, 60000);
-(MODE === 'shadow' ? runShadow() : MODE === 'live' ? runLive() : runTest()).catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
+runLive().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });

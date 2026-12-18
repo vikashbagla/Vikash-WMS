@@ -1,13 +1,12 @@
 // wms-mosl — the MOSL order service (Order Service Rulebook v4; MOSL Order Build Plan v3).
 //
 // MODES (env WMS_MOSL_MODE, set in the service unit):
-//   idle (default) — no orders. Runs only the no-order tests listed in run.json (MOSL Plan 2.2–2.6) until they expire.
-//   test           — works the TEST queue (osr_test) through the TEST gate `osr-test-gate`, with REAL MOSL calls, for
-//                    the order tests you run (MOSL Plan 2.7–2.11). The order path in lib/mosl.js is switched on only
-//                    in this mode. Needs the test gate to hand out MOSL rows (MOSL Plan 2.1.1 — not yet).
+//   idle (default) — standby: no orders (deploy/back-to-idle.sh); the weekly MOSL code refresh still runs.
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
-//                    (B5), with REAL MOSL calls (0.5.0, MOSL Plan 3.3.6). Same code as test mode; only the gate, the
-//                    notice channel and the claimed-by name differ. Writes heartbeat row 4 (B6, migration 224).
+//                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
+//
+// 0.6.0 (18-Dec-2026, owner): test mode (test queue osr_test, gate osr-test-gate) and the no-order test runs
+// (probes/, run.json) removed — the test area is dropped; its records are in the saved test-area workbook.
 //
 // 0.5.0 (18-Dec-2026, MOSL Plan 3.3.5–3.3.6): live mode; timing on every row (Rulebook R7.12.2, C108 — level with
 // wms-fyers 0.1.2); a 60-s safety poll as wms-fyers; the account's own MOSL login key from the gate (claim, working).
@@ -19,7 +18,7 @@
 // Master Data "MOSL Sync" button; read-only towards MOSL; changes written only through securities-mosl-sync.
 // 0.3.0 (10-Dec-2026, MOSL Plan 2.1.1): the order part — engine, chase, pacing, the MOSL adapter (orders, books, order +
 // trade feed), MOSL's own price feed (D1), contract lists — proven on the fake MOSL (tests/). Nothing is sent to MOSL
-// unless the mode is test. Each service keeps its own code (D3); this one mirrors wms-fyers' test mode.
+// unless the mode is live. Each service keeps its own code (D3).
 //
 // Packages: the same exact versions as wms-fyers (installed once by deploy/install.sh); no new package in this version.
 // Secrets: read from wms-live's existing .env (WMS_ENV_FILE) — nothing new to set up; never logged (R11.2).
@@ -43,7 +42,7 @@ const CFG = { supabaseUrl: process.env.SUPABASE_URL, anonKey: process.env.SUPABA
 const { scrub } = require('./lib/scrub');
 function log(event, data) { console.log(JSON.stringify({ at: new Date().toISOString(), service: 'wms-mosl', mode: MODE, event, ...scrub(data || {}) })); }
 
-if (!['idle', 'test', 'live'].includes(MODE)) { log('bad_mode', { MODE }); process.exit(2); }
+if (!['idle', 'live'].includes(MODE)) { log('bad_mode', { MODE }); process.exit(2); }
 
 let engine = null; let listener = null; let prices = null; let healthGate = null;
 const feeds = new Map();          // account → order + trade feed
@@ -62,9 +61,7 @@ function health() {
 }
 const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(health())); });
 
-// ───────────────────────── test and live modes (real MOSL) ─────────────────────────
-// test: the test queue through osr-test-gate; live: the live queue through wms-fyers-gate (0.5.0). Nothing else differs.
-const LIVE = MODE === 'live';
+// ───────────────────────── live mode (real MOSL, the live queue through wms-fyers-gate) ─────────────────────────
 async function runOrders() {
   for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'WMS_LIVE_HMAC_SECRET', 'PG_HOST', 'PG_USER', 'PG_PASSWORD']) {
     if (!process.env[k]) { log('missing_env', { name: k }); process.exit(2); }
@@ -82,7 +79,7 @@ async function runOrders() {
 
   mosl.allowOrders(MODE);
   const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
-  const gate = new Gate({ url: `${CFG.supabaseUrl}/functions/v1/${LIVE ? 'wms-fyers-gate' : 'osr-test-gate'}`, anonKey: CFG.anonKey, secret: CFG.hmacSecret, log });
+  const gate = new Gate({ url: `${CFG.supabaseUrl}/functions/v1/wms-fyers-gate`, anonKey: CFG.anonKey, secret: CFG.hmacSecret, log });
   healthGate = gate;
   const broker = new MoslBroker({ log });
   const istDay = (ms = Date.now()) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -157,7 +154,7 @@ async function runOrders() {
         again = false;
         for (;;) {
           const askedAt = Date.now();
-          const r = await gate.claim('mosl', LIVE ? 'wms-mosl' : 'wms-mosl-test');
+          const r = await gate.claim('mosl', 'wms-mosl');
           const backAt = Date.now();
           if (r.kill_switch || !r.command) break;
           const c = r.command;
@@ -180,7 +177,7 @@ async function runOrders() {
     finally { draining = false; }
   }
 
-  // restart recovery (R9.3): working test orders rebuilt from the test queue + MOSL's book
+  // restart recovery (R9.3): working orders rebuilt from the live queue + MOSL's book
   try {
     const w = await gate.working('mosl');
     const bySet = new Map(((w && w.rule_sets) || []).map((x) => [`${x.name}#${x.version}`, x]));   // B4: rule sets for MARKET rows
@@ -200,10 +197,10 @@ async function runOrders() {
   } catch (e) { log('recover_failed', { err: e.message }); }
 
   const pgConfig = { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432, database: process.env.PG_DATABASE || 'postgres', user: process.env.PG_USER, password: process.env.PG_PASSWORD };
-  listener = startListening({ Client: pg.Client, pgConfig, channels: [LIVE ? 'wms_live_commands_new' : 'osr_test_commands_new'],
-    probeChannel: LIVE ? 'wms_probe_mosl_live' : 'wms_probe_mosl',
+  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'],
+    probeChannel: 'wms_probe_mosl_live',
     onNotify: () => drainQueue('notify', Date.now()), onConnect: () => drainQueue('gap-fill-on-connect'), log });
-  if (LIVE) {
+  {
     setInterval(() => drainQueue('safety-poll'), 60000);   // as wms-fyers: a missed notice waits at most 60 s
     // B6 (Rulebook R9.1.1, migration 224): heartbeat row 4 every minute on the listen line (a test copy never writes)
     // same shape as wms-fyers' row 3 (Rulebook R9.1.1): an account's feeds open on its first order — none yet = idle
@@ -278,10 +275,10 @@ process.on('SIGINT', () => stop('SIGINT'));
 
 server.listen(PORT, '127.0.0.1', () => log('started', { version: VERSION, port: PORT }));
 
-if (MODE === 'test' || MODE === 'live') runOrders().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
+if (MODE === 'live') runOrders().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
 
 // ───────────────────────── weekly MOSL code refresh (MOSL Plan §5.1, Rulebook R3.2.3) ─────────────────────────
-// Runs in every mode (idle and test): Saturday 10:30 IST and on the Master Data button. Read-only towards MOSL; the
+// Runs in both modes (idle and live): Saturday 10:30 IST and on the Master Data button. Read-only towards MOSL; the
 // changes go to the master only through the signed function securities-mosl-sync. Skipped without settings (e.g. the
 // unit test), so the starter build still makes no call.
 let codes = null;
@@ -303,8 +300,3 @@ if (CFG.supabaseUrl && CFG.hmacSecret && process.env.PG_HOST && process.env.WMS_
     onNotify: () => { log('mosl_codes_requested', {}); codes.request(); codes.tick().catch(() => {}); }, onConnect: () => {}, log });
 }
 
-// no-order tests (run.json); skipped without settings (e.g. the unit test) or when the plan has expired
-let plan = null; try { plan = JSON.parse(fs.readFileSync(path.join(__dirname, 'run.json'), 'utf8')); } catch (_) {}
-if (plan && CFG.supabaseUrl && CFG.hmacSecret) {
-  setTimeout(() => require('./probes/run').runAll({ cfg: CFG, logDir: LOG_DIR, plan, log }).catch((e) => log('probes_failed', { error: String(e.message).slice(0, 200) })), 20000);
-}
