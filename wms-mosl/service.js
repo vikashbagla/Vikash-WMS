@@ -117,7 +117,10 @@ async function runOrders() {
   async function refreshMarket(exchange, segment) {
     const k = `${exchange}|${segment}`;
     try {
-      const v = await gate.call('market', { exchange, segment });
+      // 20-Dec: read on the listen line (no function call, no log line); the gate only if the line is down
+      let v;
+      try { v = (await listener.query('select public.wms_gate_market($1, $2) as v', [exchange, segment])).rows[0].v; }
+      catch (_) { v = await gate.call('market', { exchange, segment }); }
       market.set(k, { at: Date.now(), v });
       if (v && v.open_at) opens.set(exchange, Date.parse(v.open_at));
     } catch (e) { log('market_read_failed', { k, err: e.message }); }
@@ -201,7 +204,8 @@ async function runOrders() {
     probeChannel: 'wms_probe_mosl_live',
     onNotify: () => drainQueue('notify', Date.now()), onConnect: () => drainQueue('gap-fill-on-connect'), log });
   {
-    setInterval(() => drainQueue('safety-poll'), 60000);   // as wms-fyers: a missed notice waits at most 60 s
+    // as wms-fyers: a missed notice waits at most 60 s; 20-Dec: checked on the listen line, the gate only when a row waits
+    setInterval(() => { minuteCheck({ listener, broker: 'mosl', drain: drainQueue, log }); }, 60000);
     // B6 (Rulebook R9.1.1, migration 224): heartbeat row 4 every minute on the listen line (a test copy never writes)
     // same shape as wms-fyers' row 3 (Rulebook R9.1.1): an account's feeds open on its first order — none yet = idle
     const beat = () => {
@@ -264,10 +268,11 @@ setInterval(() => {
 // working orders and this process follows none, stop cleanly so systemd restarts it — the start rebuilds them. The
 // rules (never mid-chase, not in the first 4 minutes, one alert) are in lib/self-heal.js (0.5.1, test C105).
 const { checkFollowed } = require('./lib/self-heal');
+const { minuteCheck, workingCount } = require('./lib/queue-check');
 setInterval(() => {
   if (!engine || !healthGate) return;
   checkFollowed({ mode: MODE, startedAt: STARTED, now: Date.now, followed: () => engine.orders.size,
-    readWorking: () => healthGate.working('mosl'), chasing: chasingNow,
+    readWorking: async () => { const n = await workingCount(listener, 'mosl', false); return n == null ? healthGate.working('mosl') : n; },   // 20-Dec: listen line first chasing: chasingNow,
     alert: (event) => healthGate.call('alert', { event }), stop, log }).catch(() => {});
 }, 5 * 60000);
 process.on('SIGTERM', () => stop('SIGTERM'));

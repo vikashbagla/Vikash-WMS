@@ -12,11 +12,11 @@ async function checkFollowed(d) {
   if (d.followed() > 0) return 'following';
   let w;
   try { w = await d.readWorking(); } catch (e) { d.log('health_check_failed', { err: e.message }); return 'check_failed'; }
-  const rows = Array.isArray(w) ? w : ((w && w.rows) || []);
-  if (!rows.length) return 'nothing_working';
+  const n = typeof w === 'number' ? w : (Array.isArray(w) ? w : ((w && w.rows) || [])).length;   // a count (listen line) or rows (gate)
+  if (!n) return 'nothing_working';
   if (d.chasing()) { d.log('health_waiting', {}); return 'waiting'; }
-  d.log('health_orders_not_followed', { working_in_queue: rows.length, followed: 0 });
-  try { await d.alert({ code: 'ORDERS_NOT_FOLLOWED', text: `wms-mosl was following 0 of ${rows.length} working orders — restarting itself to rebuild them (R9.3)` }); } catch (_) {}
+  d.log('health_orders_not_followed', { working_in_queue: n, followed: 0 });
+  try { await d.alert({ code: 'ORDERS_NOT_FOLLOWED', text: `wms-mosl was following 0 of ${n} working orders — restarting itself to rebuild them (R9.3)` }); } catch (_) {}
   d.stop('health-orders-not-followed');
   return 'restarted';
 }

@@ -19,8 +19,9 @@
 //   4a. New symbols at once (step 2.3): listens for the database's signal (migration 214 — a new trade, watchlist
 //      add or book contract) and registers the new symbol on an open connection; re-reads the list only at start
 //      and when its listening line reconnects (lib/listen.js). No timed re-check.
-//   5. Every 60 s a heartbeat (row 5 of wms_live_heartbeat, via its Edge Function); the heartbeat checker alerts
-//      the owner if the service goes silent or its feed is down while a market is open.
+//   5. Every 60 s a heartbeat (row 5 of wms_live_heartbeat) written straight to the database on one kept-open
+//      connection (0.4.0, 20-Dec — log ingest); its Edge Function only if the database can't be reached. The heartbeat
+//      checker alerts the owner if the service goes silent or its feed is down while a market is open.
 //   Nothing about prices is saved anywhere (owner, 17-Dec). Health: http://127.0.0.1:3020 (Droplet only).
 //
 // ISOLATION: own folder, unit, memory cap, Edge Function. Never imports, reads or signals wms-live, wms-mosl
@@ -38,9 +39,10 @@ import WebSocket from 'ws';
 import { FEED_URL, loginPacket, registerPacket, heartbeatReply, parse, feedKey } from './lib/feed.js';
 import { Book } from './lib/book.js';
 import { startListening } from './lib/listen.js';
+import { makeBeatWriter } from './lib/beat.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = 'wms-mosl-prices/0.3.0';
+const VERSION = 'wms-mosl-prices/0.4.0';
 const env = (k, d = '') => (process.env[k] ?? d).toString().trim();
 const CFG = {
   supabaseUrl: env('SUPABASE_URL'), anonKey: env('SUPABASE_ANON_KEY'), hmacSecret: env('WMS_LIVE_HMAC_SECRET'),
@@ -312,20 +314,23 @@ async function push() {
   }
 }
 
-// ── Heartbeat: row 5 of wms_live_heartbeat (via this service's Edge Function), every 60 s ──
+// ── Heartbeat: row 5 of wms_live_heartbeat, every 60 s — straight to the database (lib/beat.js), the Edge Function as fallback ──
+const beatWriter = makeBeatWriter(CFG.pg);
 function feedUp() { const now = Date.now(); return S.conns.length > 0 && S.conns.every((c) => c.open && now - c.lastPacket < CFG.silentMs); }
 async function beat() {
   const st = S.book ? S.book.stats() : null;
   const warming = S.running && Date.now() - S.startedAt < 90_000;   // first 90 s after a start: connections still opening
   const status = S.starting ? 'starting' : S.running ? (feedUp() ? 'streaming' : warming ? 'starting' : 'feed_down') : S.want ? 'start_failed' : (S.plan.win === null ? 'closed_today' : 'idle');
-  const r = await callEf({ op: 'heartbeat', status, subscribed: status === 'streaming' || status === 'idle' || status === 'closed_today' || status === 'starting',
+  const payload = { op: 'heartbeat', status, subscribed: status === 'streaming' || status === 'idle' || status === 'closed_today' || status === 'starting',
     raw: { version: VERSION, window: S.plan.win, window_source: S.plan.source, login: S.loginMode, symbols: st?.symbols ?? 0, priced: st?.priced ?? 0,
       connections: S.conns.map((c) => ({ open: c.open, silent_s: Math.round((Date.now() - c.lastPacket) / 1000) })),
       reconnects: S.reconnects, last_error: S.lastError, skipped: { unmapped: S.skipped.unmapped?.length ?? 0, expired: S.skipped.expired?.length ?? 0 },
       push: { configured: !!(CFG.storeUrl && CFG.storeKey), ok: S.push.ok, last_at: S.push.lastAt, fails: S.push.fails },
       listen: S.listen ? { connected: S.listen.state.connected, opens: S.listen.state.opens, signals: S.listen.state.signals, added: S.added } : null,
-      memory_mb: Math.round(process.memoryUsage().rss / 1048576), uptime_s: Math.round(process.uptime()) } });
-  S.beat = { lastAt: Date.now(), ok: r.status === 200 && r.json?.ok === true };
+      memory_mb: Math.round(process.memoryUsage().rss / 1048576), uptime_s: Math.round(process.uptime()) } };
+  if (await beatWriter.write(payload)) { S.beat = { lastAt: Date.now(), ok: true, via: 'db' }; return; }
+  const r = await callEf(payload);
+  S.beat = { lastAt: Date.now(), ok: r.status === 200 && r.json?.ok === true, via: 'function' };
   if (!S.beat.ok) warn(`heartbeat failed: ${r.json?.error ?? r.err ?? r.status}`);
 }
 

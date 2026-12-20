@@ -1,6 +1,6 @@
 {
   "name": "wms-mosl-prices",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "WMS MOSL live-price stream service . Independent of the MOSL order service wms-mosl.",
   "type": "module",

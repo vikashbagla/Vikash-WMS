@@ -53,7 +53,10 @@ for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'WMS_LIVE_HMAC_SECRET', 'F
 
 const pgConfig = { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432, database: process.env.PG_DATABASE || 'postgres',
   user: process.env.PG_USER, password: process.env.PG_PASSWORD };
-const pool = new pg.Pool({ ...pgConfig, max: 1, ssl: { rejectUnauthorized: false } });
+// one connection kept open (20-Dec: the default closed it after 10 s idle, so the minute session check opened a new
+// database connection every minute — ~1,440 connection log lines a day)
+const pool = new pg.Pool({ ...pgConfig, max: 1, idleTimeoutMillis: 0, keepAlive: true, ssl: { rejectUnauthorized: false } });
+const { minuteCheck, workingCount } = require('./lib/queue-check');
 const gate = new Gate({ url: GATE_URL, anonKey: process.env.SUPABASE_ANON_KEY, secret: process.env.WMS_LIVE_HMAC_SECRET, log });
 const contracts = new Contracts({ log });
 
@@ -199,7 +202,8 @@ async function runLive() {
   listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'], probeChannel: 'wms_probe_fyers_live',
     onNotify: () => drainQueue('notify', Date.now()),
     onConnect: () => drainQueue('gap-fill-on-connect'), log });
-  setInterval(() => drainQueue('safety-poll'), 60000);   // belt and braces: a missed notice waits at most 60 s (~1,440 gate calls a day)
+  // belt and braces: a missed notice waits at most 60 s. 20-Dec: checked on the listen line; the gate only when a row waits
+  setInterval(() => { minuteCheck({ listener, broker: 'fyers', drain: drainQueue, log }); }, 60000);
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
   loop();
 }
@@ -314,13 +318,17 @@ setInterval(async () => {
   if (!engine) return;
   if (Date.now() - STARTED_AT < 4 * 60000) return;
   if (engine.orders.size > 0) return;
-  let w;
-  try { w = await gate.working('fyers'); } catch (e) { return log('health_check_failed', { err: e.message }); }
-  const rows = w.rows || [];
-  const withSession = rows.filter((r) => (w.sessions || {})[r.iba_id]);
+  // 20-Dec: read on the listen line (no function call); the gate only if the line is down
+  let n = await workingCount(listener, 'fyers', true);
+  if (n == null) {
+    let w;
+    try { w = await gate.working('fyers'); } catch (e) { return log('health_check_failed', { err: e.message }); }
+    n = (w.rows || []).filter((r) => (w.sessions || {})[r.iba_id]).length;
+  }
+  const withSession = { length: n };
   if (!withSession.length) return;
   if (chasingNow()) return log('health_waiting', {});
-  log('health_orders_not_followed', { working_in_queue: rows.length, followed: 0 });
+  log('health_orders_not_followed', { working_in_queue: n, followed: 0 });
   try { await gate.call('alert', { event: { code: 'ORDERS_NOT_FOLLOWED', text: `wms-fyers was following 0 of ${withSession.length} working orders — restarting itself to rebuild them (R9.3)` } }); } catch (_) {}
   stop('health-orders-not-followed');
 }, 5 * 60000);

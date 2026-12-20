@@ -48,3 +48,11 @@ test('C105 the alert cannot be sent → still restarts (the restart is what rebu
   assert.equal(await checkFollowed(d), 'restarted');
   assert.equal(seen.stops.length, 1);
 });
+
+test('C105 the working count read on the listen line (a number, 20-Dec) works the same as rows from the gate', async () => {
+  const { d, seen } = deps({ readWorking: async () => 2 });
+  assert.equal(await checkFollowed(d), 'restarted');
+  assert.match(seen.alerts[0].text, /0 of 2 working orders/);
+  const z = deps({ readWorking: async () => 0 });
+  assert.equal(await checkFollowed(z.d), 'nothing_working');
+});
