@@ -133,7 +133,7 @@
       '.bom-ok{color:#047857;font-weight:600}',
       '.bom-err{color:#b91c1c}',
       '.bom-f{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 18px;border-top:1px solid #e2e8f0}',
-      '.bom-ov{display:flex;align-items:center;gap:6px;font-size:12.5px;white-space:nowrap;cursor:pointer;margin-left:auto}',
+      '.bom-overnight{display:flex;align-items:center;gap:6px;font-size:12.5px;white-space:nowrap;cursor:pointer;margin-left:auto}',   // not .bom-ov: that is the overlay
       '.bom-note{font-size:11.5px;color:#718096}',
       '.bom-btn{font:inherit;font-weight:600;border-radius:7px;padding:8px 16px;border:1px solid #cbd5e0;background:#fff;cursor:pointer}',
       '.bom-btn.go{background:#b91c1c;border-color:#b91c1c;color:#fff}',
@@ -207,7 +207,7 @@
             '<button class="bom-btn go" id="bomSend">Send to broker</button><button class="bom-btn" id="bomPwCancel">Cancel</button>' +
             '<span class="bom-note" style="color:#991b1b">Enter sends · Esc goes back (nothing sent)</span></div>' +
           '<div class="bom-f"><span class="bom-note" id="bomFootNote">Market and limit orders (day). Keep overnight = limit orders that stay until filled. The broker makes the final margin check.</span>' +
-            '<label class="bom-ov" id="bomOvWrap" title="Limit orders only. The order stays until it fills or you cancel it — placed again each session (Fyers: GTT; MOSL: held by the WMS service)"><input type="checkbox" id="bomOvernight"> Keep overnight</label>' +
+            '<label class="bom-overnight" id="bomOvWrap" title="Limit orders only. The order stays until it fills or you cancel it — placed again each session (Fyers: GTT; MOSL: held by the WMS service)"><input type="checkbox" id="bomOvernight"> Keep overnight</label>' +
             '<div style="display:flex;gap:8px"><button class="bom-btn" id="bomClear" title="Remove all rows and start again">Clear</button><button class="bom-btn" id="bomCancel">Close</button><button class="bom-btn go" id="bomPlace" disabled>Place</button></div></div>' +
         '</div>' +
         '<div id="bomToday" class="bom-b bom-today" style="display:none;flex:1"></div>' +
