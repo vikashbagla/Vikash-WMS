@@ -133,6 +133,7 @@
       '.bom-ok{color:#047857;font-weight:600}',
       '.bom-err{color:#b91c1c}',
       '.bom-f{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 18px;border-top:1px solid #e2e8f0}',
+      '.bom-ov{display:flex;align-items:center;gap:6px;font-size:12.5px;white-space:nowrap;cursor:pointer;margin-left:auto}',
       '.bom-note{font-size:11.5px;color:#718096}',
       '.bom-btn{font:inherit;font-weight:600;border-radius:7px;padding:8px 16px;border:1px solid #cbd5e0;background:#fff;cursor:pointer}',
       '.bom-btn.go{background:#b91c1c;border-color:#b91c1c;color:#fff}',
@@ -205,7 +206,8 @@
           '<div class="bom-pw" id="bomPw">Order password: <input type="password" id="bomPwInput" autocomplete="off">' +
             '<button class="bom-btn go" id="bomSend">Send to broker</button><button class="bom-btn" id="bomPwCancel">Cancel</button>' +
             '<span class="bom-note" style="color:#991b1b">Enter sends · Esc goes back (nothing sent)</span></div>' +
-          '<div class="bom-f"><span class="bom-note" id="bomFootNote">Market and limit, day orders. The broker makes the final margin check.</span>' +
+          '<div class="bom-f"><span class="bom-note" id="bomFootNote">Market and limit orders (day). Keep overnight = limit orders that stay until filled. The broker makes the final margin check.</span>' +
+            '<label class="bom-ov" id="bomOvWrap" title="Limit orders only. The order stays until it fills or you cancel it — placed again each session (Fyers: GTT; MOSL: held by the WMS service)"><input type="checkbox" id="bomOvernight"> Keep overnight</label>' +
             '<div style="display:flex;gap:8px"><button class="bom-btn" id="bomClear" title="Remove all rows and start again">Clear</button><button class="bom-btn" id="bomCancel">Close</button><button class="bom-btn go" id="bomPlace" disabled>Place</button></div></div>' +
         '</div>' +
         '<div id="bomToday" class="bom-b bom-today" style="display:none;flex:1"></div>' +
@@ -227,6 +229,7 @@
     document.getElementById('bomClear').addEventListener('click', function () { if (BOM.tab === 'roll') { BOM.roll.tick = {}; renderRoll(); closePassword(); } else clearRows(); });
     document.getElementById('bomRefresh').addEventListener('click', function (e) { e.preventDefault(); refreshAll(); });
     document.getElementById('bomPlace').addEventListener('click', openPassword);
+    document.getElementById('bomOvernight').addEventListener('change', renderPanel);   // 21-Dec: overnight (CARRY) orders, limit only
     document.getElementById('bomSend').addEventListener('click', send);
     document.getElementById('bomPwCancel').addEventListener('click', closePassword);
     document.getElementById('bomPwInput').addEventListener('keydown', function (e) {
@@ -276,10 +279,11 @@
     if (GTT_TEST) { document.getElementById('bomMosl').style.display = t === 'mosl' ? 'block' : 'none'; if (t === 'mosl') { document.getElementById('bomNew').style.display = 'none'; moslRender(); } }
     document.getElementById('bomNewBody').style.display = t === 'roll' ? 'none' : 'block';
     document.getElementById('bomRollBody').style.display = t === 'roll' ? 'block' : 'none';
+    document.getElementById('bomOvWrap').style.display = t === 'roll' ? 'none' : 'flex';
     closePassword();
     // The Rollover tab always starts fresh (owner, 12-Nov): no ticks, no old progress lines, the list read again.
     if (t === 'roll') { BOM.roll.tick = {}; BOM.roll.progress = {}; BOM.roll.loaded = false; showMsg('Rolls go as market orders, exit and entry together. The broker makes the final checks.'); loadRoll(); }
-    else if (t === 'new') showMsg('Market and limit, day orders. The broker makes the final margin check.');
+    else if (t === 'new') showMsg('Market and limit orders (day). Keep overnight = limit orders that stay until filled. The broker makes the final margin check.');
     if (t === 'today') loadToday(); else { stopPoll(); setDone(''); }
     renderPanel();
   }
@@ -487,7 +491,7 @@
   function addRow(from) { var r = newRow(from); BOM.rows.push(r); renderRows(); renderPanel(); return r.id; }
   function clearRows() {
     BOM.rows = [newRow()]; renderRows(); renderPanel(); closePassword();
-    showMsg('Market and limit, day orders. The broker makes the final margin check.');
+    showMsg('Market and limit orders (day). Keep overnight = limit orders that stay until filled. The broker makes the final margin check.');
     focusRow(BOM.rows[0].id);
   }
   function focusTrader(id) { setTimeout(function () { var el = document.querySelector('.bom-tr[data-rid="' + id + '"]'); if (el) el.focus(); }, 30); }
@@ -687,6 +691,7 @@
   // ---------------------------------------------------------------------------
   // The grouping shown here follows the same rule the server applies (bo_core.ts planOrders):
   // key = symbol + side + price; one line per trader; MCX in lots, NSE/BSE in units; 0 lots left out.
+  function overnight() { var c = document.getElementById('bomOvernight'); return !!(c && c.checked && BOM.tab !== 'roll'); }
   function plan() {
     if (BOM.tab === 'roll') return rollOrders();
     var problems = [], groups = {}, order = [];
@@ -709,6 +714,7 @@
       g.lots += Math.abs(lots);
     });
     var list = order.sort().map(function (k) { return groups[k]; });
+    if (overnight()) list.forEach(function (g) { if (!g.price) problems.push(g.display + ': Keep overnight needs a limit price (no market orders overnight)'); });
     list.forEach(function (g) {
       g.units = g.lots * g.lot_size;
       g.brokerQty = g.exchange === 'MCX' ? g.lots : g.units;
@@ -801,7 +807,7 @@
     ordersEl.innerHTML = (p.problems.length ? p.problems.map(function (x) { return '<div class="bom-warn">' + esc(x) + '</div>'; }).join('') : '') +
       (p.orders.length ? p.orders.map(function (g) {
         return '<div class="bom-ord"><b class="' + (g.side === 'SELL' ? 'bom-sell' : 'bom-buy') + '">' + g.side + ' ' + qtyFmt(g.brokerQty) + (g.exchange === 'MCX' ? ' lots' : '') + '</b> ' + esc(g.display) +
-          ' · ' + (g.price ? 'limit ' + price2(g.price) : 'market') +
+          ' · ' + (g.price ? 'limit ' + price2(g.price) : 'market') + (overnight() ? ' · <b>overnight</b>' : '') +
           (g.closingUnits ? ' <span class="bom-note" title="Closes part or all of the open position: no margin for these units">(' +
             (g.closingUnits >= g.units ? 'exit' : 'exits ' + qtyFmt(g.closingUnits)) + ')</span>' : '') +
           '<div class="bom-split">' + g.lines.map(function (l) { return esc(invName(l.trader_id)) + ' ' + l.lots + (l.lots === 1 ? ' lot' : ' lots'); }).join(' · ') + '</div></div>';
@@ -901,7 +907,7 @@
       var r = await fetch(window.SUPABASE_URL + '/functions/v1/wms-broker-order', {
         method: 'POST', headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ action: 'place', confirm: true, password: pw, client_ref: ref, clicked_at: new Date().toISOString(),   // timing, Build Plan 3.8.30
-          account: { investor_id: BOM.acct.investor_id, broker_id: BOM.acct.broker_id }, rows: rows }) });
+          account: { investor_id: BOM.acct.investor_id, broker_id: BOM.acct.broker_id }, rows: rows, overnight: overnight() }) });
       var j = await r.json().catch(function () { return {}; });
       if (!j.ok) {
         showMsg('Not sent: ' + (j.error || ('HTTP ' + r.status)), true);
@@ -910,8 +916,9 @@
       }
       closePassword();
       watchBooking(ref);
+      var wasOv = overnight(); document.getElementById('bomOvernight').checked = false;   // never carried into the next send
       BOM.rows = []; addRow(); renderPanel();
-      showMsg('Sent: ' + (j.orders || []).length + ' broker order(s). Follow them in Today\'s orders.');
+      showMsg((wasOv ? 'Overnight orders sent: ' : 'Sent: ')  + (j.orders || []).length + ' broker order(s). Follow them in Today\'s orders.');
       setTab('today');
     } catch (e) { showMsg('Not sent: ' + e.message, true); }
     finally { sending = false; var b = document.getElementById('bomSend'); if (b) b.disabled = false; }
@@ -1688,9 +1695,11 @@
     var ist = new Date(Date.now() + 330 * 60000);
     var startUtc = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60000).toISOString();
     try {
-      var cmds = await fetch(window.SUPABASE_URL + '/rest/v1/wms_live_commands?select=id,created_at,status,broker_status,filled_qty,avg_fill_price,error_message,payload,action,order_kind,broker_symbol' +
+      var cmds = await fetch(window.SUPABASE_URL + '/rest/v1/wms_live_commands?select=id,created_at,status,broker_status,filled_qty,avg_fill_price,error_message,payload,action,order_kind,broker_symbol,validity' +
         // both formats (18-Dec-2026, Build Plan 4.2): old rows carry _manual_meta, new-format rows _meta (cancel rows of a roll left out)
-        '&signal_source=eq.manual&or=(payload->_manual_meta->>placed_via.in.(broker_order_modal,broker_order_rollover),payload->_meta->>placed_via.in.(broker_order_modal,broker_order_rollover))&created_at=gte.' + encodeURIComponent(startUtc) + '&order=created_at.desc&limit=100',
+        // + overnight (CARRY) orders from earlier days that are still working (21-Dec), so they stay in view until they end
+        '&signal_source=eq.manual&and=' + encodeURIComponent('(or(payload->_manual_meta->>placed_via.in.(broker_order_modal,broker_order_rollover),payload->_meta->>placed_via.in.(broker_order_modal,broker_order_rollover)),' +
+          'or(created_at.gte."' + startUtc + '",and(validity.eq.CARRY,status.in.(pending,claimed,placed))))') + '&order=created_at.desc&limit=100',
         { headers: wmsHeaders() }).then(function (x) { return x.json(); });
       if (!Array.isArray(cmds)) throw new Error((cmds && cmds.message) || 'could not read');
       var lines = cmds.length ? await fetch(window.SUPABASE_URL + '/rest/v1/at2_trade?select=entry_command_id,trader_id,status,qty_lots,entry_price&entry_command_id=in.(' +
@@ -1701,14 +1710,15 @@
         var cls = bs === 'FILLED' ? 'done' : (bs === 'REJECTED' || bs === 'CANCELLED' || bs === 'EXPIRED' || c.status === 'error') ? 'bad' : 'wip';
         var mine = (Array.isArray(lines) ? lines : []).filter(function (l) { return l.entry_command_id === c.id; });
         if (cls === 'wip' || (cls === 'done' && mine.some(function (l) { return l.status === 'pending' || l.status === 'open_unprotected'; }))) { working = true; pending++; }
-        var t = new Date(new Date(c.created_at).getTime() + 330 * 60000).toISOString().slice(11, 16);
+        var tIst = new Date(new Date(c.created_at).getTime() + 330 * 60000).toISOString(), t = tIst.slice(11, 16);
+        if (c.created_at < startUtc) t = tIst.slice(8, 10) + '-' + ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(tIst.slice(5, 7)) - 1] + ' ' + t;   // an earlier day's overnight order
         // New format (action set): lots, side BUY/SELL, the broker symbol column, kind column; old: Fyers payload
         var nf = !!c.action, meta = (nf ? pl._meta : pl._manual_meta) || {};
         var isRoll = !!meta.roll, sell = nf ? pl.side === 'SELL' : pl.side === -1;
         var qtyTxt = nf ? (pl.lots + (Number(pl.lots) === 1 ? ' lot' : ' lots')) : qtyFmt(pl.qty);
         var kindTxt = nf ? (c.order_kind === 'LIMIT' ? 'limit ' + price2(pl.price) : 'market') : (pl.type === 1 ? 'limit ' + price2(pl.limitPrice) : 'market');
         return '<div class="bom-ord"><span class="bom-note">' + t + '</span> ' + (isRoll ? '<span class="bom-badge" title="Rollover ' + esc(meta.leg_role === 'roll_exit' ? 'exit' : 'entry') + ' leg">roll</span> ' : '') + '<b class="' + (sell ? 'bom-sell' : 'bom-buy') + '">' + (sell ? 'SELL' : 'BUY') + ' ' + qtyTxt + '</b> ' + esc((nf ? c.broker_symbol : pl.symbol) || '') +
-          ' · ' + kindTxt +
+          ' · ' + kindTxt + (c.validity === 'CARRY' ? ' · <b>overnight</b>' : '') +
           ' &nbsp;<span class="bom-st ' + cls + '">' + esc(bs || 'QUEUED') + '</span>' +
           (c.filled_qty ? ' <span class="bom-note">filled ' + (nf ? c.filled_qty + ' lot' + (c.filled_qty === 1 ? '' : 's') : qtyFmt(c.filled_qty)) + ' @ ' + price2(c.avg_fill_price) + '</span>' : '') +
           (c.error_message ? ' <span class="bom-err">' + esc(String(c.error_message).slice(0, 160)) + '</span>' : '') +
