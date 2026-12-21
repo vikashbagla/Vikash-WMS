@@ -359,9 +359,16 @@
       if (!j.ok) { next = { error: j.error || ('HTTP ' + r.status) }; }
       else {
         var line = function (re) { var l = (j.funds || []).find(function (x) { return re.test(x.title); }); return l ? (l.equity + l.commodity) : null; };
-        // MOSL (21-Dec, read by wms-mosl): no "limit at start of the day" — its Total Margin (A) is shown in that row instead
-        next = { at: j.as_of, broker: j.broker || 'FYERS', available: line(/^available balance$/i),
-                 startLimit: j.broker === 'MOSL' ? line(/^total balance$/i) : line(/^limit at start of the day$/i),
+        // MOSL (owner 21-Dec): its own box — F&O and Commodity available exactly as MOSL reports them (margin summary
+        // lines 103 / 105, read by wms-mosl), each in full before a trade; never added together, never the lower of the two.
+        if (j.broker === 'MOSL') {
+          var ms = function (n) { var l = (j.mosl_lines || []).find(function (x) { return Number(x.srno) === n; }); return l ? Number(l.amount) : null; };
+          next = { at: j.as_of, broker: 'MOSL', foAvail: ms(103), commAvail: ms(105), foUsed: ms(321), commUsed: ms(360) };
+          BOM.fundsCache[key] = next;
+          if (BOM.acct !== acct) return;
+          BOM.funds = next; BOM.fundsBusy = false; BOM.fundsRefreshing = false; renderPanel(); return;
+        }
+        next = { at: j.as_of, broker: 'FYERS', available: line(/^available balance$/i), startLimit: line(/^limit at start of the day$/i),
                  total: line(/^total balance$/i), used: line(/^utilized amount$/i), holdings: j.holdings || [] };
         next.liquid = await liqP;
         next.fnoUsed = fnoUsedEstimate(acct);
@@ -742,6 +749,7 @@
   // Orders in this batch on the same symbol use up the open position in turn.
   function marginNeeded(orders) {
     var left = {}, need = 0, unknown = false, freed = 0;
+    var seg = { fo: { need: 0, unknown: false, n: 0 }, comm: { need: 0, unknown: false, n: 0 }, other: { need: 0, unknown: false, n: 0 } };   // MOSL box (21-Dec)
     orders.forEach(function (g) {
       if (!(g.symbol in left)) left[g.symbol] = openPosition(g.symbol);
       var pos = left[g.symbol], signed = g.side === 'SELL' ? -g.units : g.units;
@@ -750,9 +758,11 @@
       g.closingUnits = closing;
       var m = marginFor(g, g.units - closing);
       if (m == null) unknown = true; else need += m;
+      var sg = seg[String(g.exchange).toUpperCase() === 'MCX' ? 'comm' : g.security_type === 'NFO' ? 'fo' : 'other'];
+      sg.n++; if (m == null) sg.unknown = true; else sg.need += m;
       if (closing) freed += closing;
     });
-    return { need: need, unknown: unknown };
+    return { need: need, unknown: unknown, seg: seg };
   }
 
   function marginFor(g, units) {
@@ -820,9 +830,23 @@
     if (atEl) atEl.textContent = BOM.fundsBusy ? 'reading…' : (f && f.at ? (typeof wmsLoginStamp === 'function' ? wmsLoginStamp(f.at) : f.at) : '') + (BOM.fundsRefreshing ? ' · refreshing…' : '');
     var kv = function (label, val, cls) { return '<div class="bom-kv' + (cls ? ' ' + cls : '') + '"><span>' + label + '</span><span>' + val + '</span></div>'; };
     if (f && f.error && !BOM.fundsBusy) mHtml += kv('Total available', '<span class="bom-err" title="' + esc(f.error) + '">could not read</span>');
+    else if (f && f.broker === 'MOSL') {
+      // MOSL (owner 21-Dec): the two segments traded, each as MOSL reports it; every order checked against its own segment
+      var fm = function (v) { return BOM.fundsBusy ? '…' : (v == null ? '-' : amt(v)); };
+      var sgs = mn.seg || {};
+      var segRow = function (label, avail, s) {
+        var h = kv(label + ' margin available', fm(avail));
+        if (!s || !s.n) return h;
+        h += kv('&nbsp;&nbsp;' + label + ' margin needed (estimate)', s.unknown ? '<span class="bom-warn">price needed</span>' : amt(s.need));
+        if (!s.unknown && avail != null) h += kv('&nbsp;&nbsp;Check', s.need > avail ? '<span class="bom-warn">more than ' + label + ' available</span>' : '<span class="bom-ok">within ' + label + ' available</span>');
+        return h;
+      };
+      mHtml += segRow('F&amp;O', f.foAvail, sgs.fo) + segRow('Commodity', f.commAvail, sgs.comm);
+      if (sgs.other && sgs.other.n) mHtml += kv('Cash (shares) orders', '<span class="bom-note" title="MOSL is used for F&amp;O and commodity only">not checked here</span>');
+    }
     else {
       var fv = function (v) { return BOM.fundsBusy || !f ? '…' : (v == null ? '-' : amt(v)); };
-      mHtml += kv(f && f.broker === 'MOSL' ? '<span title="MOSL: Total Margin (A) — cash + collateral after haircut">Total margin</span>' : 'Limit at start of the day', fv(f && f.startLimit)) +
+      mHtml += kv('Limit at start of the day', fv(f && f.startLimit)) +
                kv('Total available', fv(f && f.available)) +
                '';
       if (BOM.fundsBusy || !f) mHtml += kv('Max F&amp;O margin', '…');
@@ -838,7 +862,7 @@
                  kv('= Total F&amp;O margin available', amt(f.fnoAvail), 'tot');
       }
     }
-    mHtml += '<div class="bom-kv"><span>Margin needed (estimate)</span><span>' + (unknown ? '<span class="bom-warn">price needed</span>' : amt(need)) + '</span></div>';
+    if (!(f && f.broker === 'MOSL')) mHtml += '<div class="bom-kv"><span>Margin needed (estimate)</span><span>' + (unknown ? '<span class="bom-warn">price needed</span>' : amt(need)) + '</span></div>';
     // Check: against Total F&O margin available (owner, 07-Nov), not Total available.
     if (f && !f.error && f.liquid && f.fnoAvail != null && !unknown && p.orders.length) {
       mHtml += need > f.fnoAvail

@@ -29,7 +29,7 @@ function deps(reply, over = {}) {
 }
 const req = (kind, extra = {}) => JSON.stringify({ id: 'r1', kind, iba: 'acct-1', login_key: 'VEINS', ...extra });
 
-test('balance: margin summary (21-Dec live layout) → available / total / used, answered through the gate', async () => {
+test('balance: margin summary (21-Dec live layout) → F&O and Commodity available, each on its own, answered through the gate', async () => {
   const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: MARGIN } });
   const a = await handleRead(req('funds'), d);
   assert.equal(a.ok, true);
@@ -37,9 +37,11 @@ test('balance: margin summary (21-Dec live layout) → available / total / used,
   assert.deepEqual(seen.posts, [PATHS.funds]);
   const [op, args] = seen.gate[0];
   assert.equal(op, 'read_result'); assert.equal(args.id, 'r1'); assert.equal(args.ok, true);
-  assert.equal(args.result.funds.available, 150000, 'the lower of F&O and Commodity');
-  assert.equal(args.result.funds.total, 161238.13, 'cash + non-cash deposit');
-  assert.equal(args.result.funds.used, 11238.13);
+  assert.equal(args.result.funds.available_fo, 161238.13, 'F&O as MOSL gives it');
+  assert.equal(args.result.funds.available_commodity, 150000, 'Commodity as MOSL gives it — not combined with F&O');
+  assert.equal(args.result.funds.used_commodity, 11238.13);
+  assert.equal(args.result.funds.used_fo, 0);
+  assert.equal(args.result.funds.available, undefined, 'no combined figure');
   assert.equal(args.result.funds.cash, 49390);
   assert.equal(args.result.funds.lines.length, 6);
 });
