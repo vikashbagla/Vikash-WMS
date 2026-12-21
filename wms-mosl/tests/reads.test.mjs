@@ -92,3 +92,26 @@ test('a gate that cannot be reached is logged, never thrown', async () => {
   assert.equal(a.ok, true);
   assert.ok(seen.logs.some(([ev]) => ev === 'read_post_failed'));
 });
+
+// MOSL Plan 4.5: the 08:00 daily login moves from the relay to this service
+test('daily login: logs in with the account\'s key, proves it with one read, saves today\'s session', async () => {
+  const saved = [];
+  const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: MARGIN } },
+    { session: async (iba, key) => { seen.sessions.push([iba, key]); return { authToken: 'tok', loggedInAt: '2026-12-22T02:30:00.000Z' }; },
+      saveSession: async (key, token) => { saved.push([key, token]); return { ok: true }; } });
+  const a = await handleRead(req('login'), d);
+  assert.equal(a.ok, true);
+  assert.deepEqual(saved, [['VEINS', 'tok']]);
+  assert.deepEqual(seen.posts, [PATHS.login]);
+  assert.equal(seen.gate[0][1].ok, true);
+  assert.equal(seen.gate[0][1].result.logged_in_at, '2026-12-22T02:30:00.000Z');
+  assert.equal(JSON.stringify(seen.gate[0][1]).includes('tok'), false, 'the session never goes back through the gate');
+});
+
+test('daily login: a session that cannot be saved fails the login (broker-login retries and alerts)', async () => {
+  const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: MARGIN } },
+    { session: async () => ({ authToken: 'tok' }), saveSession: async () => ({ ok: false, error: 'save 500' }) });
+  const a = await handleRead(req('login'), d);
+  assert.equal(a.ok, false);
+  assert.match(seen.gate[0][1].error, /not saved: save 500/);
+});

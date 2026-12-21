@@ -3,7 +3,9 @@
 // (migration 228, wms_broker_read_request) whose NOTIFY on channel `wms_mosl_read` reaches this service on its
 // listen line; this reads MOSL with the account's day login and posts the answer through the gate (op read_result).
 // Read-only: only /rest/report/ and /rest/book/ paths (lib/mosl.js refuses anything else here).
-// Meters: one gate call per window read (owner-driven, a few a day); no timer.
+// Also the 08:00 daily MOSL login (kind 'login', MOSL Plan 4.5 — replaces the relay's daily_login): broker-login asks,
+// this logs in for the day, proves it with one read and saves the session in the account's record.
+// Meters: one gate call per window read (owner-driven, a few a day) + one per daily login; no timer.
 
 'use strict';
 
@@ -11,6 +13,7 @@ const PATHS = {
   funds: '/rest/report/v3/getreportmarginsummary',
   positions: '/rest/book/v4/getposition',
   trades: '/rest/book/v4/gettradebook',
+  login: '/rest/report/v3/getreportmarginsummary',      // the 08:00 daily login (4.5): log in, prove it with one read
 };
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const rowsOf = (j) => (Array.isArray(j && j.data) ? j.data : (j && j.data ? [j.data] : []));
@@ -45,7 +48,7 @@ function positions(rows) {
 /** Trade book: every field MOSL gives except account codes (the import maps them; 3.8). */
 function trades(rows) { return rows.map(clean); }
 
-const SHAPE = { funds, positions, trades };
+const SHAPE = { funds, positions, trades, login: () => ({}) };
 
 /**
  * Handle one NOTIFY payload. deps: { session(iba, loginKey) → ctx, post(ctx, path, body), gate: { call(op, args) }, log }.
@@ -66,7 +69,15 @@ async function handleRead(payload, deps) {
     const r = await post(ctx, PATHS[kind], { clientcode: '' });
     if (!okReply(r && r.json)) throw new Error(`MOSL ${kind}: ${String((r && r.json && r.json.message) || (r && r.raw) || `http ${r && r.http}`).slice(0, 160)}`);
     const rows = rowsOf(r.json);
-    answer = { ok: true, result: { kind, as_of: new Date().toISOString(), ms: Date.now() - t0, ...wrap(kind, SHAPE[kind](rows)) } };
+    let extra = wrap(kind, SHAPE[kind](rows));
+    if (kind === 'login') {
+      // MOSL Plan 4.5 (was the relay's daily_login): keep today's session in the account's record (mosl-probe relay_session),
+      // so WMS shows the account as logged in today. A failed save fails the login — broker-login then retries and alerts.
+      const sv = await deps.saveSession(loginKey, ctx.authToken);
+      if (!sv || !sv.ok) throw new Error(`logged in, but today's session was not saved: ${String((sv && sv.error) || 'no answer').slice(0, 120)}`);
+      extra = { logged_in_at: ctx.loggedInAt || null, session_saved: true };
+    }
+    answer = { ok: true, result: { kind, as_of: new Date().toISOString(), ms: Date.now() - t0, ...extra } };
   } catch (e) {
     answer = { ok: false, error: String((e && e.message) || e).slice(0, 300) };
   }
@@ -75,6 +86,6 @@ async function handleRead(payload, deps) {
   catch (e) { log('read_post_failed', { kind, err: String((e && e.message) || e) }); }
   return answer;
 }
-function wrap(kind, v) { return kind === 'funds' ? { funds: v } : kind === 'positions' ? { positions: v } : { trades: v }; }
+function wrap(kind, v) { return kind === 'funds' ? { funds: v } : kind === 'positions' ? { positions: v } : kind === 'trades' ? { trades: v } : {}; }
 
 module.exports = { handleRead, funds, positions, trades, PATHS };
