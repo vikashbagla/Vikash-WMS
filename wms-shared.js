@@ -4149,6 +4149,32 @@ function wmsIsRefreshWindow() {
     return wmsIsMarketHours() || (wmsIsMcxHours() && wmsHasMcxSymbols());
 }
 
+// ── Idle pause (owner 21-Dec-2026, Order Services Build Plan 3.8.31) ──────────────────────────────────────────
+// A tab left open on a screen that nobody is using (the iMac's Chrome stays open all day and night) kept checking
+// for new transactions and master changes every 2 minutes and prices every 5–30 s — ~1,150 database requests a day
+// per open tab. After WMS_IDLE_MS with no mouse, keyboard, touch or scroll, the timed checks pause; the first input
+// afterwards brings everything current at once (same as coming back to a hidden tab). Hidden tabs already pause.
+var WMS_IDLE_MS = 10 * 60 * 1000;
+var _wmsLastInputAt = Date.now();
+function wmsUserIdle() { return Date.now() - _wmsLastInputAt > WMS_IDLE_MS; }
+function _wmsIdleWake() {
+    var wasIdle = wmsUserIdle();
+    _wmsLastInputAt = Date.now();
+    if (!wasIdle || document.hidden) return;
+    try {
+        Promise.all([
+            (typeof wmsTxnSyncNow === 'function' ? wmsTxnSyncNow() : Promise.resolve(false)).catch(function () { return false; }),
+            (typeof wmsMastersSyncNow === 'function' ? wmsMastersSyncNow() : Promise.resolve(false)).catch(function () { return false; })
+        ]).then(function (res) { if ((res[0] || res[1]) && typeof wmsRenderActiveModuleAfterTxn === 'function') wmsRenderActiveModuleAfterTxn(); });
+        if (typeof wmsPxSharedTick === 'function') wmsPxSharedTick();
+    } catch (e) {}
+}
+if (typeof window.addEventListener === 'function') {
+    ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart', 'pointerdown', 'scroll'].forEach(function (ev) {
+        window.addEventListener(ev, _wmsIdleWake, { passive: true, capture: true });
+    });
+}
+
 // ── Shared MOSL prices (Live Prices Stream Plan v3, phase 4, 17-Dec-2026) ────────────────────────────────
 // The Droplet's wms-mosl-prices streams every symbol the app prices from MOSL and keeps the latest copy at the
 // Cloudflare Worker (/prices). Each price user (screen group) is moved to it one at a time (owner, 17-Dec):
@@ -4226,7 +4252,7 @@ function wmsPxApplyShared(list, seq) {
 // pace for everything else.
 var _wmsPxSharedTimer = null;
 function wmsPxSharedTick() {
-    if (!wmsPxSharedOn() || document.hidden) return;
+    if (!wmsPxSharedOn() || document.hidden || wmsUserIdle()) return;   // 21-Dec: paused while nobody is at the screen
     if (_wmsTabSyncReady && !wmsTabIsLeader) return;
     if (typeof wmsIsRefreshWindow === 'function' && !wmsIsRefreshWindow()) return;
     wmsPxReadShared().then(function () {
@@ -4686,7 +4712,7 @@ function wmsStartRefreshTimer() {
     wmsStopRefreshTimer();
     // Phase 4 (16-Dec-2026): one pace for phone and computer (WMS_PX_PACE_MS), one refresh at a time.
     wmsRefreshTimer = setInterval(async function() {
-        if (document.hidden) return;
+        if (document.hidden || wmsUserIdle()) return;   // 21-Dec: also paused while nobody is at the screen
         if (_wmsRefreshBusy || _wmsPxInflight) return;   // previous refresh still running → skip this tick
         _wmsRefreshBusy = true;
         try { await _wmsRefreshTick(); } finally { _wmsRefreshBusy = false; }
@@ -4831,6 +4857,7 @@ function wmsTxnAutoSyncStart() {
     if (wmsTxnAutoSyncTimer) return;
     wmsTxnAutoSyncTimer = setInterval(async function() {
         if (document.hidden) return;                                                    // only the visible tab polls
+        if (wmsUserIdle()) return;                                                      // 21-Dec: nobody at the screen — wait for input
         if (typeof wmsIsRefreshWindow === 'function' && !wmsIsRefreshWindow()) return;  // market window (same gate as prices)
         var changed = await wmsTxnSyncNow();
         var mChanged = false;
