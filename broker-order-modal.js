@@ -1655,7 +1655,10 @@
           '<div class="bom-split">' + mine.map(function (l) { return esc(invName(l.trader_id)) + ' ' + l.qty_lots + ' · ' + esc(l.status); }).join(' &nbsp;|&nbsp; ') + '</div></div>';
       }).join('') : '<span class="bom-note">No broker orders from this screen today.</span>';
       setDone(!cmds.length ? '' : working ? 'wip' : 'ok', pending);
-      if (working && BOM.tab === 'today' && document.getElementById('bomOverlay').classList.contains('show')) BOM.pollTimer = setTimeout(loadToday, 5000);
+      // 21-Dec: an overnight order keeps this list "working" all night — re-read every 5 s only while someone is at the
+      // screen; otherwise every 2 min (hidden or idle; coming back to the tab re-reads at once — visibilitychange below)
+      var away = document.hidden || (typeof wmsUserIdle === 'function' && wmsUserIdle());
+      if (working && BOM.tab === 'today' && document.getElementById('bomOverlay').classList.contains('show')) BOM.pollTimer = setTimeout(loadToday, away ? 120000 : 5000);
     } catch (e) { setDone(''); box.innerHTML = '<span class="bom-err">Could not read today\'s orders: ' + esc(e.message) + '</span>'; }
   }
   // When the app comes back to the front, re-read once (phone-ready, Plan §6.1 item 6).

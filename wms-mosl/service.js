@@ -229,7 +229,10 @@ async function runOrders() {
         checks: st.probe ? st.probe.checks : 0, reconnects: st.reconnects || 0, last_fail: st.lastFail || null };
       const feeds = Object.values(h.order_feeds);
       const idle = feeds.length === 0;
-      const up = idle || (!!(prices && prices.connected) && feeds.every((f) => f.state === 'open'));
+      // 0.7.3 (21-Dec): the price feed opens only while an order watches prices (lib/prices-mosl.js) — an open order feed
+      // with no price watched (e.g. after a window balance read logged in for the day) is not "down"
+      const pricesNeeded = !!(prices && prices.symbols && prices.symbols.size);
+      const up = idle || ((!pricesNeeded || !!(prices && prices.connected)) && feeds.every((f) => f.state === 'open'));
       listener.query('select public.wms_mosl_beat($1::jsonb)', [JSON.stringify({ service: 'wms-mosl', mode: MODE, version: VERSION,
         ws_subscribed: up, ws_status: up ? 'subscribed' : (h.uptime_s < 120 ? 'starting' : 'down'), uptime_seconds: h.uptime_s, listen,
         order_feeds_idle: idle, order_feeds: h.order_feeds, engine: h.engine })])
