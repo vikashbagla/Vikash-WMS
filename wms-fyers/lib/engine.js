@@ -2,7 +2,7 @@
 //
 // Carries out each claimed queue row exactly as written and reports the result. Everything it
 // touches is injected, so the same code runs against the real Fyers adapter, the fake broker in
-// the tests, or in shadow mode (watch and log only, R4.10):
+// the tests:
 //   clock    { now(), sleep(ms) }
 //   broker   { place, placeGtt, modify, cancel, cancelGtt, orderBook }      (broker/*.js)
 //   reporter { result(row, fields), alert(evt), snapshot(row, log), fired(row, gttRow, brokerId),

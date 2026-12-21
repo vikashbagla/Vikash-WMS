@@ -1,4 +1,4 @@
-// Real-adapter checks with a fake network: Fyers replies → engine words; gate signing; shadow replay.
+// Real-adapter checks with a fake network: Fyers replies → engine words; gate signing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -9,7 +9,6 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { FyersBroker, readOrder } = require('../broker/fyers.js');
 const { Gate, wire } = require('../lib/gate.js');
-const { Shadow } = require('../lib/shadow.js');
 
 const reply = (status, body) => async () => ({ status, ok: status < 300, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
 
@@ -54,52 +53,6 @@ test('Gate: HMAC matches the live gates\' format; session never sent back; 5xx m
   const bad = new Gate({ url: 'u', anonKey: 'a', secret: 's', fetchImpl: async () => ({ ok: false, status: 503, text: async () => 'down' }) });
   await assert.rejects(bad.call('ping'), (e) => e.serverError === true);
   assert.deepEqual(wire({ status: 'DONE', note: 'modified' }), { status: 'DONE', note: 'modified' });
-});
-
-test('Shadow: replays a live stop on paper with live prices; never calls Fyers; logs the comparison', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-'));
-  const live = { id: 'L1', iba_id: 'a1', signal_source: 'ms007', leg_role: 'stop', broker_order_id: 'F1', broker_status: 'FILLED', filled_qty: 2, avg_fill_price: 199980,
-    payload: { qty: 2, side: -1, type: 3, symbol: 'MCX:SILVERM27FEBFUT', stopPrice: 200000 },
-    rule_set: { name: 'TEST-STOP', version: 1, rest_buffer: 0.0075, rest_buffer_unit: 'pct', clock_start: 'triggered', wait_s: 5, after_wait: 'chase',
-      step: 0.0075, step_unit: 'pct', step_growth: 1, chase_every_s: 1, alert_at_pct: 1, max_chase_pct: 10, gap_wait_s: 60, stale_price_s: 5 } };
-  const gate = { peek: async () => ({ row: live }) };
-  const subs = [];
-  const sh = new Shadow({ gate, contracts: { get: async () => ({ tick: 1, lot: 5 }) }, prices: { subscribe: (s) => subs.push(s), unsubscribe() {} },
-    sessions: { openAt: () => Date.parse('2026-12-07T03:30:00Z') }, dir });
-  sh.onQuote('MCX:SILVERM27FEBFUT', { bid: 200500, ask: 200510, last: 200505 });
-  await sh.onLiveRow('L1');
-  for (let i = 0; i < 5; i++) { await sh.tick(); await new Promise((r) => setImmediate(r)); }
-  sh.onQuote('MCX:SILVERM27FEBFUT', { bid: 199990, ask: 200000, last: 199995 });
-  for (let i = 0; i < 10; i++) { await sh.tick(); await new Promise((r) => setImmediate(r)); }
-  await sh._compare('L1');
-  await new Promise((r) => setTimeout(r, 50));
-  const day = new Date().toISOString().slice(0, 10);
-  const lines = fs.readFileSync(path.join(dir, `shadow-${day}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const cmp = lines.find((l) => l.kind === 'compare');
-  assert.equal(cmp.paper.status, 'FILLED'); assert.equal(cmp.live.avg, 199980);
-  assert.deepEqual(subs, ['MCX:SILVERM27FEBFUT']);
-  assert.equal(sh.paper.calls.filter((c) => c.kind === 'place')[0].body.type, 4, 'paper stop-limit, never a market');
-});
-
-test('Shadow → database (07-Dec): every log line also goes to the test event log; a failed write never breaks the shadow', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-db-'));
-  const sent = [];
-  const id = '77e7791f-7dbb-4b7a-8f09-cfb07f11f9ee';
-  const gate = { peek: async () => ({ row: null }), call: async (op, a) => { sent.push({ op, ...a }); if (a.event.code === 'shadow_boom') throw new Error('down'); return { ok: true }; } };
-  const logs = [];
-  const sh = new Shadow({ gate, contracts: { get: async () => null }, prices: { subscribe() {}, unsubscribe() {} },
-    sessions: { openAt: () => 0 }, dir, log: (k, d) => logs.push({ k, ...d }) });
-  sh.write('live_row', { id, source: 'ms007', leg: 'stop' });
-  sh.write('paper_report', { row: 'S1:r', status: 'OPEN' });
-  sh.write('boom', {});
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(sent.length, 3);
-  assert.ok(sent.every((x) => x.op === 'alert'));
-  assert.deepEqual(sent[0].event, { id, source: 'ms007', leg: 'stop', kind: 'alert', code: 'shadow_live_row', row_id: id });
-  assert.equal(sent[1].event.code, 'shadow_paper_report'); assert.equal(sent[1].event.kind, 'alert', 'table accepts only alert / nudge_import / heartbeat'); assert.equal(sent[1].event.row_id, undefined, 'non-uuid ids never sent as row_id');
-  assert.ok(logs.some((l) => l.k === 'shadow_db_write_failed'));
-  const day = new Date().toISOString().slice(0, 10);
-  assert.equal(fs.readFileSync(path.join(dir, `shadow-${day}.jsonl`), 'utf8').trim().split('\n').length, 3, 'disk log unchanged');
 });
 
 test('Fyers tag prefix (live 07-Dec): "1:W…" read as our tag; "2:Untagged" → none; Fyers ID read', () => {

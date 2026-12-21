@@ -1,6 +1,6 @@
 {
   "name": "wms-fyers",
-  "version": "0.1.2",
+  "version": "0.2.1",
   "private": true,
   "description": "WMS Fyers order service (Order Service Rulebook v2). Shadow mode by default: watch and log only.",
   "main": "service.js",

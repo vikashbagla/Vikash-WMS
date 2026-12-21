@@ -5,7 +5,6 @@ const require = createRequire(import.meta.url);
 const mosl = require('../lib/mosl.js');
 const feed = require('../lib/feed.js');
 const { scrub } = require('../lib/signed.js');
-const { mcxOpen, expiryOf } = require('../probes/run.js');
 
 test('no order path: anything outside login / report / book is refused before any network call', async () => {
   for (const p of ['/rest/trans/v2/placeorder', '/rest/trans/v5/modifyorder', '/rest/trans/v2/cancelorder', '/rest/other']) {
@@ -47,11 +46,4 @@ test('feed frames decode: LTP, depth, band', () => {
 test('scrub hides tokens and keys at any depth', () => {
   const s = scrub({ a: 1, authtoken: 'x', nested: { apiKey: 'k', ok: true }, list: [{ access_token: 'y' }] });
   assert.equal(s.authtoken, '[hidden]'); assert.equal(s.nested.apiKey, '[hidden]'); assert.equal(s.list[0].access_token, '[hidden]'); assert.equal(s.nested.ok, true);
-});
-
-test('MCX hours (IST) and expiry from the contract name', () => {
-  assert.equal(mcxOpen(new Date('2026-12-09T14:00:00Z')), true);    // Wed 19:30 IST
-  assert.equal(mcxOpen(new Date('2026-12-09T20:00:00Z')), false);   // Thu 01:30 IST
-  assert.equal(mcxOpen(new Date('2026-12-12T08:00:00Z')), false);   // Saturday
-  assert.equal(expiryOf({ scripname: 'GOLDPETAL 31-DEC-2026' }), Date.UTC(2026, 11, 31));
 });

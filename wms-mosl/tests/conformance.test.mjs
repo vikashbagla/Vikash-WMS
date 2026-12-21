@@ -4,7 +4,7 @@
 //   no orders itself (M3, M21); CARRY held by the service comes with B4 and its own scenarios.
 //   C72 (broker refuses a passed stop): MOSL accepts it as a plain limit (M5) — tested below as M5.
 //   'no band arrives in time': same code path as wms-fyers; MOSL's feed sends the band (Test Results v3 §3).
-// Gate-side scenarios (C2–C8, C64, C65 claim, C58) are in gates.test.mjs against the osr_test copies.
+// Gate-side scenarios (C2–C8, C64, C65 claim, C58) belong to the gate (wms-fyers-gate) and its database functions.
 // Run: node --test wms-fyers/tests/
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1098,4 +1098,34 @@ test('C108 timing (Rulebook R7.12.2, level with wms-fyers 0.1.2): one timing ent
   const row2 = makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'BUY', lots: 1, price: 199000 } });
   h2.engine.handle(row2); await h2.advance(3000);
   assert.equal(h2.reports.find((r) => r.status === 'OPEN').chase_log, undefined);
+});
+
+// ─── C50, C79 — trade without tag; wrong dates (added 18-Dec, MOSL Plan 3.7) ───
+test('C50 a fill message without our tag → matched through the MOSL order id already on the order; reported, never left unmatched', async () => {
+  const h = setup();
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'BUY', lots: 1, price: 199000 } });
+  h.engine.handle(row); await h.advance(200);
+  const o = h.engine.orders.get(row.id);
+  assert.ok(o.brokerId);
+  h.engine.byTag.clear();                            // only the MOSL order id is left to match on
+  h.engine.onOrderUpdate('acct1', { id: o.brokerId, tag: null, status: 'TRADED', qty: 1, filledQty: 1, avgPrice: 198995, source: 'feed' });
+  await h.advance(100);
+  assert.equal(o.status, 'FILLED');
+  assert.ok(rep(h, row.id).some((r) => r.status === 'FILLED' && r.filled_lots === 1 && r.avg_price === 198995));
+  assert.equal(h.nudges.length, 0, 'not treated as an outside trade');
+});
+
+test('C79 a message carrying MOSL\'s wrong dates → matched by tag, the fill reported at the service\'s own time', async () => {
+  const h = setup();
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, payload: { side: 'BUY', lots: 1, price: 199000 } });
+  h.engine.handle(row); await h.advance(200);
+  const o = h.engine.orders.get(row.id);
+  const before = h.reports.length;
+  h.engine.onOrderUpdate('acct1', { id: o.brokerId, tag: row.broker_tag, status: 'TRADED', qty: 1, filledQty: 1, avgPrice: 199000, source: 'feed',
+    lastmodifiedtime: '01-Jan-1980 00:00:00' });
+  await h.advance(100);
+  const r = h.reports.slice(before).find((x) => x.status === 'FILLED');
+  assert.ok(r, 'fill reported');
+  assert.ok(Math.abs(r.t - h.clock.now()) < 1000, 'time is the service clock, not MOSL\'s date');
+  assert.ok(!JSON.stringify(r).includes('1980'));
 });

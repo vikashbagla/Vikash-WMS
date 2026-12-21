@@ -133,6 +133,7 @@
       '.bom-ok{color:#047857;font-weight:600}',
       '.bom-err{color:#b91c1c}',
       '.bom-f{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 18px;border-top:1px solid #e2e8f0}',
+      '.bom-ov{display:flex;align-items:center;gap:6px;font-size:12.5px;white-space:nowrap;cursor:pointer;margin-left:auto}',
       '.bom-note{font-size:11.5px;color:#718096}',
       '.bom-btn{font:inherit;font-weight:600;border-radius:7px;padding:8px 16px;border:1px solid #cbd5e0;background:#fff;cursor:pointer}',
       '.bom-btn.go{background:#b91c1c;border-color:#b91c1c;color:#fff}',
@@ -185,7 +186,7 @@
       '<div class="bom-m" role="dialog" aria-label="Broker order">' +
         '<div class="bom-h"><h3>Broker order <span class="bom-live">LIVE</span></h3>' +
           '<div class="bom-hr"><span class="bom-done" id="bomDone"></span><button class="bom-x" id="bomClose" title="Close (Esc)">×</button></div></div>' +
-        '<div class="bom-tabs"><button class="bom-tab on" data-tab="new">New order</button><button class="bom-tab" data-tab="today">Today\'s orders</button><button class="bom-tab" data-tab="roll">Rollover</button>' + (GTT_TEST ? '<button class="bom-tab" data-tab="gtt" title="Dev site only — test of Fyers GTT through the API">GTT (test)</button><button class="bom-tab" data-tab="mosl" title="Dev site only — MOSL API test campaign (Veins › MOSL, GOLDPETAL)">MOSL (test)</button>' : '') + '</div>' +
+        '<div class="bom-tabs"><button class="bom-tab on" data-tab="new">New order</button><button class="bom-tab" data-tab="today">Today\'s orders</button><button class="bom-tab" data-tab="roll">Rollover</button>' + (GTT_TEST ? '<button class="bom-tab" data-tab="gtt" title="Dev site only — test of Fyers GTT through the API">GTT (test)</button>' : '') + '</div>' +
         '<div id="bomNew" style="display:flex;flex-direction:column;min-height:0;flex:1">' +
           '<div class="bom-b" style="flex:1">' +
             '<div class="bom-lbl">Account</div><div class="bom-accs" id="bomAccs"></div>' +
@@ -205,11 +206,12 @@
           '<div class="bom-pw" id="bomPw">Order password: <input type="password" id="bomPwInput" autocomplete="off">' +
             '<button class="bom-btn go" id="bomSend">Send to broker</button><button class="bom-btn" id="bomPwCancel">Cancel</button>' +
             '<span class="bom-note" style="color:#991b1b">Enter sends · Esc goes back (nothing sent)</span></div>' +
-          '<div class="bom-f"><span class="bom-note" id="bomFootNote">Market and limit, day orders. The broker makes the final margin check.</span>' +
+          '<div class="bom-f"><span class="bom-note" id="bomFootNote">Market and limit orders (day). Keep overnight = limit orders that stay until filled. The broker makes the final margin check.</span>' +
+            '<label class="bom-ov" id="bomOvWrap" title="Limit orders only. The order stays until it fills or you cancel it — placed again each session (Fyers: GTT; MOSL: held by the WMS service)"><input type="checkbox" id="bomOvernight"> Keep overnight</label>' +
             '<div style="display:flex;gap:8px"><button class="bom-btn" id="bomClear" title="Remove all rows and start again">Clear</button><button class="bom-btn" id="bomCancel">Close</button><button class="bom-btn go" id="bomPlace" disabled>Place</button></div></div>' +
         '</div>' +
         '<div id="bomToday" class="bom-b bom-today" style="display:none;flex:1"></div>' +
-        (GTT_TEST ? '<div id="bomGtt" class="bom-b" style="display:none;flex:1"></div><div id="bomMosl" class="bom-b" style="display:none;flex:1"></div>' : '') +
+        (GTT_TEST ? '<div id="bomGtt" class="bom-b" style="display:none;flex:1"></div>' : '') +
       '</div>';
     document.body.appendChild(ov);
 
@@ -227,6 +229,7 @@
     document.getElementById('bomClear').addEventListener('click', function () { if (BOM.tab === 'roll') { BOM.roll.tick = {}; renderRoll(); closePassword(); } else clearRows(); });
     document.getElementById('bomRefresh').addEventListener('click', function (e) { e.preventDefault(); refreshAll(); });
     document.getElementById('bomPlace').addEventListener('click', openPassword);
+    document.getElementById('bomOvernight').addEventListener('change', renderPanel);   // 21-Dec: overnight (CARRY) orders, limit only
     document.getElementById('bomSend').addEventListener('click', send);
     document.getElementById('bomPwCancel').addEventListener('click', closePassword);
     document.getElementById('bomPwInput').addEventListener('keydown', function (e) {
@@ -273,13 +276,13 @@
     document.getElementById('bomNew').style.display = t === 'new' || t === 'roll' ? 'flex' : 'none';
     document.getElementById('bomToday').style.display = t === 'today' ? 'block' : 'none';
     if (GTT_TEST) { document.getElementById('bomGtt').style.display = t === 'gtt' ? 'block' : 'none'; if (t === 'gtt') { document.getElementById('bomNew').style.display = 'none'; gttRender(); } }
-    if (GTT_TEST) { document.getElementById('bomMosl').style.display = t === 'mosl' ? 'block' : 'none'; if (t === 'mosl') { document.getElementById('bomNew').style.display = 'none'; moslRender(); } }
     document.getElementById('bomNewBody').style.display = t === 'roll' ? 'none' : 'block';
     document.getElementById('bomRollBody').style.display = t === 'roll' ? 'block' : 'none';
+    document.getElementById('bomOvWrap').style.display = t === 'roll' ? 'none' : 'flex';
     closePassword();
     // The Rollover tab always starts fresh (owner, 12-Nov): no ticks, no old progress lines, the list read again.
     if (t === 'roll') { BOM.roll.tick = {}; BOM.roll.progress = {}; BOM.roll.loaded = false; showMsg('Rolls go as market orders, exit and entry together. The broker makes the final checks.'); loadRoll(); }
-    else if (t === 'new') showMsg('Market and limit, day orders. The broker makes the final margin check.');
+    else if (t === 'new') showMsg('Market and limit orders (day). Keep overnight = limit orders that stay until filled. The broker makes the final margin check.');
     if (t === 'today') loadToday(); else { stopPoll(); setDone(''); }
     renderPanel();
   }
@@ -356,7 +359,9 @@
       if (!j.ok) { next = { error: j.error || ('HTTP ' + r.status) }; }
       else {
         var line = function (re) { var l = (j.funds || []).find(function (x) { return re.test(x.title); }); return l ? (l.equity + l.commodity) : null; };
-        next = { at: j.as_of, available: line(/^available balance$/i), startLimit: line(/^limit at start of the day$/i),
+        // MOSL (21-Dec, read by wms-mosl): no "limit at start of the day" — its Total Margin (A) is shown in that row instead
+        next = { at: j.as_of, broker: j.broker || 'FYERS', available: line(/^available balance$/i),
+                 startLimit: j.broker === 'MOSL' ? line(/^total balance$/i) : line(/^limit at start of the day$/i),
                  total: line(/^total balance$/i), used: line(/^utilized amount$/i), holdings: j.holdings || [] };
         next.liquid = await liqP;
         next.fnoUsed = fnoUsedEstimate(acct);
@@ -487,7 +492,7 @@
   function addRow(from) { var r = newRow(from); BOM.rows.push(r); renderRows(); renderPanel(); return r.id; }
   function clearRows() {
     BOM.rows = [newRow()]; renderRows(); renderPanel(); closePassword();
-    showMsg('Market and limit, day orders. The broker makes the final margin check.');
+    showMsg('Market and limit orders (day). Keep overnight = limit orders that stay until filled. The broker makes the final margin check.');
     focusRow(BOM.rows[0].id);
   }
   function focusTrader(id) { setTimeout(function () { var el = document.querySelector('.bom-tr[data-rid="' + id + '"]'); if (el) el.focus(); }, 30); }
@@ -687,6 +692,7 @@
   // ---------------------------------------------------------------------------
   // The grouping shown here follows the same rule the server applies (bo_core.ts planOrders):
   // key = symbol + side + price; one line per trader; MCX in lots, NSE/BSE in units; 0 lots left out.
+  function overnight() { var c = document.getElementById('bomOvernight'); return !!(c && c.checked && BOM.tab !== 'roll'); }
   function plan() {
     if (BOM.tab === 'roll') return rollOrders();
     var problems = [], groups = {}, order = [];
@@ -709,6 +715,7 @@
       g.lots += Math.abs(lots);
     });
     var list = order.sort().map(function (k) { return groups[k]; });
+    if (overnight()) list.forEach(function (g) { if (!g.price) problems.push(g.display + ': Keep overnight needs a limit price (no market orders overnight)'); });
     list.forEach(function (g) {
       g.units = g.lots * g.lot_size;
       g.brokerQty = g.exchange === 'MCX' ? g.lots : g.units;
@@ -801,7 +808,7 @@
     ordersEl.innerHTML = (p.problems.length ? p.problems.map(function (x) { return '<div class="bom-warn">' + esc(x) + '</div>'; }).join('') : '') +
       (p.orders.length ? p.orders.map(function (g) {
         return '<div class="bom-ord"><b class="' + (g.side === 'SELL' ? 'bom-sell' : 'bom-buy') + '">' + g.side + ' ' + qtyFmt(g.brokerQty) + (g.exchange === 'MCX' ? ' lots' : '') + '</b> ' + esc(g.display) +
-          ' · ' + (g.price ? 'limit ' + price2(g.price) : 'market') +
+          ' · ' + (g.price ? 'limit ' + price2(g.price) : 'market') + (overnight() ? ' · <b>overnight</b>' : '') +
           (g.closingUnits ? ' <span class="bom-note" title="Closes part or all of the open position: no margin for these units">(' +
             (g.closingUnits >= g.units ? 'exit' : 'exits ' + qtyFmt(g.closingUnits)) + ')</span>' : '') +
           '<div class="bom-split">' + g.lines.map(function (l) { return esc(invName(l.trader_id)) + ' ' + l.lots + (l.lots === 1 ? ' lot' : ' lots'); }).join(' · ') + '</div></div>';
@@ -815,7 +822,7 @@
     if (f && f.error && !BOM.fundsBusy) mHtml += kv('Total available', '<span class="bom-err" title="' + esc(f.error) + '">could not read</span>');
     else {
       var fv = function (v) { return BOM.fundsBusy || !f ? '…' : (v == null ? '-' : amt(v)); };
-      mHtml += kv('Limit at start of the day', fv(f && f.startLimit)) +
+      mHtml += kv(f && f.broker === 'MOSL' ? '<span title="MOSL: Total Margin (A) — cash + collateral after haircut">Total margin</span>' : 'Limit at start of the day', fv(f && f.startLimit)) +
                kv('Total available', fv(f && f.available)) +
                '';
       if (BOM.fundsBusy || !f) mHtml += kv('Max F&amp;O margin', '…');
@@ -901,7 +908,7 @@
       var r = await fetch(window.SUPABASE_URL + '/functions/v1/wms-broker-order', {
         method: 'POST', headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ action: 'place', confirm: true, password: pw, client_ref: ref, clicked_at: new Date().toISOString(),   // timing, Build Plan 3.8.30
-          account: { investor_id: BOM.acct.investor_id, broker_id: BOM.acct.broker_id }, rows: rows }) });
+          account: { investor_id: BOM.acct.investor_id, broker_id: BOM.acct.broker_id }, rows: rows, overnight: overnight() }) });
       var j = await r.json().catch(function () { return {}; });
       if (!j.ok) {
         showMsg('Not sent: ' + (j.error || ('HTTP ' + r.status)), true);
@@ -910,8 +917,9 @@
       }
       closePassword();
       watchBooking(ref);
+      var wasOv = overnight(); document.getElementById('bomOvernight').checked = false;   // never carried into the next send
       BOM.rows = []; addRow(); renderPanel();
-      showMsg('Sent: ' + (j.orders || []).length + ' broker order(s). Follow them in Today\'s orders.');
+      showMsg((wasOv ? 'Overnight orders sent: ' : 'Sent: ')  + (j.orders || []).length + ' broker order(s). Follow them in Today\'s orders.');
       setTab('today');
     } catch (e) { showMsg('Not sent: ' + e.message, true); }
     finally { sending = false; var b = document.getElementById('bomSend'); if (b) b.disabled = false; }
@@ -1438,101 +1446,6 @@
   // (wms-broker-order `gtt_test` → order queue → wms-live `gtt_place`). The server refuses a trigger
   // within 10% of the price, so the test GTT cannot trigger. `gtt_book` reads Fyers' GTT book.
   // ---------------------------------------------------------------------------
-  // ── MOSL (test) — dev site only (owner, 27-Nov-2026 · MOSL Order Build Plan v2 §5) ────────────────
-  // Sends ONE test request at a time to wms-broker-order (action mosl_test), which signs it and wakes the
-  // MOSL relay on the Droplet. Veins › MOSL, front-month GOLDPETAL, 1 lot; far from the market unless
-  // "Allow fill" is ticked (second click). Nothing is booked in WMS — this tests MOSL's API itself.
-  function moslRender() {
-    var box = document.getElementById('bomMosl'); if (!box) return;
-    var $ = function (id) { return document.getElementById(id); };
-    var inp = function (id, w, ph) { return '<input id="' + id + '" class="r" style="width:' + w + 'px" placeholder="' + (ph || '') + '">'; };
-    var btn = function (id, t, title) { return '<button class="bom-btn" id="' + id + '" title="' + esc(title || '') + '">' + t + '</button>'; };
-    var row = function (label, html) { return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><span style="width:110px;font-weight:600">' + label + '</span>' + html + '</div>'; };
-    box.innerHTML =
-      '<div class="bom-note" style="margin-bottom:6px">Test only (dev site): MOSL API tests on <b>Veins › MOSL</b>, <b>GOLDPETAL</b> (the next contract if the current one expires within 7 days), 1 lot. ' +
-        'Nothing is booked in WMS. Every order is placed where it cannot fill, unless “Allow fill” is ticked. Blank price = a far default.</div>' +
-      row('Read', btn('bomMsStatus', 'Status (orders, positions, margin)') + btn('bomMsScrip', 'Contract codes') + btn('bomMsLast', 'Read last result')) +
-      row('Place', '<select id="bomMsSide"><option>BUY</option><option>SELL</option></select><select id="bomMsType"><option value="LIMIT">Limit</option><option value="STOPLOSS">Stop-limit</option></select>' +
-        'Price ' + inp('bomMsPx', 90, 'far') + ' Trigger ' + inp('bomMsTrg', 90, 'far') +
-        '<select id="bomMsDur"><option>DAY</option><option>IOC</option><option>GTC</option><option>GTD</option></select>' + inp('bomMsGtd', 110, 'GTD dd-Mmm-yyyy') +
-        '<label><input type="checkbox" id="bomMsAmo"> After-market (AMO)</label>' + btn('bomMsPlace', 'Place')) +
-      row('Carry-over', btn('bomMsCarry', 'Carry-over set (5 orders)', 'GTC + GTD, limit + stop-limit, plus a DAY control — all far; leave them overnight and read Status tomorrow') +
-        btn('bomMsCarryAmo', 'Carry-over set as AMO', 'The same five, sent with the after-market flag (use outside market hours)')) +
-      row('Change', 'Order id ' + inp('bomMsUid', 170, 'click an id below') + ' New price ' + inp('bomMsNPx', 90) + ' New trigger ' + inp('bomMsNTrg', 90) +
-        btn('bomMsMod', 'Modify') + btn('bomMsMod30', 'Modify ×30', 'How many changes MOSL allows on one order') + btn('bomMsCan', 'Cancel') + btn('bomMsCanAll', 'Cancel all test orders')) +
-      row('Checks', btn('bomMsBurst', 'Rate burst (11)', '11 far orders in one second, then cancelled') + btn('bomMsBand', 'Band test', 'Limits beyond the day\'s price band') +
-        btn('bomMsPassed', 'Passed stop', 'A stop whose trigger is already passed (unfillable limit)') + btn('bomMsFeedMod', 'Feed modify', 'Modify using the live feed\'s last-changed time, no read') +
-        ' Feed minutes ' + inp('bomMsMin', 50, '5') + '<label><input type="checkbox" id="bomMsRecon"> drop &amp; reconnect halfway</label>' + btn('bomMsFeed', 'Feed watch')) +
-      row('Real fills', '<label style="color:#b91c1c"><input type="checkbox" id="bomMsAllow"> Allow fill (a REAL 1-lot trade)</label>' +
-        btn('bomMsRT', 'Round trip', 'Buy 1 → stop-limit → trail ×3 → cancel → sell 1') + btn('bomMsChase', 'Chase', 'Buy 1 → stop-limit 2 ticks below → when triggered and not filled, move its limit until filled') +
-        btn('bomMsPair', 'Pair', 'Buy 1 → stop-loss + take-profit both resting → when one fills, cancel the other') + ' Seconds ' + inp('bomMsSec', 50, '180')) +
-      '<div style="margin-top:10px;display:flex;gap:8px;align-items:center">Order password: <input type="password" id="bomMsPw" autocomplete="off"></div>' +
-      '<div id="bomMsView" style="margin-top:12px;max-height:52vh;overflow:auto"></div>';
-    var view = $('bomMsView'), lastReq = null, armed = false;
-    var api = async function (body) {
-      var r = await fetch(window.SUPABASE_URL + '/functions/v1/wms-broker-order', { method: 'POST', headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
-      return await r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; });
-    };
-    var tbl = function (title, rows, cols) {
-      if (!rows || !rows.length) return '';
-      return '<div style="font-weight:600;margin:10px 0 4px">' + esc(title) + ' (' + rows.length + ')</div><table class="bom-t" style="font-size:12px"><thead><tr>' +
-        cols.map(function (c) { return '<th>' + esc(c[0]) + '</th>'; }).join('') + '</tr></thead><tbody>' +
-        rows.map(function (o) { return '<tr>' + cols.map(function (c) { var v = o[c[1]]; v = v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : v);
-          return '<td>' + (c[1] === 'uniqueorderid' && v ? '<a href="#" data-ms-uid="' + esc(v) + '">' + esc(v) + '</a>' : esc(v)) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>';
-    };
-    var show = function (j) {
-      if (!j) return;
-      var run = j.run, rep = (run && run.report) || {};
-      var good = j.ok && (!run || run.ok);
-      var headTxt = !j.ok ? (j.error || 'failed') : !j.done ? (j.note || 'still running') : (run.ok ? 'Done — ' : 'Finished with a problem — ') + (rep.action || '') + (rep.error ? ': ' + rep.error : '') + (rep.position_left_open ? ' ⚠ A LOT MAY STILL BE OPEN — check Status' : '');
-      view.innerHTML = '<div style="font-weight:600;margin-bottom:6px;color:' + (good && j.done ? '#047857' : j.ok && !j.done ? '#b45309' : '#b91c1c') + '">' + esc(headTxt) + '</div>' +
-        tbl('Steps', rep.steps, [['Step', 'step'], ['Status', 'status'], ['Message', 'message'], ['Code', 'errorcode'], ['ms', 'ms'], ['Order id', 'uniqueorderid'], ['Final', 'final']]) +
-        tbl('Test orders (WMSV)', rep.test_orders, [['Order id', 'uniqueorderid'], ['Tag', 'tag'], ['Side', 'buyorsell'], ['Type', 'ordertype'], ['Validity', 'orderduration'], ['GTD', 'goodtilldate'], ['Price', 'price'], ['Trigger', 'triggerprice'], ['Status', 'orderstatus'], ['Error', 'error'], ['Entered', 'entrydatetime'], ['Last change', 'lastmodifiedtime']]) +
-        tbl('Other orders (MOSL app)', rep.other_orders, [['Order id', 'uniqueorderid'], ['Side', 'buyorsell'], ['Type', 'ordertype'], ['Price', 'price'], ['Status', 'orderstatus']]) +
-        tbl('Margin', rep.margin_summary, [['Item', 'particulars'], ['Amount', 'amount']]) +
-        '<details><summary class="bom-note" style="cursor:pointer">Full reply</summary><pre style="white-space:pre-wrap;font-size:12px;background:#f7fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px">' + esc(JSON.stringify(j, null, 2)) + '</pre></details>';
-      view.querySelectorAll('[data-ms-uid]').forEach(function (a) { a.addEventListener('click', function (e) { e.preventDefault(); $('bomMsUid').value = a.dataset.msUid; }); });
-    };
-    var send = async function (test, params, opts) {
-      opts = opts || {};
-      if (opts.fill) {
-        if (!$('bomMsAllow').checked) { view.innerHTML = '<div class="bom-err">This test makes a REAL 1-lot trade — tick “Allow fill” first.</div>'; return; }
-        if (!armed) { armed = true; setTimeout(function () { armed = false; }, 15000); view.innerHTML = '<div class="bom-err">“Allow fill” is ticked: this buys and sells 1 lot of GOLDPETAL for real. Click the button again within 15 s to send it.</div>'; return; }
-        armed = false;
-      }
-      view.innerHTML = '<span class="bom-note">Sent — waiting for MOSL (up to 25 s)…</span>';
-      var j = await api({ action: 'mosl_test', test: test, params: params || {}, password: $('bomMsPw').value, allow_fill: !!opts.fill, confirm_fill: opts.fill ? 'YES' : '' });
-      if (!opts.keepPw) $('bomMsPw').value = '';
-      if (j && j.req) lastReq = j.req;
-      show(j);
-    };
-    var num = function (id) { var v = Number($(id).value); return v > 0 ? v : undefined; };
-    $('bomMsStatus').addEventListener('click', function () { send('status', {}, { keepPw: true }); });
-    $('bomMsScrip').addEventListener('click', function () { send('scrip', {}, { keepPw: true }); });
-    $('bomMsLast').addEventListener('click', async function () {
-      if (!lastReq) { view.innerHTML = '<span class="bom-note">Nothing sent yet in this window.</span>'; return; }
-      show(await api({ action: 'mosl_result', req: lastReq }));
-    });
-    $('bomMsPlace').addEventListener('click', function () {
-      send('place', { side: $('bomMsSide').value, type: $('bomMsType').value, price: num('bomMsPx'), trigger: num('bomMsTrg'), duration: $('bomMsDur').value,
-        gtd: $('bomMsGtd').value.trim() || undefined, amo: $('bomMsAmo').checked ? 'Y' : 'N' });
-    });
-    $('bomMsCarry').addEventListener('click', function () { send('carry_set', { amo: 'N' }); });
-    $('bomMsCarryAmo').addEventListener('click', function () { send('carry_set', { amo: 'Y' }); });
-    $('bomMsMod').addEventListener('click', function () { send('modify', { uid: $('bomMsUid').value.trim(), price: num('bomMsNPx'), trigger: num('bomMsNTrg') }); });
-    $('bomMsMod30').addEventListener('click', function () { send('modify_repeat', { uid: $('bomMsUid').value.trim(), n: 30 }); });
-    $('bomMsCan').addEventListener('click', function () { send('cancel', { uid: $('bomMsUid').value.trim() }); });
-    $('bomMsCanAll').addEventListener('click', function () { send('cancel_all', {}); });
-    $('bomMsBurst').addEventListener('click', function () { send('rate_burst', {}); });
-    $('bomMsBand').addEventListener('click', function () { send('band_test', {}); });
-    $('bomMsPassed').addEventListener('click', function () { send('passed_stop', {}); });
-    $('bomMsFeedMod').addEventListener('click', function () { send('feed_modify', { minutes: 1 }); });
-    $('bomMsFeed').addEventListener('click', function () { send('feed_watch', { minutes: num('bomMsMin') || 5, reconnect: $('bomMsRecon').checked }); });
-    $('bomMsRT').addEventListener('click', function () { send('round_trip', {}, { fill: true }); });
-    $('bomMsChase').addEventListener('click', function () { send('chase', { seconds: num('bomMsSec') || 180 }, { fill: true }); });
-    $('bomMsPair').addEventListener('click', function () { send('pair', { seconds: num('bomMsSec') || 180 }, { fill: true }); });
-  }
-
   function gttRender() {
     var box = document.getElementById('bomGtt'); if (!box) return;
     var a = BOM.acct, $ = function (id) { return document.getElementById(id); };
@@ -1688,9 +1601,11 @@
     var ist = new Date(Date.now() + 330 * 60000);
     var startUtc = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60000).toISOString();
     try {
-      var cmds = await fetch(window.SUPABASE_URL + '/rest/v1/wms_live_commands?select=id,created_at,status,broker_status,filled_qty,avg_fill_price,error_message,payload,action,order_kind,broker_symbol' +
+      var cmds = await fetch(window.SUPABASE_URL + '/rest/v1/wms_live_commands?select=id,created_at,status,broker_status,filled_qty,avg_fill_price,error_message,payload,action,order_kind,broker_symbol,validity' +
         // both formats (18-Dec-2026, Build Plan 4.2): old rows carry _manual_meta, new-format rows _meta (cancel rows of a roll left out)
-        '&signal_source=eq.manual&or=(payload->_manual_meta->>placed_via.in.(broker_order_modal,broker_order_rollover),payload->_meta->>placed_via.in.(broker_order_modal,broker_order_rollover))&created_at=gte.' + encodeURIComponent(startUtc) + '&order=created_at.desc&limit=100',
+        // + overnight (CARRY) orders from earlier days that are still working (21-Dec), so they stay in view until they end
+        '&signal_source=eq.manual&and=' + encodeURIComponent('(or(payload->_manual_meta->>placed_via.in.(broker_order_modal,broker_order_rollover),payload->_meta->>placed_via.in.(broker_order_modal,broker_order_rollover)),' +
+          'or(created_at.gte."' + startUtc + '",and(validity.eq.CARRY,status.in.(pending,claimed,placed))))') + '&order=created_at.desc&limit=100',
         { headers: wmsHeaders() }).then(function (x) { return x.json(); });
       if (!Array.isArray(cmds)) throw new Error((cmds && cmds.message) || 'could not read');
       var lines = cmds.length ? await fetch(window.SUPABASE_URL + '/rest/v1/at2_trade?select=entry_command_id,trader_id,status,qty_lots,entry_price&entry_command_id=in.(' +
@@ -1701,14 +1616,15 @@
         var cls = bs === 'FILLED' ? 'done' : (bs === 'REJECTED' || bs === 'CANCELLED' || bs === 'EXPIRED' || c.status === 'error') ? 'bad' : 'wip';
         var mine = (Array.isArray(lines) ? lines : []).filter(function (l) { return l.entry_command_id === c.id; });
         if (cls === 'wip' || (cls === 'done' && mine.some(function (l) { return l.status === 'pending' || l.status === 'open_unprotected'; }))) { working = true; pending++; }
-        var t = new Date(new Date(c.created_at).getTime() + 330 * 60000).toISOString().slice(11, 16);
+        var tIst = new Date(new Date(c.created_at).getTime() + 330 * 60000).toISOString(), t = tIst.slice(11, 16);
+        if (c.created_at < startUtc) t = tIst.slice(8, 10) + '-' + ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(tIst.slice(5, 7)) - 1] + ' ' + t;   // an earlier day's overnight order
         // New format (action set): lots, side BUY/SELL, the broker symbol column, kind column; old: Fyers payload
         var nf = !!c.action, meta = (nf ? pl._meta : pl._manual_meta) || {};
         var isRoll = !!meta.roll, sell = nf ? pl.side === 'SELL' : pl.side === -1;
         var qtyTxt = nf ? (pl.lots + (Number(pl.lots) === 1 ? ' lot' : ' lots')) : qtyFmt(pl.qty);
         var kindTxt = nf ? (c.order_kind === 'LIMIT' ? 'limit ' + price2(pl.price) : 'market') : (pl.type === 1 ? 'limit ' + price2(pl.limitPrice) : 'market');
         return '<div class="bom-ord"><span class="bom-note">' + t + '</span> ' + (isRoll ? '<span class="bom-badge" title="Rollover ' + esc(meta.leg_role === 'roll_exit' ? 'exit' : 'entry') + ' leg">roll</span> ' : '') + '<b class="' + (sell ? 'bom-sell' : 'bom-buy') + '">' + (sell ? 'SELL' : 'BUY') + ' ' + qtyTxt + '</b> ' + esc((nf ? c.broker_symbol : pl.symbol) || '') +
-          ' · ' + kindTxt +
+          ' · ' + kindTxt + (c.validity === 'CARRY' ? ' · <b>overnight</b>' : '') +
           ' &nbsp;<span class="bom-st ' + cls + '">' + esc(bs || 'QUEUED') + '</span>' +
           (c.filled_qty ? ' <span class="bom-note">filled ' + (nf ? c.filled_qty + ' lot' + (c.filled_qty === 1 ? '' : 's') : qtyFmt(c.filled_qty)) + ' @ ' + price2(c.avg_fill_price) + '</span>' : '') +
           (c.error_message ? ' <span class="bom-err">' + esc(String(c.error_message).slice(0, 160)) + '</span>' : '') +

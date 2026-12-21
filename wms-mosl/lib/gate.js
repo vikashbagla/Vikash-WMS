@@ -1,9 +1,8 @@
-// wms-mosl/lib/gate.js — copy of wms-fyers/lib/gate.js (10-Dec-2026). Test mode points at the TEST gate
-// `osr-test-gate`; live mode (later, B5) at `wms-fyers-gate`, which serves both brokers (MOSL Plan D2).
+// wms-mosl/lib/gate.js — copy of wms-fyers/lib/gate.js (10-Dec-2026). Points at `wms-fyers-gate`, which serves both
+// brokers (MOSL Plan D2).
 // wms-fyers/lib/gate.js — signed calls to the gate Edge Function (R11.1).
 // Same HMAC wire format as wms-live (METHOD \n TIMESTAMP \n NONCE \n sha256(body)).
-// Modes shadow / test point at the TEST gate `osr-test-gate` (osr_test area); mode live points at the
-// live gate `wms-fyers-gate` (migration 185, new-format rows only). Everything sent is scrubbed of
+// The live gate `wms-fyers-gate` (migration 185, new-format rows only). Everything sent is scrubbed of
 // sessions and keys (R11.2).
 
 'use strict';

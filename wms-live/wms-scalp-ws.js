@@ -53,6 +53,9 @@ const pool = new pg.Pool({
   database: process.env.PG_DATABASE || 'postgres', user: process.env.PG_USER,
   password: process.env.PG_PASSWORD, max: 2, ssl: { rejectUnauthorized: false },
   application_name: 'wms-scalp-ws',
+  // 20-Dec-2026 (owner: log ingest): keep the connection open. The default closed it after 10 s idle, so the 60-s beat
+  // and broker check opened a new database connection about twice a minute, day and night (~2,900 a day, each logged).
+  idleTimeoutMillis: 0, keepAlive: true,
 });
 
 const ist = (ms = Date.now()) => { const d = new Date(ms + 5.5 * 3600 * 1000); return { day: d.toISOString().slice(0, 10), sec: d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds() }; };
