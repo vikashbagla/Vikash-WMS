@@ -5,6 +5,10 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 0.7.0 (21-Dec-2026, owner; MOSL Plan 4.2.3 / 4.2.4 / 3.8): MOSL reads on request — the window's balance, positions and
+// trade book. MOSL answers only this Droplet (M1): a request row's notice (channel wms_mosl_read, migration 228) is heard on
+// the listen line, MOSL is read with the account's day login, the answer goes back through the gate (op read_result).
+//
 // 0.6.0 (18-Dec-2026, owner): test mode (test queue osr_test, gate osr-test-gate) and the no-order test runs
 // (probes/, run.json) removed — the test area is dropped; its records are in the saved test-area workbook.
 //
@@ -200,9 +204,14 @@ async function runOrders() {
   } catch (e) { log('recover_failed', { err: e.message }); }
 
   const pgConfig = { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432, database: process.env.PG_DATABASE || 'postgres', user: process.env.PG_USER, password: process.env.PG_PASSWORD };
-  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'],
+  // 0.7.0 (21-Dec): window reads (balance, positions, trade book) come on channel wms_mosl_read (migration 228, lib/reads.js)
+  const { handleRead } = require('./lib/reads');
+  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new', 'wms_mosl_read'],
     probeChannel: 'wms_probe_mosl_live',
-    onNotify: () => drainQueue('notify', Date.now()), onConnect: () => drainQueue('gap-fill-on-connect'), log });
+    onNotify: (channel, payload) => (channel === 'wms_mosl_read'
+      ? handleRead(payload, { session, post: mosl.post, gate, log })
+      : drainQueue('notify', Date.now())),
+    onConnect: () => drainQueue('gap-fill-on-connect'), log });
   {
     // as wms-fyers: a missed notice waits at most 60 s; 20-Dec: checked on the listen line, the gate only when a row waits
     setInterval(() => { minuteCheck({ listener, broker: 'mosl', drain: drainQueue, log }); }, 60000);

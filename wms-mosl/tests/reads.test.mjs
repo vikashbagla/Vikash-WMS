@@ -1,0 +1,94 @@
+// MOSL reads on request (0.7.0, 21-Dec-2026; MOSL Plan 4.2.3 / 4.2.4 / 3.8): the window's balance, positions and
+// trade book are read by this service (MOSL answers only the Droplet — M1) and answered through the gate.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { handleRead, PATHS } = require('../lib/reads.js');
+
+// MOSL's margin summary as read on 08-Dec (funds_detail run), trimmed
+const MARGIN = [
+  { srno: 100, particulars: 'Total Available Margin(A-B-C-D)', amount: 164992.62 },
+  { srno: 200, particulars: 'Total Margin (A)', amount: 164992.62 },
+  { srno: 201, particulars: 'Cash Balance(Cash Margin)', amount: 49404 },
+  { srno: 220, particulars: 'Non-Cash Balance(Non-Cash Margin)', amount: 115588.62 },
+  { srno: 300, particulars: 'Margin Usage Details (B)', amount: 0 },
+];
+
+function deps(reply, over = {}) {
+  const seen = { posts: [], gate: [], sessions: [], logs: [] };
+  const d = {
+    session: async (iba, key) => { seen.sessions.push([iba, key]); return { ctx: true }; },
+    post: async (ctx, path, body) => { seen.posts.push(path); return typeof reply === 'function' ? reply(path) : reply; },
+    gate: { call: async (op, args) => { seen.gate.push([op, args]); return { ok: true }; } },
+    log: (ev, data) => seen.logs.push([ev, data]),
+    ...over,
+  };
+  return { d, seen };
+}
+const req = (kind, extra = {}) => JSON.stringify({ id: 'r1', kind, iba: 'acct-1', login_key: 'VEINS', ...extra });
+
+test('balance: margin summary → available / total / used, answered through the gate', async () => {
+  const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: MARGIN } });
+  const a = await handleRead(req('funds'), d);
+  assert.equal(a.ok, true);
+  assert.deepEqual(seen.sessions, [['acct-1', 'VEINS']]);
+  assert.deepEqual(seen.posts, [PATHS.funds]);
+  const [op, args] = seen.gate[0];
+  assert.equal(op, 'read_result'); assert.equal(args.id, 'r1'); assert.equal(args.ok, true);
+  assert.equal(args.result.funds.available, 164992.62);
+  assert.equal(args.result.funds.total, 164992.62);
+  assert.equal(args.result.funds.used, 0);
+  assert.equal(args.result.funds.cash, 49404);
+  assert.equal(args.result.funds.lines.length, 5);
+});
+
+test('positions: net = buy − sell per contract; empty book ("NO RECORDS FOUND") is an empty list, not an error', async () => {
+  const row = { exchange: 'MCX', clientcode: 'X1', symbol: 'GOLDM 05-Jan-2027', symboltoken: 123, buyquantity: 3, sellquantity: 1, productname: 'NORMAL' };
+  let { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: [row] } });
+  let a = await handleRead(req('positions'), d);
+  assert.equal(a.ok, true);
+  const p = seen.gate[0][1].result.positions[0];
+  assert.equal(p.net_qty, 2); assert.equal(p.token, '123'); assert.equal(p.clientcode, undefined);
+  ({ d, seen } = deps({ http: 200, json: { status: 'SUCCESS', message: 'NO RECORDS FOUND' } }));
+  a = await handleRead(req('positions'), d);
+  assert.equal(a.ok, true);
+  assert.deepEqual(seen.gate[0][1].result.positions, []);
+});
+
+test('trade book: account codes are never passed back', async () => {
+  const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: [{ clientcode: 'X1', uniqueorderid: 'U1', tradeno: 'T1', tradeqty: 1, tradeprice: 100 }] } });
+  await handleRead(req('trades'), d);
+  const t = seen.gate[0][1].result.trades[0];
+  assert.equal(t.clientcode, undefined); assert.equal(t.uniqueorderid, 'U1');
+});
+
+test('failures are answered (the window never waits for nothing): MOSL error, login failure, no login key', async () => {
+  let { d, seen } = deps({ http: 200, json: { status: 'ERROR', message: 'Session expired' } });
+  let a = await handleRead(req('funds'), d);
+  assert.equal(a.ok, false); assert.equal(seen.gate[0][1].ok, false); assert.match(seen.gate[0][1].error, /Session expired/);
+
+  ({ d, seen } = deps(null, { session: async () => { throw new Error('login failed: bad TOTP'); } }));
+  a = await handleRead(req('funds'), d);
+  assert.equal(seen.gate[0][1].ok, false); assert.match(seen.gate[0][1].error, /bad TOTP/);
+
+  ({ d, seen } = deps(null));
+  a = await handleRead(req('funds', { login_key: '' }), d);
+  assert.equal(seen.sessions.length, 0, 'never logs in without the account\'s own key');
+  assert.equal(seen.gate[0][1].ok, false);
+});
+
+test('bad notices are ignored without a MOSL call: not JSON, unknown kind, no id', async () => {
+  for (const p of ['nope', JSON.stringify({ id: 'r1', kind: 'orders', iba: 'a', login_key: 'VEINS' }), JSON.stringify({ kind: 'funds', iba: 'a' })]) {
+    const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: [] } });
+    const a = await handleRead(p, d);
+    assert.equal(a.ok, false); assert.equal(seen.posts.length, 0); assert.equal(seen.gate.length, 0);
+  }
+});
+
+test('a gate that cannot be reached is logged, never thrown', async () => {
+  const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: MARGIN } }, { gate: { call: async () => { throw new Error('network'); } } });
+  const a = await handleRead(req('funds'), d);
+  assert.equal(a.ok, true);
+  assert.ok(seen.logs.some(([ev]) => ev === 'read_post_failed'));
+});

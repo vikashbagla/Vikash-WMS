@@ -360,7 +360,9 @@
       if (!j.ok) { next = { error: j.error || ('HTTP ' + r.status) }; }
       else {
         var line = function (re) { var l = (j.funds || []).find(function (x) { return re.test(x.title); }); return l ? (l.equity + l.commodity) : null; };
-        next = { at: j.as_of, available: line(/^available balance$/i), startLimit: line(/^limit at start of the day$/i),
+        // MOSL (21-Dec, read by wms-mosl): no "limit at start of the day" — its Total Margin (A) is shown in that row instead
+        next = { at: j.as_of, broker: j.broker || 'FYERS', available: line(/^available balance$/i),
+                 startLimit: j.broker === 'MOSL' ? line(/^total balance$/i) : line(/^limit at start of the day$/i),
                  total: line(/^total balance$/i), used: line(/^utilized amount$/i), holdings: j.holdings || [] };
         next.liquid = await liqP;
         next.fnoUsed = fnoUsedEstimate(acct);
@@ -821,7 +823,7 @@
     if (f && f.error && !BOM.fundsBusy) mHtml += kv('Total available', '<span class="bom-err" title="' + esc(f.error) + '">could not read</span>');
     else {
       var fv = function (v) { return BOM.fundsBusy || !f ? '…' : (v == null ? '-' : amt(v)); };
-      mHtml += kv('Limit at start of the day', fv(f && f.startLimit)) +
+      mHtml += kv(f && f.broker === 'MOSL' ? '<span title="MOSL: Total Margin (A) — cash + collateral after haircut">Total margin</span>' : 'Limit at start of the day', fv(f && f.startLimit)) +
                kv('Total available', fv(f && f.available)) +
                '';
       if (BOM.fundsBusy || !f) mHtml += kv('Max F&amp;O margin', '…');
