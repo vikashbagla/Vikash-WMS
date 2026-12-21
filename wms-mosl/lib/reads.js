@@ -22,22 +22,18 @@ const okReply = (j) => !!j && String(j.status || '').toUpperCase() === 'SUCCESS'
 const ACCT = /client|accountid|^userid$/i;               // never pass an account code back to the browser
 const clean = (r) => Object.fromEntries(Object.entries(r || {}).filter(([k]) => !ACCT.test(k)));
 
-/** Balance: MOSL's margin summary (getreportmarginsummary) rows { srno, particulars, amount } → the window's lines + all rows.
+/** Balance: MOSL's margin summary (getreportmarginsummary) rows { srno, particulars, amount } → the window's figures + all rows.
  *  Read live 21-Dec: 102–106 "Total Available Margin for" Cash / FNO / Curr / Comm / Other; 201 Cash deposit; 220 Non cash
  *  deposit; 301 / 321 / 340 / 360 / 381 "Margin Usage(B)" Cash / FO / Currency / Commodity / Brokerage; 600 MTM; 700 BPL.
- *  available = the lower of F&O (103) and Commodity (105) — on the safe side (owner: conservative); total = 201 + 220;
- *  used = the five usage lines. */
+ *  Owner 21-Dec: the two segments traded — F&O (103) and Commodity (105) — are shown as MOSL gives them, each available in
+ *  full before a trade: never added together, never the lower of the two. Each order is checked against its own segment. */
 function funds(rows) {
   const by = new Map(rows.map((r) => [Number(r.srno), num(r.amount)]));
-  const has = (n) => by.has(n);
-  const seg = [103, 105].filter(has).map((n) => by.get(n));
-  const usage = [301, 321, 340, 360, 381].filter(has);
+  const at = (n) => (by.has(n) ? by.get(n) : null);
   return {
-    available: seg.length ? Math.min(...seg) : null,
-    available_fo: has(103) ? by.get(103) : null, available_commodity: has(105) ? by.get(105) : null,
-    total: has(201) || has(220) ? (by.get(201) || 0) + (by.get(220) || 0) : null,
-    used: usage.length ? usage.reduce((t, n) => t + by.get(n), 0) : null,
-    cash: has(201) ? by.get(201) : null, collateral: has(220) ? by.get(220) : null,
+    available_fo: at(103), available_commodity: at(105),
+    used_fo: at(321), used_commodity: at(360),
+    cash: at(201), collateral: at(220),
     lines: rows.map((r) => ({ srno: Number(r.srno), title: String(r.particulars || ''), amount: num(r.amount) })),
   };
 }
