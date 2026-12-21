@@ -6,13 +6,14 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { handleRead, PATHS } = require('../lib/reads.js');
 
-// MOSL's margin summary as read on 08-Dec (funds_detail run), trimmed
+// MOSL's margin summary as read live on 21-Dec (getreportmarginsummary, Veins), trimmed
 const MARGIN = [
-  { srno: 100, particulars: 'Total Available Margin(A-B-C-D)', amount: 164992.62 },
-  { srno: 200, particulars: 'Total Margin (A)', amount: 164992.62 },
-  { srno: 201, particulars: 'Cash Balance(Cash Margin)', amount: 49404 },
-  { srno: 220, particulars: 'Non-Cash Balance(Non-Cash Margin)', amount: 115588.62 },
-  { srno: 300, particulars: 'Margin Usage Details (B)', amount: 0 },
+  { srno: 103, particulars: 'Total Available Margin for FNO', amount: 161238.13 },
+  { srno: 105, particulars: 'Total Available Margin for Comm', amount: 150000 },
+  { srno: 201, particulars: 'Cash deposit', amount: 49390 },
+  { srno: 220, particulars: 'Non cash deposit', amount: 111848.13 },
+  { srno: 321, particulars: 'Margin Usage(B) FO', amount: 0 },
+  { srno: 360, particulars: 'Margin Usage(B) Commodity', amount: 11238.13 },
 ];
 
 function deps(reply, over = {}) {
@@ -28,7 +29,7 @@ function deps(reply, over = {}) {
 }
 const req = (kind, extra = {}) => JSON.stringify({ id: 'r1', kind, iba: 'acct-1', login_key: 'VEINS', ...extra });
 
-test('balance: margin summary → available / total / used, answered through the gate', async () => {
+test('balance: margin summary (21-Dec live layout) → available / total / used, answered through the gate', async () => {
   const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: MARGIN } });
   const a = await handleRead(req('funds'), d);
   assert.equal(a.ok, true);
@@ -36,11 +37,11 @@ test('balance: margin summary → available / total / used, answered through the
   assert.deepEqual(seen.posts, [PATHS.funds]);
   const [op, args] = seen.gate[0];
   assert.equal(op, 'read_result'); assert.equal(args.id, 'r1'); assert.equal(args.ok, true);
-  assert.equal(args.result.funds.available, 164992.62);
-  assert.equal(args.result.funds.total, 164992.62);
-  assert.equal(args.result.funds.used, 0);
-  assert.equal(args.result.funds.cash, 49404);
-  assert.equal(args.result.funds.lines.length, 5);
+  assert.equal(args.result.funds.available, 150000, 'the lower of F&O and Commodity');
+  assert.equal(args.result.funds.total, 161238.13, 'cash + non-cash deposit');
+  assert.equal(args.result.funds.used, 11238.13);
+  assert.equal(args.result.funds.cash, 49390);
+  assert.equal(args.result.funds.lines.length, 6);
 });
 
 test('positions: net = buy − sell per contract; empty book ("NO RECORDS FOUND") is an empty list, not an error', async () => {

@@ -22,13 +22,22 @@ const okReply = (j) => !!j && String(j.status || '').toUpperCase() === 'SUCCESS'
 const ACCT = /client|accountid|^userid$/i;               // never pass an account code back to the browser
 const clean = (r) => Object.fromEntries(Object.entries(r || {}).filter(([k]) => !ACCT.test(k)));
 
-/** Balance: MOSL's margin summary rows (srno, particulars, amount) → the window's four lines + all rows.
- *  srno 100 Total Available Margin (A−B−C−D), 200 Total Margin (A), 300 Margin Usage (B) — 08-Dec funds_detail run. */
+/** Balance: MOSL's margin summary (getreportmarginsummary) rows { srno, particulars, amount } → the window's lines + all rows.
+ *  Read live 21-Dec: 102–106 "Total Available Margin for" Cash / FNO / Curr / Comm / Other; 201 Cash deposit; 220 Non cash
+ *  deposit; 301 / 321 / 340 / 360 / 381 "Margin Usage(B)" Cash / FO / Currency / Commodity / Brokerage; 600 MTM; 700 BPL.
+ *  available = the lower of F&O (103) and Commodity (105) — on the safe side (owner: conservative); total = 201 + 220;
+ *  used = the five usage lines. */
 function funds(rows) {
   const by = new Map(rows.map((r) => [Number(r.srno), num(r.amount)]));
-  const pick = (n) => (by.has(n) ? by.get(n) : null);
+  const has = (n) => by.has(n);
+  const seg = [103, 105].filter(has).map((n) => by.get(n));
+  const usage = [301, 321, 340, 360, 381].filter(has);
   return {
-    available: pick(100), total: pick(200), used: pick(300), cash: pick(201), collateral: pick(220),
+    available: seg.length ? Math.min(...seg) : null,
+    available_fo: has(103) ? by.get(103) : null, available_commodity: has(105) ? by.get(105) : null,
+    total: has(201) || has(220) ? (by.get(201) || 0) + (by.get(220) || 0) : null,
+    used: usage.length ? usage.reduce((t, n) => t + by.get(n), 0) : null,
+    cash: has(201) ? by.get(201) : null, collateral: has(220) ? by.get(220) : null,
     lines: rows.map((r) => ({ srno: Number(r.srno), title: String(r.particulars || ''), amount: num(r.amount) })),
   };
 }
