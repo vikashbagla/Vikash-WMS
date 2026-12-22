@@ -363,7 +363,8 @@
         // lines 103 / 105, read by wms-mosl), each in full before a trade; never added together, never the lower of the two.
         if (j.broker === 'MOSL') {
           var ms = function (n) { var l = (j.mosl_lines || []).find(function (x) { return Number(x.srno) === n; }); return l ? Number(l.amount) : null; };
-          next = { at: j.as_of, broker: 'MOSL', foAvail: ms(103), commAvail: ms(105), foUsed: ms(321), commUsed: ms(360) };
+          next = { at: j.as_of, broker: 'MOSL', foAvail: ms(103), commAvail: ms(105), foUsed: ms(321), commUsed: ms(360),
+                   cash: ms(201), collateral: ms(220), mtm: ms(600) };   // 22-Dec (owner): the same details as the Fyers box
           BOM.fundsCache[key] = next;
           if (BOM.acct !== acct) return;
           BOM.funds = next; BOM.fundsBusy = false; BOM.fundsRefreshing = false; renderPanel(); return;
@@ -834,14 +835,22 @@
       // MOSL (owner 21-Dec): the two segments traded, each as MOSL reports it; every order checked against its own segment
       var fm = function (v) { return BOM.fundsBusy ? '…' : (v == null ? '-' : amt(v)); };
       var sgs = mn.seg || {};
-      var segRow = function (label, avail, s) {
-        var h = kv(label + ' margin available', fm(avail));
+      // 22-Dec (owner): the same details as the Fyers box — balance first, then each segment's available / used,
+      // and for the orders in the window: margin needed (the account's margin %, as Fyers) and the check
+      mHtml += kv('Cash balance', fm(f.cash)) + kv('<span title="MOSL: shares held as margin, after haircut">Collateral (after haircut)</span>', fm(f.collateral));
+      if (f.mtm) mHtml += kv('Profit / loss today (MTM)', fm(f.mtm));
+      var mpct = typeof wmsGetMarginRate === 'function' ? Number(wmsGetMarginRate(BOM.acct.investor_id, BOM.acct.broker_id)) || 0 : 0;
+      var segRow = function (label, avail, s, used) {
+        var h = '<div class="bom-kv" style="border-top:1px solid #e2e8f0;margin-top:4px;padding-top:4px"><span><b>' + label + ' margin available</b></span><span><b>' + fm(avail) + '</b></span></div>';
+        h += kv('&nbsp;&nbsp;Utilised in ' + label, fm(used));
         if (!s || !s.n) return h;
+        if (!mpct && !s.need && !s.unknown) return h;           // no margin % set: no estimate, no false "within" (see the line below)
         h += kv('&nbsp;&nbsp;' + label + ' margin needed (estimate)', s.unknown ? '<span class="bom-warn">price needed</span>' : amt(s.need));
         if (!s.unknown && avail != null) h += kv('&nbsp;&nbsp;Check', s.need > avail ? '<span class="bom-warn">more than ' + label + ' available</span>' : '<span class="bom-ok">within ' + label + ' available</span>');
         return h;
       };
-      mHtml += segRow('F&amp;O', f.foAvail, sgs.fo) + segRow('Commodity', f.commAvail, sgs.comm);
+      mHtml += segRow('F&amp;O', f.foAvail, sgs.fo, f.foUsed) + segRow('Commodity', f.commAvail, sgs.comm, f.commUsed);
+      if (!mpct && ((sgs.fo && sgs.fo.n) || (sgs.comm && sgs.comm.n))) mHtml += kv('&nbsp;&nbsp;Margin needed', '<span class="bom-warn" title="Set the margin % for this account in Master Data">no margin % set for this account</span>');
       if (sgs.other && sgs.other.n) mHtml += kv('Cash (shares) orders', '<span class="bom-note" title="MOSL is used for F&amp;O and commodity only">not checked here</span>');
     }
     else {
