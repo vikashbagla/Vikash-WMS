@@ -145,6 +145,10 @@
       '.bom-st{display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:999px;border:1px solid #cbd5e0;color:#4a5568}',
       '.bom-st.done{color:#047857;border-color:#6ee7b7;background:#ecfdf5}',
       '.bom-st.bad{color:#b91c1c;border-color:#fecaca;background:#fef2f2}',
+      // 22-Dec-2026: Cancel in Today's orders (both brokers) — first click asks, second click sends
+      '.bom-cxl{margin-left:8px;font-size:11px;font-weight:600;padding:1px 9px;border-radius:999px;border:1px solid #fca5a5;color:#b91c1c;background:#fff;cursor:pointer}',
+      '.bom-cxl.ask{background:#b91c1c;color:#fff;border-color:#b91c1c}',
+      '.bom-cxl:disabled{opacity:.6;cursor:default}',
       '.bom-st.wip{color:#1d4ed8;border-color:#bfdbfe;background:#eff6ff}',
       '.bom-rwrap{height:314px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px}',   /* fixed: 5 rows, the rest scroll (owner, 12-Nov) */
       '.bom-rt tbody tr:not(.bom-rpr)>td{height:58px;box-sizing:border-box}',   /* every row fits 2 trader lines; grows only if more */
@@ -1627,10 +1631,38 @@
     el.textContent = state === 'ok' ? '✓ All done — nothing pending' : state === 'wip' ? '⏳ ' + n + ' order' + (n === 1 ? '' : 's') + ' still working — keep open' : '';
   }
   function stopPoll() { if (BOM.pollTimer) { clearTimeout(BOM.pollTimer); BOM.pollTimer = null; } }
+  // Cancel (22-Dec-2026, owner): first click turns the button into "Confirm cancel?" for 5 s; the second click asks
+  // wms-broker-order (action cancel), which queues the cancel; the list then shows the order's end (CANCELLED).
+  function wireCancel(box) {
+    if (box._cxlWired) return; box._cxlWired = true;
+    box.addEventListener('click', async function (ev) {
+      var b = ev.target.closest && ev.target.closest('.bom-cxl'); if (!b || b.disabled) return;
+      if (!b.classList.contains('ask')) {
+        b.classList.add('ask'); b.textContent = 'Confirm cancel?';
+        setTimeout(function () { if (b.isConnected && b.classList.contains('ask') && !b.disabled) { b.classList.remove('ask'); b.textContent = 'Cancel'; } }, 5000);
+        return;
+      }
+      b.disabled = true; b.textContent = 'Cancelling…';
+      try {
+        var r = await fetch(window.SUPABASE_URL + '/functions/v1/wms-broker-order', { method: 'POST', headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ action: 'cancel', command_id: b.getAttribute('data-cxl') }) });
+        var j = await r.json().catch(function () { return {}; });
+        if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        b.textContent = 'Cancel sent';
+        setTimeout(loadToday, 2000);
+      } catch (e) {
+        b.disabled = false; b.classList.remove('ask'); b.textContent = 'Cancel';
+        var err = document.createElement('span'); err.className = 'bom-err'; err.textContent = ' Cancel failed: ' + e.message;
+        b.parentNode.insertBefore(err, b.nextSibling);
+      }
+    });
+  }
   async function loadToday() {
     stopPoll();
     var box = document.getElementById('bomToday');
     if (!box) return;
+    // a Cancel waiting for its confirm click: hold the redraw so the button is not reset under the pointer (22-Dec)
+    if (box.querySelector('.bom-cxl.ask')) { BOM.pollTimer = setTimeout(loadToday, 1500); return; }
     var ist = new Date(Date.now() + 330 * 60000);
     var startUtc = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60000).toISOString();
     try {
@@ -1659,10 +1691,13 @@
         return '<div class="bom-ord"><span class="bom-note">' + t + '</span> ' + (isRoll ? '<span class="bom-badge" title="Rollover ' + esc(meta.leg_role === 'roll_exit' ? 'exit' : 'entry') + ' leg">roll</span> ' : '') + '<b class="' + (sell ? 'bom-sell' : 'bom-buy') + '">' + (sell ? 'SELL' : 'BUY') + ' ' + qtyTxt + '</b> ' + esc((nf ? c.broker_symbol : pl.symbol) || '') +
           ' · ' + kindTxt + (c.validity === 'CARRY' ? ' · <b>overnight</b>' : '') +
           ' &nbsp;<span class="bom-st ' + cls + '">' + esc(bs || 'QUEUED') + '</span>' +
+          // Cancel (22-Dec): a window order still working at the broker or held overnight; the cancel goes to its first row
+          (nf && c.action === 'place' && cls === 'wip' && ['pending', 'claimed', 'placed'].indexOf(c.status) >= 0 ? '<button type="button" class="bom-cxl" data-cxl="' + esc(c.id) + '">Cancel</button>' : '') +
           (c.filled_qty ? ' <span class="bom-note">filled ' + (nf ? c.filled_qty + ' lot' + (c.filled_qty === 1 ? '' : 's') : qtyFmt(c.filled_qty)) + ' @ ' + price2(c.avg_fill_price) + '</span>' : '') +
           (c.error_message ? ' <span class="bom-err">' + esc(String(c.error_message).slice(0, 160)) + '</span>' : '') +
           '<div class="bom-split">' + mine.map(function (l) { return esc(invName(l.trader_id)) + ' ' + l.qty_lots + ' · ' + esc(l.status); }).join(' &nbsp;|&nbsp; ') + '</div></div>';
       }).join('') : '<span class="bom-note">No broker orders from this screen today.</span>';
+      wireCancel(box);
       setDone(!cmds.length ? '' : working ? 'wip' : 'ok', pending);
       // 21-Dec: an overnight order keeps this list "working" all night — re-read every 5 s only while someone is at the
       // screen; otherwise every 2 min (hidden or idle; coming back to the tab re-reads at once — visibilitychange below)
