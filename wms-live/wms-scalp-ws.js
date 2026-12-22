@@ -292,7 +292,7 @@ function scheduleRefresh() {
     try { await refreshUniverse(); } finally { _refreshInFlight = false; }
   }, 600);
 }
-// ── LISTEN-PROBE BEGIN ─ identical copy in wms-live/index.js, wms-mosl.js, wms-scalp-ws.js (test: listen-probe.test.mjs) ──
+// ── LISTEN-PROBE BEGIN ─ identical copy in wms-live/index.js, wms-scalp-ws.js (test: listen-probe.test.mjs) ──
 // WHY (26-Nov-2026): on 25-Nov ~22:52 IST the Supabase database crashed and restarted.
 // The connection pooler kept OUR side of the line open, so no error ever arrived: the
 // LISTEN was gone and this program heard nothing until a manual restart next morning.

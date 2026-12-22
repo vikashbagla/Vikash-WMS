@@ -1,5 +1,6 @@
 // listen-probe.test.mjs — the LISTEN-PROBE dead-line check (26-Nov-2026).
-// 1. The block is byte-identical in the three Droplet programs.
+// 1. The block is byte-identical in wms-live's two programs (the MOSL relay wms-mosl.js was removed 21-Dec-2026,
+//    MOSL Plan 4.5; the order services wms-fyers / wms-mosl keep their own copy in lib/listen.js).
 // 2. Behaviour, on a fake connection: echo heard = ok; no echo / failing NOTIFY =
 //    onDead exactly once; stop() silences it.
 // Run: node --test wms-live/listen-probe.test.mjs
@@ -9,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 
 const here = new URL('.', import.meta.url);
-const files = ['index.js', 'wms-mosl.js', 'wms-scalp-ws.js'];
+const files = ['index.js', 'wms-scalp-ws.js'];
 const BEGIN = '// ── LISTEN-PROBE BEGIN';
 const END = '// ── LISTEN-PROBE END ──';
 const blocks = files.map((f) => {
@@ -20,13 +21,12 @@ const blocks = files.map((f) => {
   return s.slice(a, b + END.length);
 });
 
-test('block is identical in all three programs', () => {
-  assert.equal(blocks[1], blocks[0], 'wms-mosl.js differs from index.js');
-  assert.equal(blocks[2], blocks[0], 'wms-scalp-ws.js differs from index.js');
+test('block is identical in both programs', () => {
+  assert.equal(blocks[1], blocks[0], 'wms-scalp-ws.js differs from index.js');
 });
 
 test('each program listens on its own probe channel and arms the probe', () => {
-  const want = { 'index.js': 'wms_probe_live', 'wms-mosl.js': 'wms_probe_mosl', 'wms-scalp-ws.js': 'wms_probe_scalp' };
+  const want = { 'index.js': 'wms_probe_live', 'wms-scalp-ws.js': 'wms_probe_scalp' };
   for (const f of files) {
     const s = readFileSync(new URL(f, here), 'utf8');
     assert.ok(s.includes(`const PROBE_CHANNEL = '${want[f]}'`), `${f}: channel`);

@@ -8,7 +8,8 @@
 #
 #   Restart-relevant = files under wms-live/ EXCEPT
 #     *.md, *.test.mjs, wms-live/scripts/, wms-live/deploy/   (never run by the services)
-#     wms-live/wms-mosl.js                                    (self-restarts on its own change)
+#     wms-live/wms-mosl.js                                    (the old MOSL relay — removed 21-Dec-2026; kept here so its
+#                                                              removal does not restart wms-live / wms-scalp-ws)
 #
 # Front-end / other-module pushes to dev (e.g. screen tweaks) are pulled but do
 # NOT restart wms-live or wms-scalp-ws.
