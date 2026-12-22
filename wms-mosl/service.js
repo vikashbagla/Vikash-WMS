@@ -5,6 +5,10 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 0.8.0 (22-Dec-2026, owner; MOSL Plan 3.8): an order placed in the MOSL app (no WMS tag) nudges the MOSL trade import
+// after 20 s (Rulebook R7.13) — the gate sends it to mosl-tradebook-import. (`foreignOrders` was 'ignore', copied from
+// wms-fyers' parallel run with wms-live; nothing else places MOSL orders.)
+//
 // 0.7.0 (21-Dec-2026, owner; MOSL Plan 4.2.3 / 4.2.4 / 3.8 / 4.5): MOSL reads on request — the window's balance, positions and
 // trade book — and the 08:00 daily MOSL login (was the relay's). MOSL answers only this Droplet (M1): a request row's notice (channel wms_mosl_read, migration 228) is heard on
 // the listen line, MOSL is read with the account's day login, the answer goes back through the gate (op read_result).
@@ -147,7 +151,7 @@ async function runOrders() {
   };
 
   engine = new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions: sessionsHours,
-    priceFeedUp: () => !!(prices && prices.connected), foreignOrders: 'ignore', bandWaitMs: 2000, log,
+    priceFeedUp: () => !!(prices && prices.connected), foreignOrders: 'nudge', bandWaitMs: 2000, log,   // 0.8.0: nothing else places MOSL orders — an order of yours from the MOSL app nudges mosl-tradebook-import (R7.13, MOSL Plan 3.8)
     ensureSession: (account) => session(account),           // B4: a held order is sent on the day's MOSL login (R10.4)
     pacer: new Pacer({ clock: realClock, perSec: 4, perMin: 100,
       onHigh: (a, k) => gate.call('alert', { event: { code: 'RATE_HIGH', account: a, text: `MOSL order calls above 80% of the budget (${k.sec}/s, ${k.min}/min)` } }).catch(() => {}) }) });
