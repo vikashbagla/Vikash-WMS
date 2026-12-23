@@ -11,3 +11,8 @@ test('symboltoken kept; real secrets still blanked', () => {
   assert.equal(out.apikey, '[redacted]');
   assert.equal(out.session.token, '[redacted]');
 });
+
+test('a MOSL positions row passes the scrubber with its contract code (0.8.2, Rollover)', () => {
+  const out = scrub({ positions: [{ exchange: 'MCX', symbol: 'GOLDPETAL 31-Dec-2026', code: '578631', net_qty: 1 }] });
+  assert.equal(out.positions[0].code, '578631');
+});
