@@ -1116,7 +1116,7 @@
     loadBrokerPositions();
   }
 
-  // The Fyers position book for the dots (read-only, no password).
+  // The broker's position book for the dots (read-only, no password) — Fyers, or MOSL through wms-mosl (23-Dec).
   async function loadBrokerPositions() {
     if (!BOM.acct) return;
     var acct = BOM.acct;
@@ -1181,14 +1181,15 @@
 
   function rollTicked(p) { return p.lines.filter(function (l) { return BOM.roll.tick[rollKey(p, l)]; }); }
   function renderRoll() {
+    var bn = BOM.acct && BOM.acct.broker_code === 'MOSL' ? 'MOSL' : 'Fyers';   // broker name in the tab (MOSL Rollover, 23-Dec)
     var box = document.getElementById('bomRollBody');
     if (!box || BOM.tab !== 'roll') return;
     if (!BOM.acct) { box.innerHTML = '<span class="bom-note">Pick a live account first.</span>'; return; }
     var L = BOM.roll.list, br = BOM.roll.broker;
     if (!BOM.roll.loaded) { box.innerHTML = '<span class="bom-note">Reading the open futures…</span>'; return; }
     var head = '<div class="bom-lbl bom-lbl-row"><span>Open futures in this account</span><span class="bom-at">' +
-      (BOM.roll.brokerBusy ? 'reading Fyers positions…' : br && br.error ? '<span class="bom-err" title="' + esc(br.error) + '">Fyers positions: could not read</span>'
-        : br && br.at ? 'Fyers positions ' + (typeof wmsLoginStamp === 'function' ? wmsLoginStamp(br.at) : br.at) : '') + '</span></div>';
+      (BOM.roll.brokerBusy ? 'reading ' + bn + ' positions…' : br && br.error ? '<span class="bom-err" title="' + esc(br.error) + '">' + bn + ' positions: could not read</span>'
+        : br && br.at ? bn + ' positions ' + (typeof wmsLoginStamp === 'function' ? wmsLoginStamp(br.at) : br.at) : '') + '</span></div>';
     if (!L.length) { box.innerHTML = head + '<span class="bom-note">No open futures positions at this account.</span>'; renderPanel(); return; }
     var soon = new Date(Date.now() + 330 * 60000 + 7 * 864e5).toISOString().slice(0, 10);
     var rows = L.map(function (p) {
@@ -1196,8 +1197,8 @@
       var all = n && rollable.length && ticked.length === rollable.length, part = ticked.length && !all;
       var tickedLots = ticked.reduce(function (s, l) { return s + l.lots; }, 0);
       var bl = br && br.net ? (br.net[p.bare] || 0) : null;
-      var dot = bl == null ? '<span class="bom-dot" title="Fyers position not read">○</span>'
-        : '<span class="bom-dot ' + (bl === p.net_lots ? 'ok' : 'bad') + '" title="Fyers: ' + bl + ' lot(s) · WMS: ' + p.net_lots + ' lot(s)">●</span>';
+      var dot = bl == null ? '<span class="bom-dot" title="' + bn + ' position not read">○</span>'
+        : '<span class="bom-dot ' + (bl === p.net_lots ? 'ok' : 'bad') + '" title="' + bn + ': ' + bl + ' lot(s) · WMS: ' + p.net_lots + ' lot(s)">●</span>';
       var pr = BOM.roll.progress[p.bare];
       var traders = p.lines.map(function (l) {
         var k = rollKey(p, l), can = n && lineRollable(p, l), tg = BOM.roll.tags[k] || [];
@@ -1212,7 +1213,7 @@
           '<div class="bom-sub" id="bomRollLtp_' + esc(p.bare) + '">-</div></td>' +
         '<td data-label="Traders">' + traders + '</td>' +
         '<td data-label="Rolling" class="num bom-rcol">' + dot + ' ' + (ticked.length ? lotsTxt(tickedLots) : '<span class="bom-note">–</span>') +
-          '<div class="bom-sub">of ' + lotsTxt(p.net_lots) + (bl != null && bl !== p.net_lots ? ' · Fyers ' + bl : '') + '</div></td>' +
+          '<div class="bom-sub">of ' + lotsTxt(p.net_lots) + (bl != null && bl !== p.net_lots ? ' · ' + bn + ' ' + bl : '') + '</div></td>' +
         '<td data-label="Rolls into" class="bom-ncol">' + (n ? '<b>' + esc(bareSymbol(n.symbol)) + '</b> <span class="bom-sub">' + shortExp(n.expiry_date) + '</span><div class="bom-sub" id="bomRollNewLtp_' + esc(p.bare) + '">-</div>'
           : '<span class="bom-err">no next contract in the master</span>') + '</td>' +
         '<td data-label="Lot size" class="num">' + p.lot_size + ' → ' + (n ? n.lot_size : '?') + (p.exchange === 'MCX' ? '<div class="bom-sub">lots</div>' : '') + '</td>' +
@@ -1220,7 +1221,7 @@
     }).join('');
     box.innerHTML = head + '<div class="bom-rwrap"><table class="bom-t bom-rt"><thead><tr><th style="width:34px"></th><th>Contract held · LTP</th><th>Traders (lots)</th>' +
       '<th class="bom-rcol" style="width:110px;text-align:right">Rolling</th><th class="bom-ncol">Rolls into · LTP (New − Curr)</th><th style="width:84px">Lot size</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
-      '<div class="bom-note" style="margin-top:6px">● green = Fyers holds the same lots as WMS, red = different (the roll checks the broker again). ' +
+      '<div class="bom-note" style="margin-top:6px">● green = ' + bn + ' holds the same lots as WMS, red = different (the roll checks the broker again). ' +
       '<span class="bom-long">Green</span> = long, <span class="bom-short">(red)</span> = short. Lines opened by an engine roll in the engine.</div>';
     box.querySelectorAll('.bom-rtk').forEach(function (c) { c.addEventListener('change', function () { if (c.checked) BOM.roll.tick[c.dataset.k] = true; else delete BOM.roll.tick[c.dataset.k]; renderRoll(); }); });
     box.querySelectorAll('.bom-rrow').forEach(function (c) {

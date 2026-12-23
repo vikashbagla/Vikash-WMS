@@ -5,6 +5,10 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 0.8.2 (23-Dec-2026, owner — MOSL Rollover, MOSL Plan 4.2.4): positions read gives the contract code as `code` (was
+//   `token`, blanked by the scrubber), so wms-broker-order can match each MOSL position to the master.
+// 0.8.1 (23-Dec-2026): MOSL's public contract code `symboltoken` no longer blanked by the scrubber — the trade import
+//   could not match the first MOSL-app trade (GOLDPETAL, 23-Dec 10:08).
 // 0.8.0 (22-Dec-2026, owner; MOSL Plan 3.8): an order placed in the MOSL app (no WMS tag) nudges the MOSL trade import
 // after 20 s (Rulebook R7.13) — the gate sends it to mosl-tradebook-import. (`foreignOrders` was 'ignore', copied from
 // wms-fyers' parallel run with wms-live; nothing else places MOSL orders.)

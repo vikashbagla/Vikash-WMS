@@ -41,7 +41,7 @@ function funds(rows) {
 /** Positions: one row per contract with a net quantity, as MOSL gives it (unit to confirm at the first live position). */
 function positions(rows) {
   return rows.map((r) => ({
-    exchange: r.exchange || null, symbol: r.symbol || null, token: r.symboltoken != null ? String(r.symboltoken) : null,
+    exchange: r.exchange || null, symbol: r.symbol || null, code: r.symboltoken != null ? String(r.symboltoken) : null,   // MOSL's contract code (= master broker_tokens.mosl.code); not named *token*, which the scrubber blanks
     product: r.productname || null, expiry: r.expirydate || null,
     buy_qty: num(r.buyquantity), sell_qty: num(r.sellquantity), net_qty: num(r.buyquantity) - num(r.sellquantity),
     day_buy_qty: num(r.daybuyquantity), day_sell_qty: num(r.daysellquantity),

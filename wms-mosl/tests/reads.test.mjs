@@ -52,7 +52,7 @@ test('positions: net = buy − sell per contract; empty book ("NO RECORDS FOUND"
   let a = await handleRead(req('positions'), d);
   assert.equal(a.ok, true);
   const p = seen.gate[0][1].result.positions[0];
-  assert.equal(p.net_qty, 2); assert.equal(p.token, '123'); assert.equal(p.clientcode, undefined);
+  assert.equal(p.net_qty, 2); assert.equal(p.code, '123'); assert.equal(p.clientcode, undefined);
   ({ d, seen } = deps({ http: 200, json: { status: 'SUCCESS', message: 'NO RECORDS FOUND' } }));
   a = await handleRead(req('positions'), d);
   assert.equal(a.ok, true);
