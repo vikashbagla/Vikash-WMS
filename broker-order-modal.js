@@ -150,7 +150,7 @@
       '.bom-cxl.ask{background:#b91c1c;color:#fff;border-color:#b91c1c}',
       '.bom-cxl:disabled{opacity:.6;cursor:default}',
       '.bom-st.wip{color:#1d4ed8;border-color:#bfdbfe;background:#eff6ff}',
-      '.bom-rwrap{height:314px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px}',   /* fixed: 5 rows, the rest scroll (owner, 12-Nov) */
+      '.bom-rwrap{max-height:314px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px}',   /* up to 5 rows, the rest scroll (owner, 12-Nov); fewer rows → shorter (owner, 23-Dec) */
       '.bom-rt tbody tr:not(.bom-rpr)>td{height:58px;box-sizing:border-box}',   /* every row fits 2 trader lines; grows only if more */
       '.bom-rt thead th{position:sticky;top:0;background:#fff;z-index:1}',
       '.bom-rt td{vertical-align:top}',
