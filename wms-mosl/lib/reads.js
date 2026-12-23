@@ -13,6 +13,7 @@ const PATHS = {
   funds: '/rest/report/v3/getreportmarginsummary',
   positions: '/rest/book/v4/getposition',
   trades: '/rest/book/v4/gettradebook',
+  orders: '/rest/book/v5/getorderbook',                 // 0.8.3 (23-Dec): today's order book, as MOSL gives it (e.g. its quantity unit)
   login: '/rest/report/v3/getreportmarginsummary',      // the 08:00 daily login (4.5): log in, prove it with one read
 };
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -53,7 +54,10 @@ function positions(rows) {
 /** Trade book: every field MOSL gives except account codes (the import maps them; 3.8). */
 function trades(rows) { return rows.map(clean); }
 
-const SHAPE = { funds, positions, trades, login: () => ({}) };
+/** Order book (0.8.3): every field MOSL gives except account codes. */
+function orders(rows) { return rows.map(clean); }
+
+const SHAPE = { funds, positions, trades, orders, login: () => ({}) };
 
 /**
  * Handle one NOTIFY payload. deps: { session(iba, loginKey) → ctx, post(ctx, path, body), gate: { call(op, args) }, log }.
@@ -91,6 +95,6 @@ async function handleRead(payload, deps) {
   catch (e) { log('read_post_failed', { kind, err: String((e && e.message) || e) }); }
   return answer;
 }
-function wrap(kind, v) { return kind === 'funds' ? { funds: v } : kind === 'positions' ? { positions: v } : kind === 'trades' ? { trades: v } : {}; }
+function wrap(kind, v) { return kind === 'funds' ? { funds: v } : kind === 'positions' ? { positions: v } : kind === 'trades' ? { trades: v } : kind === 'orders' ? { orders: v } : {}; }
 
-module.exports = { handleRead, funds, positions, trades, PATHS };
+module.exports = { handleRead, funds, positions, trades, orders, PATHS };

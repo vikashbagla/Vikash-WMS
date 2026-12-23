@@ -5,6 +5,7 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 0.8.3 (23-Dec-2026, owner): read kind `orders` — MOSL's order book on request (first use: MOSL's GOLDM quantity unit).
 // 0.8.2 (23-Dec-2026, owner — MOSL Rollover, MOSL Plan 4.2.4): positions read gives the contract code as `code` (was
 //   `token`, blanked by the scrubber), so wms-broker-order can match each MOSL position to the master.
 // 0.8.1 (23-Dec-2026): MOSL's public contract code `symboltoken` no longer blanked by the scrubber — the trade import

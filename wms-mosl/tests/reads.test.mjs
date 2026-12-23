@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { handleRead, PATHS } = require('../lib/reads.js');
+const { handleRead, PATHS, orders } = require('../lib/reads.js');
 
 // MOSL's margin summary as read live on 21-Dec (getreportmarginsummary, Veins), trimmed
 const MARGIN = [
@@ -82,7 +82,7 @@ test('failures are answered (the window never waits for nothing): MOSL error, lo
 });
 
 test('bad notices are ignored without a MOSL call: not JSON, unknown kind, no id', async () => {
-  for (const p of ['nope', JSON.stringify({ id: 'r1', kind: 'orders', iba: 'a', login_key: 'VEINS' }), JSON.stringify({ kind: 'funds', iba: 'a' })]) {
+  for (const p of ['nope', JSON.stringify({ id: 'r1', kind: 'holdings', iba: 'a', login_key: 'VEINS' }), JSON.stringify({ kind: 'funds', iba: 'a' })]) {
     const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: [] } });
     const a = await handleRead(p, d);
     assert.equal(a.ok, false); assert.equal(seen.posts.length, 0); assert.equal(seen.gate.length, 0);
@@ -117,4 +117,11 @@ test('daily login: a session that cannot be saved fails the login (broker-login 
   const a = await handleRead(req('login'), d);
   assert.equal(a.ok, false);
   assert.match(seen.gate[0][1].error, /not saved: save 500/);
+});
+
+test('orders read (0.8.3): order book path, rows passed on without account codes', () => {
+  assert.equal(PATHS.orders, '/rest/book/v5/getorderbook');
+  const o = orders([{ clientid: 'X1', uniqueorderid: 'U1', orderqty: 10, lotsize: 10, symboltoken: 123 }]);
+  assert.equal(o[0].clientid, undefined);
+  assert.equal(o[0].orderqty, 10);
 });
