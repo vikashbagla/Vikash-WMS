@@ -70,6 +70,13 @@ class FyersBroker {
     return { ok: true, gtts: (r.raw.orderBook || []).map(readGtt) };
   }
 
+  /** Net positions for one account (Rulebook R13, read on request — lib/reads.js). */
+  async positions(account) {
+    const r = await this._call(account, 'GET', '/api/v3/positions');
+    if (!r.ok) return { ok: false, message: r.message };
+    return { ok: true, netPositions: r.raw.netPositions || [] };
+  }
+
   async orderBook(account) {
     const r = await this._call(account, 'GET', '/api/v3/orders');
     if (!r.ok) return { ok: false, message: r.message };

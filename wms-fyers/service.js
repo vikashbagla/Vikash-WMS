@@ -199,8 +199,12 @@ async function runLive() {
   try { const n = await recoverLive(); log('recovered', { orders: n }); }
   catch (e) { log('recover_failed', { err: e.message }); }
   // the live queue's NOTIFY channel; the claim hands out new-format rows only
-  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new'], probeChannel: 'wms_probe_fyers_live',
-    onNotify: () => drainQueue('notify', Date.now()),
+  // 0.3.0 (23-Dec, Rulebook R13): account reads on request come on channel wms_fyers_read (migration 233, lib/reads.js)
+  const { handleRead } = require('./lib/reads');
+  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new', 'wms_fyers_read'], probeChannel: 'wms_probe_fyers_live',
+    onNotify: (channel, payload) => (channel === 'wms_fyers_read'
+      ? handleRead(payload, { broker, gate, log }).catch((e) => log('read_failed', { err: e.message }))
+      : drainQueue('notify', Date.now())),
     onConnect: () => drainQueue('gap-fill-on-connect'), log });
   // belt and braces: a missed notice waits at most 60 s. 20-Dec: checked on the listen line; the gate only when a row waits
   setInterval(() => { minuteCheck({ listener, broker: 'fyers', drain: drainQueue, log }); }, 60000);

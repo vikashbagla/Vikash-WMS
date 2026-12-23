@@ -39,9 +39,14 @@ function funds(rows) {
   };
 }
 
-/** Positions: one row per contract with a net quantity, as MOSL gives it (unit to confirm at the first live position). */
+/** Positions: one row per contract, as MOSL gives it, plus the R13.3 standard fields (0.9.0, Rulebook v6):
+ *  key = MOSL's contract code (master broker_tokens.mosl.code); unit: MCX in lots (confirmed 23-Dec on the GOLDM order
+ *  book — MOSL's own `lotsize` is grams and is not used); NSE / BSE not yet confirmed (MOSL Plan 4.4) → null.
+ *  The database turns these into master contracts and lots. The older fields stay (the window, wms-broker-order 1.6.0). */
 function positions(rows) {
   return rows.map((r) => ({
+    key: r.symboltoken != null ? String(r.symboltoken) : null, key_type: 'code',
+    qty: num(r.buyquantity) - num(r.sellquantity), unit: String(r.exchange || '').toUpperCase() === 'MCX' ? 'lots' : null,
     exchange: r.exchange || null, symbol: r.symbol || null, code: r.symboltoken != null ? String(r.symboltoken) : null,   // MOSL's contract code (= master broker_tokens.mosl.code); not named *token*, which the scrubber blanks
     product: r.productname || null, expiry: r.expirydate || null,
     buy_qty: num(r.buyquantity), sell_qty: num(r.sellquantity), net_qty: num(r.buyquantity) - num(r.sellquantity),

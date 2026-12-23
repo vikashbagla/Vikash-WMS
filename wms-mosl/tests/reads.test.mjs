@@ -125,3 +125,12 @@ test('orders read (0.8.3): order book path, rows passed on without account codes
   assert.equal(o[0].clientid, undefined);
   assert.equal(o[0].orderqty, 10);
 });
+
+test('positions carry the R13.3 standard fields: MOSL code as key, MCX in lots, NSE unit unknown (0.9.0)', () => {
+  const { positions } = require('../lib/reads.js');
+  const p = positions([{ exchange: 'MCX', symbol: 'GOLDM 05-Jan-2027', symboltoken: 578779, buyquantity: 2, sellquantity: 0 },
+                       { exchange: 'NSEFO', symbol: 'RELIANCE 30-Dec-2026', symboltoken: 111, buyquantity: 0, sellquantity: 1 }]);
+  assert.deepEqual([p[0].key, p[0].key_type, p[0].qty, p[0].unit], ['578779', 'code', 2, 'lots']);
+  assert.deepEqual([p[1].key, p[1].qty, p[1].unit], ['111', -1, null]);
+  assert.equal(p[0].code, '578779', 'older field kept for the live window');
+});
