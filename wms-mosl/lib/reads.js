@@ -13,6 +13,7 @@ const PATHS = {
   funds: '/rest/report/v3/getreportmarginsummary',
   positions: '/rest/book/v4/getposition',
   trades: '/rest/book/v4/gettradebook',
+  orders: '/rest/book/v5/getorderbook',                 // 0.8.3 (23-Dec): today's order book, as MOSL gives it (e.g. its quantity unit)
   login: '/rest/report/v3/getreportmarginsummary',      // the 08:00 daily login (4.5): log in, prove it with one read
 };
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -38,9 +39,14 @@ function funds(rows) {
   };
 }
 
-/** Positions: one row per contract with a net quantity, as MOSL gives it (unit to confirm at the first live position). */
+/** Positions: one row per contract, as MOSL gives it, plus the R13.3 standard fields (0.9.0, Rulebook v6):
+ *  key = MOSL's contract code (master broker_tokens.mosl.code); unit: MCX in lots (confirmed 23-Dec on the GOLDM order
+ *  book — MOSL's own `lotsize` is grams and is not used); NSE / BSE F&O in units (24-Dec); other → null.
+ *  The database turns these into master contracts and lots. The older fields stay (the window, wms-broker-order 1.6.0). */
 function positions(rows) {
   return rows.map((r) => ({
+    key: r.symboltoken != null ? String(r.symboltoken) : null, key_type: 'code',
+    qty: num(r.buyquantity) - num(r.sellquantity), unit: unitOf(r.exchange),
     exchange: r.exchange || null, symbol: r.symbol || null, code: r.symboltoken != null ? String(r.symboltoken) : null,   // MOSL's contract code (= master broker_tokens.mosl.code); not named *token*, which the scrubber blanks
     product: r.productname || null, expiry: r.expirydate || null,
     buy_qty: num(r.buyquantity), sell_qty: num(r.sellquantity), net_qty: num(r.buyquantity) - num(r.sellquantity),
@@ -53,12 +59,29 @@ function positions(rows) {
 /** Trade book: every field MOSL gives except account codes (the import maps them; 3.8). */
 function trades(rows) { return rows.map(clean); }
 
-const SHAPE = { funds, positions, trades, login: () => ({}) };
+/** Order book (0.8.3): every field MOSL gives except account codes. */
+function orders(rows) { return rows.map(clean); }
+
+const SHAPE = { funds, positions, trades, orders, login: () => ({}) };
 
 /**
  * Handle one NOTIFY payload. deps: { session(iba, loginKey) → ctx, post(ctx, path, body), gate: { call(op, args) }, log }.
  * Never throws; always answers the request (ok or error) so the window never waits for nothing.
  */
+/** Unit of MOSL's position quantity: MCX lots (23-Dec, GOLDM order book); NSE / BSE F&O units (0.9.2, 24-Dec, live
+ *  RELIANCE 2-lot order reported as 1000); anything else not confirmed → null (no lots given). */
+function unitOf(ex) {
+  const e = String(ex || '').toUpperCase();
+  return e === 'MCX' ? 'lots' : (e === 'NSEFO' || e === 'BSEFO') ? 'units' : null;
+}
+
+/** MOSL ended the session (e.g. its overnight reset): "Invalid Token" or HTTP 401. */
+function deadSession(r) {
+  if (!r) return false;
+  if (r.http === 401) return true;
+  return /invalid\s*(auth\s*)?token|session\s*(has\s*)?expired/i.test(String((r.json && r.json.message) || r.raw || ''));
+}
+
 async function handleRead(payload, deps) {
   const { session, post, gate, log } = deps;
   let req;
@@ -70,8 +93,16 @@ async function handleRead(payload, deps) {
   let answer;
   try {
     if (!/^[A-Z0-9_]{2,20}$/.test(loginKey)) throw new Error('no MOSL login key for this account');
-    const ctx = await session(iba, loginKey);
-    const r = await post(ctx, PATHS[kind], { clientcode: '' });
+    // 0.9.1 (24-Dec-2026): the 08:00 daily login always logs in afresh, and any other read that MOSL answers
+    // "Invalid Token" logs in again once and retries. A login made after midnight (01:45 nudge, 24-Dec) was ended by
+    // MOSL overnight, but was kept as "today's" — so the 08:00 and 08:05 logins failed on the dead session.
+    let ctx = await session(iba, loginKey, { fresh: kind === 'login' });
+    let r = await post(ctx, PATHS[kind], { clientcode: '' });
+    if (kind !== 'login' && deadSession(r)) {
+      log('read_relogin', { kind });
+      ctx = await session(iba, loginKey, { fresh: true });
+      r = await post(ctx, PATHS[kind], { clientcode: '' });
+    }
     if (!okReply(r && r.json)) throw new Error(`MOSL ${kind}: ${String((r && r.json && r.json.message) || (r && r.raw) || `http ${r && r.http}`).slice(0, 160)}`);
     const rows = rowsOf(r.json);
     let extra = wrap(kind, SHAPE[kind](rows));
@@ -91,6 +122,6 @@ async function handleRead(payload, deps) {
   catch (e) { log('read_post_failed', { kind, err: String((e && e.message) || e) }); }
   return answer;
 }
-function wrap(kind, v) { return kind === 'funds' ? { funds: v } : kind === 'positions' ? { positions: v } : kind === 'trades' ? { trades: v } : {}; }
+function wrap(kind, v) { return kind === 'funds' ? { funds: v } : kind === 'positions' ? { positions: v } : kind === 'trades' ? { trades: v } : kind === 'orders' ? { orders: v } : {}; }
 
-module.exports = { handleRead, funds, positions, trades, PATHS };
+module.exports = { handleRead, funds, positions, trades, orders, PATHS, deadSession };

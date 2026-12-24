@@ -5,6 +5,13 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 0.9.2 (24-Dec-2026, owner OK): MOSL reports NSE / BSE F&O quantities in units (we send lots) — read back ÷ the lot, so
+//   a 2-lot RELIANCE order is 2 lots filled, not 1000 (it was refused at booking and flagged "changed outside"). Restart
+//   recovery uses MOSL's own lot. Positions read: NSE / BSE F&O unit 'units' (MOSL Plan 4.4 answered).
+// 0.9.1 (24-Dec-2026): the 08:00 daily login always logs in afresh; a read answered "Invalid Token" logs in again once
+//   and retries. A login made after midnight was ended by MOSL overnight but kept as today's — 08:00/08:05 failed.
+// 0.9.0 (23-Dec-2026, owner — Rulebook v6 R13): positions answer carries the standard fields (key, key_type, qty, unit).
+// 0.8.3 (23-Dec-2026, owner): read kind `orders` — MOSL's order book on request (first use: MOSL's GOLDM quantity unit).
 // 0.8.2 (23-Dec-2026, owner — MOSL Rollover, MOSL Plan 4.2.4): positions read gives the contract code as `code` (was
 //   `token`, blanked by the scrubber), so wms-broker-order can match each MOSL position to the master.
 // 0.8.1 (23-Dec-2026): MOSL's public contract code `symboltoken` no longer blanked by the scrubber — the trade import
@@ -99,9 +106,9 @@ async function runOrders() {
   let anyCtx = null;
 
   // the day's MOSL session per account (MOSL ends a session between 06:13 and 06:43 IST — T3; R10.4: a new one each day)
-  async function session(account, loginKey) {
+  async function session(account, loginKey, opts = {}) {      // 0.9.1: { fresh: true } = always a new MOSL login
     const have = sessions.get(account);
-    if (have && istDay(Date.parse(have.loggedInAt)) === istDay()) return have;
+    if (have && !opts.fresh && istDay(Date.parse(have.loggedInAt)) === istDay()) return have;
     if (have) mosl.forget(have);
     const ctx = await mosl.login(CFG, loginKey || defaultKey);
     sessions.set(account, ctx); anyCtx = ctx;
@@ -204,7 +211,7 @@ async function runOrders() {
       for (const r of list) {
         const k = await contracts.get(r.broker_symbol);
         if (k) rows.push({ ...r, account_id: account, rule_set: r.chase_rule_set ? bySet.get(`${r.chase_rule_set}#${r.chase_rule_version}`) || null : null,
-          contract: { exchange: k.exchange, segment: k.segment, wireExchange: k.wireExchange, token: k.token, lot_size: 1, tick: k.tick } });
+          contract: { exchange: k.exchange, segment: k.segment, wireExchange: k.wireExchange, token: k.token, lot_size: k.moslLot || 1, tick: k.tick } });   // 0.9.2: MOSL's own lot (= the exchange lot for NSE / BSE; MCX quantities are lots, lot unused)
       }
       await engine.recover(rows, account);
       log('recovered', { account: account.slice(0, 8), orders: rows.length });

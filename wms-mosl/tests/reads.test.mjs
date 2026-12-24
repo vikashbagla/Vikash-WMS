@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { handleRead, PATHS } = require('../lib/reads.js');
+const { handleRead, PATHS, orders } = require('../lib/reads.js');
 
 // MOSL's margin summary as read live on 21-Dec (getreportmarginsummary, Veins), trimmed
 const MARGIN = [
@@ -82,7 +82,7 @@ test('failures are answered (the window never waits for nothing): MOSL error, lo
 });
 
 test('bad notices are ignored without a MOSL call: not JSON, unknown kind, no id', async () => {
-  for (const p of ['nope', JSON.stringify({ id: 'r1', kind: 'orders', iba: 'a', login_key: 'VEINS' }), JSON.stringify({ kind: 'funds', iba: 'a' })]) {
+  for (const p of ['nope', JSON.stringify({ id: 'r1', kind: 'holdings', iba: 'a', login_key: 'VEINS' }), JSON.stringify({ kind: 'funds', iba: 'a' })]) {
     const { d, seen } = deps({ http: 200, json: { status: 'SUCCESS', data: [] } });
     const a = await handleRead(p, d);
     assert.equal(a.ok, false); assert.equal(seen.posts.length, 0); assert.equal(seen.gate.length, 0);
@@ -117,4 +117,60 @@ test('daily login: a session that cannot be saved fails the login (broker-login 
   const a = await handleRead(req('login'), d);
   assert.equal(a.ok, false);
   assert.match(seen.gate[0][1].error, /not saved: save 500/);
+});
+
+test('orders read (0.8.3): order book path, rows passed on without account codes', () => {
+  assert.equal(PATHS.orders, '/rest/book/v5/getorderbook');
+  const o = orders([{ clientid: 'X1', uniqueorderid: 'U1', orderqty: 10, lotsize: 10, symboltoken: 123 }]);
+  assert.equal(o[0].clientid, undefined);
+  assert.equal(o[0].orderqty, 10);
+});
+
+test('positions carry the R13.3 standard fields: MOSL code as key, MCX in lots, NSE F&O in units (0.9.2)', () => {
+  const { positions } = require('../lib/reads.js');
+  const p = positions([{ exchange: 'MCX', symbol: 'GOLDM 05-Jan-2027', symboltoken: 578779, buyquantity: 2, sellquantity: 0 },
+                       { exchange: 'NSEFO', symbol: 'RELIANCE 30-Dec-2026', symboltoken: 111, buyquantity: 0, sellquantity: 500 },
+                       { exchange: 'NSE', symbol: 'RELIANCE', symboltoken: 2885, buyquantity: 5, sellquantity: 0 }]);
+  assert.deepEqual([p[0].key, p[0].key_type, p[0].qty, p[0].unit], ['578779', 'code', 2, 'lots']);
+  assert.deepEqual([p[1].key, p[1].qty, p[1].unit], ['111', -500, 'units']);
+  assert.equal(p[2].unit, null, 'shares: not confirmed, no lots given');
+  assert.equal(p[0].code, '578779', 'older field kept for the live window');
+});
+
+// 0.9.1 (24-Dec-2026): a login made after midnight was ended by MOSL overnight but kept as "today's"; 08:00 / 08:05 failed
+test('daily login always logs in afresh (never reuses a held session)', async () => {
+  const opts = [];
+  const { d } = deps({ http: 200, json: { status: 'SUCCESS', data: MARGIN } },
+    { session: async (iba, key, o) => { opts.push(o); return { authToken: 'tok' }; }, saveSession: async () => ({ ok: true }) });
+  const a = await handleRead(req('login'), d);
+  assert.equal(a.ok, true);
+  assert.deepEqual(opts, [{ fresh: true }]);
+});
+
+test('a read answered "Invalid Token" logs in again once and retries', async () => {
+  const opts = []; let n = 0;
+  const { d, seen } = deps((path) => (++n === 1 ? { http: 200, json: { status: 'ERROR', message: 'Invalid Token' } } : { http: 200, json: { status: 'SUCCESS', data: [] } }),
+    { session: async (iba, key, o) => { opts.push(o); return { ctx: n }; } });
+  const a = await handleRead(req('trades'), d);
+  assert.equal(a.ok, true);
+  assert.deepEqual(opts, [{ fresh: false }, { fresh: true }]);
+  assert.equal(seen.posts.length, 2);
+  assert.ok(seen.logs.some(([ev]) => ev === 'read_relogin'));
+});
+
+test('still "Invalid Token" after the fresh login → answered as an error (no loop)', async () => {
+  const { d, seen } = deps({ http: 200, json: { status: 'ERROR', message: 'Invalid Token' } });
+  const a = await handleRead(req('funds'), d);
+  assert.equal(a.ok, false);
+  assert.equal(seen.posts.length, 2, 'one retry only');
+  assert.match(seen.gate[0][1].error, /Invalid Token/);
+});
+
+test('deadSession: Invalid Token / 401 / expired session yes; other MOSL errors no', async () => {
+  const { deadSession } = require('../lib/reads.js');
+  assert.equal(deadSession({ http: 200, json: { message: 'Invalid Token' } }), true);
+  assert.equal(deadSession({ http: 401, json: null }), true);
+  assert.equal(deadSession({ http: 200, json: { message: 'Session expired' } }), true);
+  assert.equal(deadSession({ http: 200, json: { message: 'NO RECORDS FOUND' } }), false);
+  assert.equal(deadSession({ http: 500, raw: 'Bad gateway' }), false);
 });
