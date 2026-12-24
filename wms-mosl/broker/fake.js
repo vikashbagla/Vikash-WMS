@@ -5,7 +5,7 @@
 // Order messages carry MOSL's own status words (Confirm, Traded, Cancel, Rejected …), as broker/mosl.js
 // passes them on, so the status mapping is tested too.
 // Behaviours a test can switch on: refuse, unclear reply, part fills, frozen order, refused price change,
-// feed dead, outside change, fill before the reply.
+// feed dead, outside change, fill before the reply, NSE / BSE F&O reported in units (b.reportUnits = the lot).
 
 'use strict';
 
@@ -102,7 +102,8 @@ class FakeMosl {
 
   async orderBook(account) {
     this._rec('orderBook', account, {});
-    return { ok: true, orders: [...this.orders.values()].filter((o) => o.account === account).map((o) => ({ ...o })) };
+    const u = this.b.reportUnits || 1;
+    return { ok: true, orders: [...this.orders.values()].filter((o) => o.account === account).map((o) => ({ ...o, qty: o.qty * u, filledQty: o.filledQty * u })) };
   }
 
   /** Called by the test harness every clock step: triggers and fills from the quotes. */
@@ -143,7 +144,8 @@ class FakeMosl {
 
   _emit(o) {
     if (this.b.feedDead) return;
-    const msg = { id: o.id, tag: o.tag, status: o.status, qty: o.qty, filledQty: o.filledQty, avgPrice: o.avgPrice,
+    const u = this.b.reportUnits || 1;                  // 0.9.2: real MOSL reports NSE / BSE F&O in units (lots × lot)
+    const msg = { id: o.id, tag: o.tag, status: o.status, qty: o.qty * u, filledQty: o.filledQty * u, avgPrice: o.avgPrice,
       limitPrice: o.limitPrice, stopPrice: o.stopPrice, symbol: o.symbol, side: o.side, type: o.type, source: 'feed' };
     this.pendingEmits = this.pendingEmits || [];
     this.pendingEmits.push([o.account, msg]);

@@ -531,8 +531,9 @@ class Engine {
     if (u.limitPrice != null && o.limit != null && !near(u.limitPrice, o.limit) && !this._recentChange(o, u.limitPrice)) diff.limit = Number(u.limitPrice);
     if (o.ftype === T.TYPE.STOP_LIMIT && o.trigger != null && Number(o.trigger) > 0 && Number(u.stopPrice || 0) > 0
         && !near(u.stopPrice, o.trigger) && !o.trigChanges.some((c) => near(c, u.stopPrice))) diff.trigger = Number(u.stopPrice);
-    const qNow = T.brokerQty(Number(o.lots), o.row.contract);
-    if (Number(u.qty) > 0 && !near(u.qty, qNow) && !o.qtyChanges.some((c) => near(c, u.qty))) diff.lots = this._toLots(o, Number(u.qty));
+    // 0.9.2: compared in lots — MOSL reports NSE / BSE F&O in units, we send lots (translate-mosl lotsFromBroker)
+    const uLots = this._toLots(o, Number(u.qty));
+    if (Number(u.qty) > 0 && !near(uLots, Number(o.lots)) && !o.qtyChanges.some((c) => near(T.lotsFromWire(c, o.row.contract), uLots))) diff.lots = uLots;
     if (!Object.keys(diff).length) return;
     if (diff.limit != null) o.limit = diff.limit;
     if (diff.trigger != null) o.trigger = diff.trigger;

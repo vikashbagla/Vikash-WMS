@@ -34,9 +34,18 @@ function brokerQty(lots, contract) {
   return contract.segment === 'EQ' ? lots * (contract.lot_size || 1) : lots;
 }
 
-/** MOSL quantity → lots (inverse of brokerQty). The units of MOSL's own quantity fields in order / trade
- *  messages are confirmed in test T5 (1 lot so far, so lots = units); the adapter passes them through as sent. */
+/** What MOSL REPORTS (order book, order feed, trades: orderqty / qtytradedtoday / tradeqty) → lots.
+ *  0.9.2 (24-Dec-2026, live RELIANCE Jan 2-lot order): MOSL takes `quantityinlot` in lots but reports NSE / BSE F&O
+ *  quantities in UNITS (1000 = 2 × 500); MCX is reported in lots (GOLDM 1, GOLDPETAL 1); equity in shares. */
+function reportedInUnits(contract) {
+  return contract.segment === 'EQ' || ((contract.exchange === 'NSE' || contract.exchange === 'BSE') && contract.segment === 'FNO');
+}
 function lotsFromBroker(qty, contract) {
+  return reportedInUnits(contract) ? Number(qty) / (contract.lot_size || 1) : Number(qty);
+}
+
+/** What WE SENT in `quantityinlot` (brokerQty) → lots: lots for F&O and MCX, shares for equity. */
+function lotsFromWire(qty, contract) {
   return contract.segment === 'EQ' ? Number(qty) / (contract.lot_size || 1) : Number(qty);
 }
 
@@ -176,5 +185,5 @@ function codeOf(errorcode, message) {
   return 'REFUSED';
 }
 
-module.exports = { TYPE, RefuseBeforeSend, sideOf, brokerQty, lotsFromBroker, checkPrice, limitBeyondTrigger, clean,
+module.exports = { TYPE, RefuseBeforeSend, sideOf, brokerQty, lotsFromBroker, lotsFromWire, reportedInUnits, checkPrice, limitBeyondTrigger, clean,
   placeBody, modifyBody, placeWire, modifyWire, cancelWire, wireType, statusOf, codeOf };

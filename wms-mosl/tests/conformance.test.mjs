@@ -1129,3 +1129,25 @@ test('C79 a message carrying MOSL\'s wrong dates → matched by tag, the fill re
   assert.ok(Math.abs(r.t - h.clock.now()) < 1000, 'time is the service clock, not MOSL\'s date');
   assert.ok(!JSON.stringify(r).includes('1980'));
 });
+
+// 0.9.2 (24-Dec-2026, live): MOSL reports NSE / BSE F&O quantities in UNITS — a 2-lot RELIANCE order came back as 1000
+test('0.9.2 NSE F&O: MOSL reports units (2 lots × 1000 = 2000) → 2 lots filled, not "changed outside"', async () => {
+  const h = setup();
+  h.broker.b.reportUnits = INDIANB.lot_size;
+  h.broker.b.fillBeforeReply = 612.35;
+  const row = makeRow({ order_kind: 'LIMIT', rule_set: null, broker_symbol: 'NSEFO:61234', contract: INDIANB, payload: { side: 'BUY', lots: 2, price: 612.35 } });
+  h.engine.handle(row); await h.advance(500);
+  assert.equal(h.calls('place')[0].wire.quantityinlot, 2, 'sent in lots');
+  assert.equal(h.statusOf(row.id), 'FILLED');
+  assert.ok(h.reports.some((r) => r.status === 'FILLED' && r.filled_lots === 2), 'filled 2 lots');
+  assert.ok(!h.reports.some((r) => r.changed_outside), 'no "changed outside"');
+  assert.ok(!h.alerts.some((a) => /CHANGED_OUTSIDE/.test(String(a.code || a.kind || JSON.stringify(a)))), 'no 🔴');
+});
+
+test('0.9.2 lots from MOSL: NSE / BSE F&O ÷ lot; MCX as given; equity ÷ lot; what we sent stays lots', () => {
+  assert.equal(T.lotsFromBroker(1000, { exchange: 'NSE', segment: 'FNO', lot_size: 500 }), 2);
+  assert.equal(T.lotsFromBroker(150, { exchange: 'BSE', segment: 'FNO', lot_size: 75 }), 2);
+  assert.equal(T.lotsFromBroker(1, { exchange: 'MCX', segment: 'COMM', lot_size: 10 }), 1, 'GOLDM 1 = 1 lot');
+  assert.equal(T.lotsFromBroker(10, { exchange: 'NSE', segment: 'EQ', lot_size: 1 }), 10);
+  assert.equal(T.lotsFromWire(2, { exchange: 'NSE', segment: 'FNO', lot_size: 500 }), 2);
+});

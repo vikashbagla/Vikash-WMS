@@ -41,12 +41,12 @@ function funds(rows) {
 
 /** Positions: one row per contract, as MOSL gives it, plus the R13.3 standard fields (0.9.0, Rulebook v6):
  *  key = MOSL's contract code (master broker_tokens.mosl.code); unit: MCX in lots (confirmed 23-Dec on the GOLDM order
- *  book — MOSL's own `lotsize` is grams and is not used); NSE / BSE not yet confirmed (MOSL Plan 4.4) → null.
+ *  book — MOSL's own `lotsize` is grams and is not used); NSE / BSE F&O in units (24-Dec); other → null.
  *  The database turns these into master contracts and lots. The older fields stay (the window, wms-broker-order 1.6.0). */
 function positions(rows) {
   return rows.map((r) => ({
     key: r.symboltoken != null ? String(r.symboltoken) : null, key_type: 'code',
-    qty: num(r.buyquantity) - num(r.sellquantity), unit: String(r.exchange || '').toUpperCase() === 'MCX' ? 'lots' : null,
+    qty: num(r.buyquantity) - num(r.sellquantity), unit: unitOf(r.exchange),
     exchange: r.exchange || null, symbol: r.symbol || null, code: r.symboltoken != null ? String(r.symboltoken) : null,   // MOSL's contract code (= master broker_tokens.mosl.code); not named *token*, which the scrubber blanks
     product: r.productname || null, expiry: r.expirydate || null,
     buy_qty: num(r.buyquantity), sell_qty: num(r.sellquantity), net_qty: num(r.buyquantity) - num(r.sellquantity),
@@ -68,6 +68,13 @@ const SHAPE = { funds, positions, trades, orders, login: () => ({}) };
  * Handle one NOTIFY payload. deps: { session(iba, loginKey) → ctx, post(ctx, path, body), gate: { call(op, args) }, log }.
  * Never throws; always answers the request (ok or error) so the window never waits for nothing.
  */
+/** Unit of MOSL's position quantity: MCX lots (23-Dec, GOLDM order book); NSE / BSE F&O units (0.9.2, 24-Dec, live
+ *  RELIANCE 2-lot order reported as 1000); anything else not confirmed → null (no lots given). */
+function unitOf(ex) {
+  const e = String(ex || '').toUpperCase();
+  return e === 'MCX' ? 'lots' : (e === 'NSEFO' || e === 'BSEFO') ? 'units' : null;
+}
+
 /** MOSL ended the session (e.g. its overnight reset): "Invalid Token" or HTTP 401. */
 function deadSession(r) {
   if (!r) return false;
