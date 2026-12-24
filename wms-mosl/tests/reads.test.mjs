@@ -134,3 +134,41 @@ test('positions carry the R13.3 standard fields: MOSL code as key, MCX in lots, 
   assert.deepEqual([p[1].key, p[1].qty, p[1].unit], ['111', -1, null]);
   assert.equal(p[0].code, '578779', 'older field kept for the live window');
 });
+
+// 0.9.1 (24-Dec-2026): a login made after midnight was ended by MOSL overnight but kept as "today's"; 08:00 / 08:05 failed
+test('daily login always logs in afresh (never reuses a held session)', async () => {
+  const opts = [];
+  const { d } = deps({ http: 200, json: { status: 'SUCCESS', data: MARGIN } },
+    { session: async (iba, key, o) => { opts.push(o); return { authToken: 'tok' }; }, saveSession: async () => ({ ok: true }) });
+  const a = await handleRead(req('login'), d);
+  assert.equal(a.ok, true);
+  assert.deepEqual(opts, [{ fresh: true }]);
+});
+
+test('a read answered "Invalid Token" logs in again once and retries', async () => {
+  const opts = []; let n = 0;
+  const { d, seen } = deps((path) => (++n === 1 ? { http: 200, json: { status: 'ERROR', message: 'Invalid Token' } } : { http: 200, json: { status: 'SUCCESS', data: [] } }),
+    { session: async (iba, key, o) => { opts.push(o); return { ctx: n }; } });
+  const a = await handleRead(req('trades'), d);
+  assert.equal(a.ok, true);
+  assert.deepEqual(opts, [{ fresh: false }, { fresh: true }]);
+  assert.equal(seen.posts.length, 2);
+  assert.ok(seen.logs.some(([ev]) => ev === 'read_relogin'));
+});
+
+test('still "Invalid Token" after the fresh login → answered as an error (no loop)', async () => {
+  const { d, seen } = deps({ http: 200, json: { status: 'ERROR', message: 'Invalid Token' } });
+  const a = await handleRead(req('funds'), d);
+  assert.equal(a.ok, false);
+  assert.equal(seen.posts.length, 2, 'one retry only');
+  assert.match(seen.gate[0][1].error, /Invalid Token/);
+});
+
+test('deadSession: Invalid Token / 401 / expired session yes; other MOSL errors no', async () => {
+  const { deadSession } = require('../lib/reads.js');
+  assert.equal(deadSession({ http: 200, json: { message: 'Invalid Token' } }), true);
+  assert.equal(deadSession({ http: 401, json: null }), true);
+  assert.equal(deadSession({ http: 200, json: { message: 'Session expired' } }), true);
+  assert.equal(deadSession({ http: 200, json: { message: 'NO RECORDS FOUND' } }), false);
+  assert.equal(deadSession({ http: 500, raw: 'Bad gateway' }), false);
+});

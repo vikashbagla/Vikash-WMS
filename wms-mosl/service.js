@@ -5,6 +5,8 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 0.9.1 (24-Dec-2026): the 08:00 daily login always logs in afresh; a read answered "Invalid Token" logs in again once
+//   and retries. A login made after midnight was ended by MOSL overnight but kept as today's — 08:00/08:05 failed.
 // 0.9.0 (23-Dec-2026, owner — Rulebook v6 R13): positions answer carries the standard fields (key, key_type, qty, unit).
 // 0.8.3 (23-Dec-2026, owner): read kind `orders` — MOSL's order book on request (first use: MOSL's GOLDM quantity unit).
 // 0.8.2 (23-Dec-2026, owner — MOSL Rollover, MOSL Plan 4.2.4): positions read gives the contract code as `code` (was
@@ -101,9 +103,9 @@ async function runOrders() {
   let anyCtx = null;
 
   // the day's MOSL session per account (MOSL ends a session between 06:13 and 06:43 IST — T3; R10.4: a new one each day)
-  async function session(account, loginKey) {
+  async function session(account, loginKey, opts = {}) {      // 0.9.1: { fresh: true } = always a new MOSL login
     const have = sessions.get(account);
-    if (have && istDay(Date.parse(have.loggedInAt)) === istDay()) return have;
+    if (have && !opts.fresh && istDay(Date.parse(have.loggedInAt)) === istDay()) return have;
     if (have) mosl.forget(have);
     const ctx = await mosl.login(CFG, loginKey || defaultKey);
     sessions.set(account, ctx); anyCtx = ctx;
