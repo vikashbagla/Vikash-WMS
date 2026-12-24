@@ -1667,15 +1667,34 @@
     var ist = new Date(Date.now() + 330 * 60000);
     var startUtc = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60000).toISOString();
     try {
-      var cmds = await fetch(window.SUPABASE_URL + '/rest/v1/wms_live_commands?select=id,created_at,status,broker_status,filled_qty,avg_fill_price,error_message,payload,action,order_kind,broker_symbol,validity' +
+      var cmds = await fetch(window.SUPABASE_URL + '/rest/v1/wms_live_commands?select=id,created_at,status,broker_status,filled_qty,avg_fill_price,error_message,payload,action,order_kind,broker_symbol,validity,security_id,security_master' +
         // both formats (18-Dec-2026, Build Plan 4.2): old rows carry _manual_meta, new-format rows _meta (cancel rows of a roll left out)
         // + overnight (CARRY) orders from earlier days that are still working (21-Dec), so they stay in view until they end
-        '&signal_source=eq.manual&and=' + encodeURIComponent('(or(payload->_manual_meta->>placed_via.in.(broker_order_modal,broker_order_rollover),payload->_meta->>placed_via.in.(broker_order_modal,broker_order_rollover)),' +
+        // 24-Dec: cancel requests are not orders — never listed (the order they cancel shows CANCELLED); a window cancel
+        // row of 22-Dec stayed "placed" and showed every day as "BUY undefined lots"
+        '&signal_source=eq.manual&and=' + encodeURIComponent('(or(action.is.null,action.neq.cancel),or(payload->_manual_meta->>placed_via.in.(broker_order_modal,broker_order_rollover),payload->_meta->>placed_via.in.(broker_order_modal,broker_order_rollover)),' +
           'or(created_at.gte."' + startUtc + '",and(validity.eq.CARRY,status.in.(pending,claimed,placed))))') + '&order=created_at.desc&limit=100',
         { headers: wmsHeaders() }).then(function (x) { return x.json(); });
       if (!Array.isArray(cmds)) throw new Error((cmds && cmds.message) || 'could not read');
-      var lines = cmds.length ? await fetch(window.SUPABASE_URL + '/rest/v1/at2_trade?select=entry_command_id,trader_id,status,qty_lots,entry_price&entry_command_id=in.(' +
+      var lines = cmds.length ? await fetch(window.SUPABASE_URL + '/rest/v1/at2_trade?select=entry_command_id,trader_id,investor_id,broker_id,status,qty_lots,entry_price&entry_command_id=in.(' +
         cmds.map(function (c) { return c.id; }).join(',') + ')', { headers: wmsHeaders() }).then(function (x) { return x.json(); }) : [];
+      // 24-Dec (owner): the contract by its master name for every broker ("RELIANCE 25 Jan 27 FUT", never MOSL's
+      // "NSEFO:55121"); the broker symbol only when the master has no name
+      var secName = {};
+      var nfoIds = cmds.filter(function (c) { return c.security_id && c.security_master === 'securities_nfo'; }).map(function (c) { return c.security_id; });
+      var eqIds = cmds.filter(function (c) { return c.security_id && c.security_master === 'securities_db'; }).map(function (c) { return c.security_id; });
+      try {
+        if (nfoIds.length) (await fetch(window.SUPABASE_URL + '/rest/v1/securities_nfo?select=id,instrument_name,symbol&id=in.(' + Array.from(new Set(nfoIds)).join(',') + ')',
+          { headers: wmsHeaders() }).then(function (x) { return x.json(); })).forEach(function (r) { secName[r.id] = r.instrument_name || bareSymbol(r.symbol); });
+        if (eqIds.length) (await fetch(window.SUPABASE_URL + '/rest/v1/securities_db?select=id,symbol&id=in.(' + Array.from(new Set(eqIds)).join(',') + ')',
+          { headers: wmsHeaders() }).then(function (x) { return x.json(); })).forEach(function (r) { secName[r.id] = bareSymbol(r.symbol); });
+      } catch (e) { /* names are a nicety: the broker symbol shows instead */ }
+      // 24-Dec (owner): each line names its whole account — investor › broker — and the trader when it is not the investor
+      var acctName = function (l) {
+        var a = (BOM.accounts || []).find(function (r) { return r.investor_id === l.investor_id && r.broker_id === l.broker_id; });
+        var who = a ? (a.investor_short || a.account) + ' › ' + (a.broker_code === 'FYERS' ? 'Fyers' : a.broker_code) : invName(l.investor_id);
+        return who + (l.trader_id && l.trader_id !== l.investor_id ? ' · for ' + invName(l.trader_id) : '');
+      };
       var working = false, pending = 0;
       box.innerHTML = cmds.length ? cmds.map(function (c) {
         var pl = c.payload || {}, bs = String(c.broker_status || c.status || '').toUpperCase();
@@ -1689,14 +1708,14 @@
         var isRoll = !!meta.roll, sell = nf ? pl.side === 'SELL' : pl.side === -1;
         var qtyTxt = nf ? (pl.lots + (Number(pl.lots) === 1 ? ' lot' : ' lots')) : qtyFmt(pl.qty);
         var kindTxt = nf ? (c.order_kind === 'LIMIT' ? 'limit ' + price2(pl.price) : 'market') : (pl.type === 1 ? 'limit ' + price2(pl.limitPrice) : 'market');
-        return '<div class="bom-ord"><span class="bom-note">' + t + '</span> ' + (isRoll ? '<span class="bom-badge" title="Rollover ' + esc(meta.leg_role === 'roll_exit' ? 'exit' : 'entry') + ' leg">roll</span> ' : '') + '<b class="' + (sell ? 'bom-sell' : 'bom-buy') + '">' + (sell ? 'SELL' : 'BUY') + ' ' + qtyTxt + '</b> ' + esc((nf ? c.broker_symbol : pl.symbol) || '') +
+        return '<div class="bom-ord"><span class="bom-note">' + t + '</span> ' + (isRoll ? '<span class="bom-badge" title="Rollover ' + esc(meta.leg_role === 'roll_exit' ? 'exit' : 'entry') + ' leg">roll</span> ' : '') + '<b class="' + (sell ? 'bom-sell' : 'bom-buy') + '">' + (sell ? 'SELL' : 'BUY') + ' ' + qtyTxt + '</b> ' + esc((nf ? (secName[c.security_id] || c.broker_symbol) : pl.symbol) || '') +
           ' · ' + kindTxt + (c.validity === 'CARRY' ? ' · <b>overnight</b>' : '') +
           ' &nbsp;<span class="bom-st ' + cls + '">' + esc(bs || 'QUEUED') + '</span>' +
           // Cancel (22-Dec): a window order still working at the broker or held overnight; the cancel goes to its first row
           (nf && c.action === 'place' && cls === 'wip' && ['pending', 'claimed', 'placed'].indexOf(c.status) >= 0 ? '<button type="button" class="bom-cxl" data-cxl="' + esc(c.id) + '">Cancel</button>' : '') +
           (c.filled_qty ? ' <span class="bom-note">filled ' + (nf ? c.filled_qty + ' lot' + (c.filled_qty === 1 ? '' : 's') : qtyFmt(c.filled_qty)) + ' @ ' + price2(c.avg_fill_price) + '</span>' : '') +
           (c.error_message ? ' <span class="bom-err">' + esc(String(c.error_message).slice(0, 160)) + '</span>' : '') +
-          '<div class="bom-split">' + mine.map(function (l) { return esc(invName(l.trader_id)) + ' ' + l.qty_lots + ' · ' + esc(l.status); }).join(' &nbsp;|&nbsp; ') + '</div></div>';
+          '<div class="bom-split">' + mine.map(function (l) { return esc(acctName(l)) + ' · ' + l.qty_lots + (Number(l.qty_lots) === 1 ? ' lot' : ' lots') + ' · ' + esc(l.status); }).join(' &nbsp;|&nbsp; ') + '</div></div>';
       }).join('') : '<span class="bom-note">No broker orders from this screen today.</span>';
       wireCancel(box);
       setDone(!cmds.length ? '' : working ? 'wip' : 'ok', pending);
