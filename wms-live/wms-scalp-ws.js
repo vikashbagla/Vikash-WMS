@@ -19,8 +19,9 @@
 //      once; a failed poke is retried once (3.3). The engine's version check stops any double write (3.4).
 //   7. Its own heartbeat (5.2, Q17): scalp_ws_beat() every minute; wms-scalp `driver_check` raises A19.
 //   8. Broker back (Scalp Open Items 3.5, 16-Dec-2026, mig 209): every minute reads the order service's health
-//      (scalp_ws_broker()); one `broker_back` poke when wms-fyers goes from down to up, and one after this
-//      driver's own start if any live rung is marked "broker down". Never on a timer (decideBrokerBack).
+//      (scalp_ws_broker()); per order service — each book's own account's service (migration 235): one `broker_back`
+//      poke for that service's books when it goes from down to up, and one after this driver's own start for books
+//      with a rung marked "broker down". Never on a timer (decideBrokerBack → decideBrokerBackPerService).
 // ============================================================================
 
 import 'dotenv/config';

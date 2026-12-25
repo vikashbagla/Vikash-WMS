@@ -183,6 +183,7 @@ export function decideOldPaperPoke(st, oldPrice, inHours) {
  *  Never on a timer — a broker still failing is not retried every minute. `mem` = { wasDown, startupPending }. */
 export const BROKER_STALE_S = 180;
 export function decideBrokerBack(mem, cur) {
+  if (cur && Array.isArray(cur.books)) return decideBrokerBackPerService(mem, cur);
   if (!cur || cur.status == null) return { poke: false, set: {} };
   const stale = !(Number(cur.stale_s) < BROKER_STALE_S);
   const down = cur.status === 'down' || stale;
@@ -196,4 +197,44 @@ export function decideBrokerBack(mem, cur) {
   if (mem.startupPending) return marked.length ? { poke: true, why: 'start-marked', book_ids: marked, set: { startupPending: false } }
                                                : { poke: false, set: { startupPending: false } };
   return { poke: false, set: {} };
+}
+
+/** "Broker back" per order service (Scalp on Any Broker Plan v1, phase 3; migration 235). `cur.books` = one entry per
+ *  enabled live book: its account's own service (`service`, e.g. wms-fyers / wms-mosl), that service's health
+ *  (`up`, `status`, `stale_s`, `found`) and whether the book has a rung marked "broker down" (`down`).
+ *  The same rules as above, kept PER SERVICE — a service is DOWN when its row says 'down', is 3 min old or is missing;
+ *  UP when fresh and connected; 'starting' is neither (a routine restart is not an outage):
+ *    1. a service goes down → up: once, for every live book on THAT service only;
+ *    2. the driver's own start: once per service, when that service is first seen up, only for its books with
+ *       "broker down" rungs (a service still down at the start is covered by rule 1 when it comes back).
+ *  Never on a timer. `mem` = { services: { [service]: { wasDown, started } }, startupPending }. */
+export function decideBrokerBackPerService(mem, cur) {
+  const prev = (mem && mem.services) || {};
+  const svcs = {};
+  for (const k of Object.keys(prev)) svcs[k] = { ...prev[k] };
+  const groups = new Map();
+  for (const b of cur.books) {
+    if (!b || !b.book_id) continue;
+    const s = b.service || 'unknown';
+    if (!groups.has(s)) groups.set(s, { anyDown: false, allUp: true, books: [], marked: [] });
+    const g = groups.get(s);
+    const stale = !(Number(b.stale_s) < BROKER_STALE_S);
+    const isDown = b.found === false || b.status === 'down' || stale;
+    const isUp = b.up === true && !stale;
+    if (isDown) g.anyDown = true;
+    if (!isUp) g.allUp = false;
+    g.books.push(b.book_id);
+    if (b.down) g.marked.push(b.book_id);
+  }
+  const ids = new Set(), why = [];
+  for (const [s, g] of groups) {
+    const m = svcs[s] || { wasDown: false, started: false };
+    if (g.anyDown) { svcs[s] = { ...m, wasDown: true }; continue; }
+    if (!g.allUp) { svcs[s] = m; continue; }                        // 'starting' — neither down nor up
+    if (m.wasDown) { g.books.forEach((id) => ids.add(id)); why.push(`${s} back`); svcs[s] = { wasDown: false, started: true }; continue; }
+    if (!m.started && g.marked.length) { g.marked.forEach((id) => ids.add(id)); why.push(`start-marked ${s}`); }
+    svcs[s] = { wasDown: false, started: true };
+  }
+  const set = { services: svcs, startupPending: false };
+  return ids.size ? { poke: true, why: why.join(', '), book_ids: [...ids].sort(), set } : { poke: false, set };
 }

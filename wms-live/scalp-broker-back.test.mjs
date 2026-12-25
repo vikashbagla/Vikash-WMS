@@ -44,5 +44,43 @@ T('a broker still failing after the poke is not retried every minute', () => {
 });
 T('no health row -> nothing', () => { eq(decideBrokerBack({}, { status: null }).poke, false); eq(decideBrokerBack({}, null).poke, false); });
 
+// ── per service (migration 235: cur.books) ──
+const bk = (id, service, o = {}) => ({ book_id: id, service, up: true, status: 'subscribed', stale_s: 20, found: true, down: false, ...o });
+const curB = (books) => ({ status: 'subscribed', stale_s: 20, live_books: books.map((b) => b.book_id), down_books: [], books });
+const F = (id, o) => bk(id, 'wms-fyers', o), M = (id, o) => bk(id, 'wms-mosl', o);
+T('per service: steady, nothing marked -> no poke', () => { const mem = {}; run(mem, curB([F('g'), M('m')])); eq(run(mem, curB([F('g'), M('m')])).poke, false); });
+T('per service: MOSL down -> up pokes only the MOSL books', () => {
+  const mem = {}; run(mem, curB([F('g'), F('r'), M('m')]));
+  eq(run(mem, curB([F('g'), F('r'), M('m', { up: false, status: 'down' })])).poke, false);
+  const d = run(mem, curB([F('g'), F('r'), M('m')])); eq([d.poke, d.book_ids], [true, ['m']]);
+  eq(run(mem, curB([F('g'), F('r'), M('m')])).poke, false, 'no repeat');
+});
+T('per service: Fyers stale -> fresh pokes only the Fyers books', () => {
+  const mem = {}; run(mem, curB([F('g'), M('m')])); run(mem, curB([F('g', { stale_s: 400, up: false }), M('m')]));
+  eq(run(mem, curB([F('g'), M('m')])).book_ids, ['g']);
+});
+T('per service: a missing heartbeat counts as down', () => {
+  const mem = {}; run(mem, curB([M('m')])); run(mem, curB([M('m', { found: false, up: false, status: null, stale_s: null })]));
+  eq(run(mem, curB([M('m')])).book_ids, ['m']);
+});
+T('per service: starting alone is not an outage', () => {
+  const mem = {}; run(mem, curB([M('m')])); run(mem, curB([M('m', { up: false, status: 'starting' })])); eq(run(mem, curB([M('m')])).poke, false);
+});
+T('per service: driver start pokes only marked books, per service, once', () => {
+  const mem = { startupPending: true };
+  const d = run(mem, curB([F('g', { down: true }), F('r'), M('m', { down: true })])); eq([d.poke, d.book_ids], [true, ['g', 'm']]);
+  eq(run(mem, curB([F('g', { down: true }), M('m', { down: true })])).poke, false, 'never again on a timer');
+});
+T('per service: a service down at the driver start -> its marked books wait for the down -> up poke', () => {
+  const mem = { startupPending: true };
+  const d = run(mem, curB([F('g'), M('m', { down: true, up: false, status: 'down' })])); eq(d.poke, false);
+  eq(run(mem, curB([F('g'), M('m', { down: true })])).book_ids, ['m']);
+});
+T('per service: both services back at once -> one poke for all', () => {
+  const mem = {}; run(mem, curB([F('g', { up: false, status: 'down' }), M('m', { up: false, status: 'down' })]));
+  eq(run(mem, curB([F('g'), M('m')])).book_ids, ['g', 'm']);
+});
+T('per service: no live books -> nothing', () => { eq(decideBrokerBack({}, curB([])).poke, false); });
+
 console.log('\n  Passed: ' + pass + '\n  Failed: ' + fail);
 if (fail) process.exit(1);
