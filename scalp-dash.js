@@ -254,10 +254,20 @@ function sdRenderStatus() {
     chips.push('<span class="sd-chip" title="wms-scalp health check"><i class="sd-dot ' + (ev && ev !== 'unreachable' ? 'g' : (ev ? 'r' : 'o')) + '"></i>Engine ' + sdEsc(ev || '…') + '</span>');
     var drv = ageDot(hb(2), 2, 5);
     chips.push('<span class="sd-chip" title="Scalp driver (wms-scalp-ws) heartbeat age — green under 2 min, amber 2–5, red over 5"><i class="sd-dot ' + drv.cls + '"></i>Driver ' + drv.txt + '</span>');
-    var svc = hb(3); var sv = ageDot(svc, 3, 10);
+    // Each book's own order service (Scalp on Any Broker Plan v1, phase 4; migration 236): one dot for all of them —
+    // the worst — and each service's state in the tooltip. A book without an account counts as the Fyers service.
     var resting = (d.rungs || []).filter(function (r) { return ScalpCalc.tpState(r) === 'green'; }).length;
-    if (svc && svc.ws_status !== 'subscribed') sv.cls = 'r';
-    chips.push('<span class="sd-chip" title="Fyers order service (wms-fyers): ' + sdEsc(svc ? svc.ws_status : 'no heartbeat') + ', last beat ' + sv.txt + ' ago"><i class="sd-dot ' + sv.cls + '"></i>Orders · ' + resting + ' resting</span>');
+    var svcNames = []; (d.books || []).forEach(function (b) { var s = (b.account && b.account.service) || 'wms-fyers'; if (svcNames.indexOf(s) < 0) svcNames.push(s); });
+    if (!svcNames.length) svcNames.push('wms-fyers');
+    var rank = { g: 0, a: 1, o: 1, r: 2 }, worst = 'g', tips = [];
+    svcNames.forEach(function (name) {
+        var h = (d.heartbeats || []).filter(function (x) { return x.service === name; })[0] || (name === 'wms-fyers' ? hb(3) : null);
+        var a = ageDot(h, 3, 10);
+        if (h && h.ws_status !== 'subscribed' && h.ws_status !== 'streaming') a.cls = 'r';
+        if (rank[a.cls] > rank[worst]) worst = a.cls;
+        tips.push(name + ': ' + (h ? h.ws_status : 'no heartbeat') + ', last beat ' + a.txt + ' ago');
+    });
+    chips.push('<span class="sd-chip" title="Order service' + (svcNames.length > 1 ? 's' : '') + ' of the books shown — ' + sdEsc(tips.join(' · ')) + '"><i class="sd-dot ' + worst + '"></i>Orders · ' + resting + ' resting</span>');
     chips.push('<span class="sd-chip" title="Shown only — switched on the Health page"><i class="sd-dot ' + (d.kill_switch ? 'r' : 'g') + '"></i>Kill switch ' + (d.kill_switch ? 'ON' : 'off') + '</span>');
     var mk = {};
     (d.books || []).forEach(function (b) { if (b.contract) mk[b.contract.exchange || sdExch(b.contract.symbol)] = mk[b.contract.exchange || sdExch(b.contract.symbol)] || !!b.contract.market_open; });
@@ -1220,7 +1230,7 @@ function sdRenderOrders() {
         + (rows.length ? rows.map(function (o) {
             var p = o.payload || {}; var kind = o.action === 'cancel' ? 'Cancel' : (o.order_kind === 'MARKET' ? 'Entry / exit (market)' : (o.validity === 'CARRY' ? 'Take-profit' : (o.order_kind || o.action)));
             var t = (o.filled_at && o.created_at) ? sdDur((new Date(o.filled_at) - new Date(o.created_at)) / 1000) : '-';
-            return '<tr><td>' + sdDT(o.created_at) + '</td><td>' + sdEsc(o.strategy_name) + '</td><td>' + sdEsc(kind) + (o.changed_outside ? ' <span class="sd-amber" title="changed in the Fyers app">✎</span>' : '') + '</td>'
+            return '<tr><td>' + sdDT(o.created_at) + '</td><td>' + sdEsc(o.strategy_name) + '</td><td>' + sdEsc(kind) + (o.changed_outside ? ' <span class="sd-amber" title="changed in the broker\'s own app">✎</span>' : '') + '</td>'
                 + '<td>' + sdEsc(p.side || '') + '</td><td class="r">' + (p.lots || '') + '</td><td>' + sdEsc(o.broker_status || o.status) + '</td>'
                 + '<td>' + sdDT(o.placed_at) + '</td><td>' + sdDT(o.filled_at) + '</td><td class="r">' + (o.avg_fill_price ? sdPx(o.avg_fill_price, String(o.strategy_name).indexOf('reliance') >= 0 ? 'NSE' : 'MCX') : '-') + '</td>'
                 + '<td class="r">' + t + '</td><td class="sd-wrap">' + sdEsc(o.error_message || '') + '</td></tr>';
