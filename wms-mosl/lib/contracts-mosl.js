@@ -28,7 +28,10 @@ class MoslContracts {
         const r = await this.post(await this.ctx(), '/rest/report/v3/getscripsbyexchangename', { clientcode: '', exchangename: name }, 120000);
         const rows = (r.json && Array.isArray(r.json.data)) ? r.json.data : [];
         if (!rows.length) throw new Error(`empty list (http ${r.http})`);
-        const map = new Map(rows.map((x) => [Number(x.scripcode), x]));
+        // 0.9.3: only the fields get() uses are kept (the NSE F&O list is ~87,000 rows of ~25 fields each)
+        const map = new Map(rows.map((x) => [Number(x.scripcode), {
+          scripcode: x.scripcode, ticksize: x.ticksize, marketlot: x.marketlot, lowercircuitprice: x.lowercircuitprice,
+          uppercircuitprice: x.uppercircuitprice, maxqtyperorder: x.maxqtyperorder, scripname: x.scripname, scripshortname: x.scripshortname }]));
         this.lists.set(name, { day, map });
         return map;
       } catch (e) {
@@ -38,6 +41,16 @@ class MoslContracts {
     })();
     this.loading.set(name, p);
     return p;
+  }
+
+  /** 0.9.3 (24-Dec finding: the day's first NSE order waited 7–8 s while the NSE F&O list downloaded): load the lists
+   *  in the background as soon as a MOSL session exists, so no order waits for a download. An order arriving mid-load
+   *  waits for that same load (never a second download). */
+  warm(names = ['MCX', 'NSEFO']) {
+    for (const n of names) {
+      const t0 = Date.now();
+      this._list(n).then((m) => this.log('contract_list_ready', { list: n, rows: m.size, ms: Date.now() - t0 })).catch(() => {});
+    }
   }
 
   /** { token, tick, moslLot, band, maxQty, wireExchange, exchange, segment, name } or null (then refused before sending). */
