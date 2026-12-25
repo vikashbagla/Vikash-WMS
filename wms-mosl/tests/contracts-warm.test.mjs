@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { MoslContracts } = require('../lib/contracts-mosl.js');
+const { MoslContracts, startWarmDue } = require('../lib/contracts-mosl.js');
 
 function fake() {
   const calls = [];
@@ -37,4 +37,22 @@ test('only the fields used are kept in memory', async () => {
   assert.deepEqual(Object.keys(row).sort(), ['lowercircuitprice', 'marketlot', 'maxqtyperorder', 'scripcode', 'scripname', 'scripshortname', 'ticksize', 'uppercircuitprice']);
   const k = await c.get('NSEFO:38620');
   assert.deepEqual(k.band, { low: 6400, high: 7800 }); assert.equal(k.maxQty, 1800); assert.equal(k.tick, 0.1);
+});
+
+test('0.9.4: a start loads the lists only between 08:00 and 23:55 IST', () => {
+  const ist = (hm) => Date.parse(`2026-12-28T${hm}:00+05:30`);
+  assert.equal(startWarmDue(ist('07:59')), false, 'before the daily login');
+  assert.equal(startWarmDue(ist('08:00')), true);
+  assert.equal(startWarmDue(ist('14:30')), true, 'daytime restart');
+  assert.equal(startWarmDue(ist('23:54')), true);
+  assert.equal(startWarmDue(ist('23:55')), false, 'late night');
+  assert.equal(startWarmDue(ist('02:00')), false, 'a night login is ended by MOSL before morning');
+});
+
+test('0.9.4: the service warms at start when no session was opened by recovery', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../service.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(!anyCtx && startWarmDue\(\)\) \{\s*try \{ anyCtx = await mosl\.login\(CFG, defaultKey\);[^\n]*contracts\.warm\(\);/);
+  assert.ok(src.indexOf('startWarmDue()') > src.indexOf("log('recover_failed'"), 'after recovery');
+  assert.ok(src.indexOf('startWarmDue()') < src.indexOf('listener = startListening'), 'before new orders are taken');
 });

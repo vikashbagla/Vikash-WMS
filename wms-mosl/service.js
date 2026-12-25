@@ -5,6 +5,8 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 0.9.4 (25-Dec-2026, owner): a restart between 08:00 and 23:55 IST logs in once at start and loads the contract lists
+//   then, so the first order after a daytime restart no longer waits for them (Live Services Tracker 6.2).
 // 0.9.3 (25-Dec-2026): the day's first NSE order waited 7–8 s inside the service while MOSL's NSE F&O list (~87,000
 //   contracts) downloaded — the MCX and NSE F&O lists now load in the background as soon as a MOSL session exists (the
 //   08:00 login, or the first order after a restart); only the fields used are kept; the wait shows as `setup_ms`.
@@ -95,7 +97,7 @@ async function runOrders() {
   const { Pacer } = require('./lib/pacer');
   const { Gate } = require('./lib/gate');
   const { startListening } = require('./lib/listen');
-  const { MoslContracts } = require('./lib/contracts-mosl');
+  const { MoslContracts, startWarmDue } = require('./lib/contracts-mosl');
   const { MoslPrices } = require('./lib/prices-mosl');
   const { MoslBroker, MoslOrderFeed } = require('./broker/mosl');
 
@@ -222,6 +224,13 @@ async function runOrders() {
       log('recovered', { account: account.slice(0, 8), orders: rows.length });
     }
   } catch (e) { log('recover_failed', { err: e.message }); }
+
+  // 0.9.4 (25-Dec-2026, owner — Live Services Tracker 6.2): a daytime restart loads the contract lists now, not on the
+  // next order. Skipped when recovery already opened a session (it warmed them) and at night (startWarmDue).
+  if (!anyCtx && startWarmDue()) {
+    try { anyCtx = await mosl.login(CFG, defaultKey); log('start_login', {}); contracts.warm(); }
+    catch (e) { log('start_warm_failed', { err: e.message }); }
+  }
 
   const pgConfig = { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432, database: process.env.PG_DATABASE || 'postgres', user: process.env.PG_USER, password: process.env.PG_PASSWORD };
   // 0.7.0 (21-Dec): window reads (balance, positions, trade book) come on channel wms_mosl_read (migration 228, lib/reads.js)

@@ -69,4 +69,11 @@ class MoslContracts {
   }
 }
 
-module.exports = { MoslContracts, SEGMENT, EXCHANGE };
+/** 0.9.4: should a service start load the lists now? Only between the 08:00 daily login and 23:55 IST — a login made after
+ *  midnight is ended by MOSL between 06:13 and 06:43 (0.9.1), so a night start waits for the 08:00 login instead. */
+function startWarmDue(nowMs = Date.now()) {
+  const d = new Date(nowMs + 5.5 * 3600e3), m = d.getUTCHours() * 60 + d.getUTCMinutes();
+  return m >= 8 * 60 && m < 23 * 60 + 55;
+}
+
+module.exports = { MoslContracts, SEGMENT, EXCHANGE, startWarmDue };
