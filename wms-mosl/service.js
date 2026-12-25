@@ -5,6 +5,9 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 0.9.3 (25-Dec-2026): the day's first NSE order waited 7–8 s inside the service while MOSL's NSE F&O list (~87,000
+//   contracts) downloaded — the MCX and NSE F&O lists now load in the background as soon as a MOSL session exists (the
+//   08:00 login, or the first order after a restart); only the fields used are kept; the wait shows as `setup_ms`.
 // 0.9.2 (24-Dec-2026, owner OK): MOSL reports NSE / BSE F&O quantities in units (we send lots) — read back ÷ the lot, so
 //   a 2-lot RELIANCE order is 2 lots filled, not 1000 (it was refused at booking and flagged "changed outside"). Restart
 //   recovery uses MOSL's own lot. Positions read: NSE / BSE F&O unit 'units' (MOSL Plan 4.4 answered).
@@ -120,6 +123,7 @@ async function runOrders() {
     feeds.set(account, feed); feed.start();
     if (!prices) prices = new MoslPrices({ clientCode: ctx.clientId, log, onQuote: (s, q) => engine.onQuote(s, q), onState: (s) => log('price_feed', { state: s }) });
     log('mosl_session', { account: account.slice(0, 8) });
+    contracts.warm();                                     // 0.9.3: MCX + NSE F&O lists loaded now, not on the day's first order
     return ctx;
   }
   async function gapFill(account) {                       // R7.4: read the books, bring every order up to date
@@ -182,9 +186,10 @@ async function runOrders() {
           const c = r.command;
           if (r.session && r.session.open_at) opens.set(r.contract.exchange, Date.parse(r.session.open_at));
           const base = { ...c, account_id: c.iba_id, rule_set: r.rule_set };
-          let k = null;
+          let k = null; const setupAt = Date.now();
           try { await session(c.iba_id, r.broker && r.broker.login_key); k = await contracts.get(c.broker_symbol); }
           catch (e) { log('claim_setup_failed', { id: c.id, err: e.message }); }
+          const setupMs = Date.now() - setupAt;              // 0.9.3: login + contract lookup, shown in the row's timing
           log('claimed', { id: c.id, why, action: c.action, kind: c.order_kind, validity: c.validity, symbol: c.broker_symbol, tag: c.broker_tag });
           if (!k) { await gate.reporter().result(base, { status: 'REJECTED', error: 'NO_CONTRACT: no MOSL session or contract not in MOSL\'s list — not sent' }); continue; }
           engine.handle({ ...base, contract: { exchange: k.exchange, segment: k.segment, wireExchange: k.wireExchange, token: k.token,
@@ -192,7 +197,7 @@ async function runOrders() {
             // timing (Rulebook R7.12.2, C108): where the row's time goes — one 'timing' entry on its step log
             timing: { heard_at: heardAt ? new Date(heardAt).toISOString() : null, why, asked_gate_at: new Date(askedAt).toISOString(),
               gate_back_at: new Date(backAt).toISOString(), gate_ms: r._t ? r._t.gate_ms : null, gate_db_ms: r._t ? r._t.db_ms : null,
-              gate_up_ms: r._t ? r._t.up_ms : null } });
+              gate_up_ms: r._t ? r._t.up_ms : null, setup_ms: setupMs } });
         }
       } while (again);
     } catch (e) { log('drain_failed', { err: e.message }); }
