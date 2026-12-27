@@ -298,6 +298,7 @@ async function runOrders() {
             const f = feeds.get(iba); if (f && f.retry.stopped) ensureFeed(iba, 'login');
             if (priceRetry.stopped) ensurePrices('login');
             if (codes) codes.onLogin();                                           // C19: a stopped Saturday refresh tries once now
+            setTimeout(() => selfHeal('login'), 60000);                           // C10: after each login
           },
           // 4.5: the daily login keeps today's session in the account's record, as the relay did (mosl-probe relay_session)
           saveSession: async (loginKey, token) => { const r = await callFn(CFG, 'mosl-probe', { mode: 'relay_session', login_key: loginKey, session: token });
@@ -305,8 +306,8 @@ async function runOrders() {
       : drainQueue('notify', Date.now())),
     onConnect: () => drainQueue('gap-fill-on-connect'), log });
   {
-    // as wms-fyers: a missed notice waits at most 60 s; 20-Dec: checked on the listen line, the gate only when a row waits
-    setInterval(() => { minuteCheck({ listener, broker: 'mosl', drain: drainQueue, log }); }, 60000);
+    // 1.0.0+ (C11, your call 27-Dec): no once-a-minute queue check — the queue is read at every start and every line repair
+    // (onConnect above), the only times a notice can be missed.
     // B6 (Rulebook R9.1.1, migration 224): heartbeat row 4 every minute on the listen line (a test copy never writes)
     // same shape as wms-fyers' row 3 (Rulebook R9.1.1): an account's feeds open on its first order — none yet = idle
     const beat = () => {
@@ -334,11 +335,14 @@ async function runOrders() {
   }
   // C1 / C2: one local clock (no call to MOSL or the database unless the day changes): open the connections at the day's
   // first open, close them at the last close; a stopped connection tries once every 30 min in market hours (DP2.4)
-  let lastDay = istDay();
+  let lastDay = istDay(); let wasInWindow = null;
   async function dayTick() {
     if (istDay() !== lastDay) { lastDay = istDay(); priceRetry.newDay(); for (const r of feedRetry.values()) r.newDay(); }
     await day.tick().catch(() => {});
-    if (inWindowNow()) {
+    const inWin = inWindowNow();
+    if (inWin && wasInWindow === false) selfHeal('open');                       // C10: at the open
+    wasInWindow = inWin;
+    if (inWin) {
       for (const a of feeds.keys()) ensureFeed(a, 'window');
       ensurePrices('window');
     } else {
@@ -391,14 +395,20 @@ setInterval(() => {
 // in to MOSL itself, but a failed login or contract read at start leaves the same gap. Every 5 minutes: if the queue has
 // working orders and this process follows none, stop cleanly so systemd restarts it — the start rebuilds them. The
 // rules (never mid-chase, not in the first 4 minutes, one alert) are in lib/self-heal.js (0.5.1, test C105).
+// 1.0.2 (C10, your call 27-Dec): no longer every 5 minutes — at the start (4.5 min in), after each login and at the open.
+// (Fixed in the same pass: the `chasing` check had slipped into a comment on 20-Dec, so a self-heal that reached it
+// failed silently.)
 const { checkFollowed } = require('./lib/self-heal');
-const { minuteCheck, workingCount } = require('./lib/queue-check');
-setInterval(() => {
+const { workingCount } = require('./lib/queue-check');
+function selfHeal(why) {
   if (!engine || !healthGate) return;
+  log('health_check', { why });
   checkFollowed({ mode: MODE, startedAt: STARTED, now: Date.now, followed: () => engine.orders.size,
-    readWorking: async () => { const n = await workingCount(listener, 'mosl', false); return n == null ? healthGate.working('mosl') : n; },   // 20-Dec: listen line first chasing: chasingNow,
-    alert: (event) => healthGate.call('alert', { event }), stop, log }).catch(() => {});
-}, 5 * 60000);
+    readWorking: async () => { const n = await workingCount(listener, 'mosl', false); return n == null ? healthGate.working('mosl') : n; },   // 20-Dec: listen line first
+    chasing: chasingNow,
+    alert: (event) => healthGate.call('alert', { event }), stop, log }).catch((e) => log('health_check_failed', { err: e.message }));
+}
+setTimeout(() => selfHeal('start'), 4 * 60000 + 30000);
 process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 

@@ -36,7 +36,8 @@ class Engine {
     this.feedCount = new Map();                // account → order-feed events (R7.2)
     this.restFillCount = new Map();
     this.unknown = new Map();                  // broker id → first seen (R7.13)
-    this.gttCheckMs = deps.gttCheckMs ?? 15000; // GTT list read while a WMS GTT rests (no feed for GTTs)
+    this.gttCheckMs = deps.gttCheckMs ?? 15000; // GTT list read while a WMS GTT rests (no feed for GTTs); 0 = by event only (C7)
+    this.gttHints = new Map();                 // account → when to read its GTT list (C7: an untagged order arrived)
     this.gttCheckedAt = new Map();             // account → last GTT list read
     this.gttChecking = new Set();
     this.stopping = false;
@@ -608,6 +609,19 @@ class Engine {
   /** Read Fyers' GTT list for one account and bring every resting WMS GTT in line with it:
    *  cancelled / expired / gone at Fyers → row CANCELLED + 🔴; rejected → REJECTED + 🔴; triggered but
    *  its order not yet linked → linked from the order book; values changed → recorded + 🔴. */
+  _restingGtts(account) {
+    return [...this.orders.values()].filter((o) => (account == null || o.account === account) && o.phase === 'gtt' && !FINAL.has(o.status));
+  }
+
+  /** 1.0.0 (C7, your call 27-Dec): read the GTT list of every account with a resting WMS GTT — once at the day's open
+   *  (catches a GTT cancelled, expired or rejected outside WMS since the last read). Returns the accounts read. */
+  gttReadAll(why = 'open') {
+    const accts = [...new Set(this._restingGtts(null).map((o) => o.account))];
+    for (const a of accts) this.checkGtts(a).catch((e) => this.log('gtt_check_failed', { account: a, err: String(e && e.message) }));
+    if (accts.length) this.log('gtt_read_all', { why, accounts: accts.length });
+    return accts;
+  }
+
   async checkGtts(account) {
     const mine = () => [...this.orders.values()].filter((o) => o.account === account && o.phase === 'gtt' && !FINAL.has(o.status));
     if (!mine().length || this.gttChecking.has(account)) return;
@@ -721,6 +735,12 @@ class Engine {
     if (!u.id || this.unknown.has(u.id)) return;
     const g = this._matchFiredGtt(account, u);
     if (g) { this._gttFired(g, u); return; }
+    // 1.0.0 (C7): the GTT list is no longer read on a clock. An order we cannot link, on an account with a resting WMS GTT,
+    // may be a GTT that fired — read that account's GTT list once, 3 s later (Fyers updates the GTT list first).
+    if (this.gttCheckMs === 0 && this._restingGtts(account).length && !this.gttHints.has(account)) {
+      this.gttHints.set(account, this.clock.now() + 3000);
+      this.log('gtt_read_asked', { account: String(account).slice(0, 8), order: u.id });
+    }
     // Parallel run (Build Plan v2 §2.3.3): wms-live still places MS007 / order-window orders on the
     // same account and already nudges the trade import for them. Orders without a WMS tag of ours
     // are counted and left alone — no "outside WMS" alert, no nudge. After wms-live is retired the
@@ -842,6 +862,11 @@ class Engine {
         o.lastSnapAt = now;
         this.reporter.snapshot(o.row, o.log.slice());
       }
+    }
+    for (const [a, at] of this.gttHints) {                           // C7: a GTT read asked for by an unlinked order
+      if (now < at) continue;
+      this.gttHints.delete(a);
+      this.checkGtts(a).catch((e) => this.log('gtt_check_failed', { account: a, err: String(e && e.message) }));
     }
     for (const [id, x] of this.unknown) {                            // R7.13: 20 s, then nudge import
       if (!x.nudged && now - x.at >= 20000) {

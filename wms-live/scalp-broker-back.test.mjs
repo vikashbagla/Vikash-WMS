@@ -80,6 +80,20 @@ T('per service: both services back at once -> one poke for all', () => {
   const mem = {}; run(mem, curB([F('g', { up: false, status: 'down' }), M('m', { up: false, status: 'down' })]));
   eq(run(mem, curB([F('g'), M('m')])).book_ids, ['g', 'm']);
 });
+T('per service (27-Dec, C13): retry_stopped counts as down; its return pokes its books once', () => {
+  const mem = {}; run(mem, curB([F('g'), M('m', { up: false, status: 'retry_stopped' })]));
+  eq(mem.services['wms-mosl'].wasDown, true);
+  eq(run(mem, curB([F('g'), M('m')])).book_ids, ['m']);
+});
+T('per service (27-Dec, C13): idle (outside the window) is neither down nor up', () => {
+  const mem = {}; run(mem, curB([F('g'), M('m', { up: false, status: 'idle' })]));
+  eq(!!(mem.services['wms-mosl'] && mem.services['wms-mosl'].wasDown), false);
+  eq(run(mem, curB([F('g'), M('m')])).poke, false);
+});
+T('per service (27-Dec, C13): a "was silent" notice marks the service down -> its next up pokes once', () => {
+  const mem = { services: { 'wms-fyers': { wasDown: true, started: true } } };
+  eq(run(mem, curB([F('g'), M('m')])).book_ids, ['g']);
+});
 T('per service: no live books -> nothing', () => { eq(decideBrokerBack({}, curB([])).poke, false); });
 
 console.log('\n  Passed: ' + pass + '\n  Failed: ' + fail);

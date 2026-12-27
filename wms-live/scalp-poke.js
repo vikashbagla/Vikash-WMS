@@ -219,7 +219,7 @@ export function decideBrokerBackPerService(mem, cur) {
     if (!groups.has(s)) groups.set(s, { anyDown: false, allUp: true, books: [], marked: [] });
     const g = groups.get(s);
     const stale = !(Number(b.stale_s) < BROKER_STALE_S);
-    const isDown = b.found === false || b.status === 'down' || stale;
+    const isDown = b.found === false || b.status === 'down' || b.status === 'retry_stopped' || stale;   // retry_stopped: its connection gave up (DP2.3)
     const isUp = b.up === true && !stale;
     if (isDown) g.anyDown = true;
     if (!isUp) g.allUp = false;

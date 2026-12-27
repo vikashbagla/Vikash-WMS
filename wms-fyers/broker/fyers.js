@@ -26,8 +26,8 @@ function classify(json, httpStatus) {
 }
 
 class FyersBroker {
-  constructor({ appId, fetchImpl = fetch, log = () => {} }) {
-    this.appId = appId; this.fetch = fetchImpl; this.log = log;
+  constructor({ appId, fetchImpl = fetch, log = () => {}, onCount = () => {} }) {
+    this.appId = appId; this.fetch = fetchImpl; this.log = log; this.onCount = onCount;   // onCount: today's calls (C27)
     this.tokens = new Map();                 // account → today's session (memory only)
   }
 
@@ -37,6 +37,8 @@ class FyersBroker {
     const token = this.tokens.get(account);
     if (!token) return { ok: false, definite: true, code: 'NO_SESSION', message: 'no session for this account', raw: null };
     let res, text;
+    this.onCount('rest_calls');
+    if (path === '/api/v3/gtt/orders') this.onCount('gtt_reads');
     try {
       res = await this.fetch(`${BASE}${path}`, {
         method,
@@ -46,8 +48,10 @@ class FyersBroker {
       });
       text = await res.text();
     } catch (e) {
+      this.onCount('rest_fails');
       return { ok: false, unclear: true, message: `no reply: ${e.message}`, raw: null };   // R3.8
     }
+    if (!res.ok) this.onCount('rest_fails');
     let json = null;
     try { json = JSON.parse(text); } catch (_) { /* HTML / WAF page */ }
     if (!json) return { ok: false, unclear: true, message: `HTTP ${res.status} non-JSON reply`, raw: { raw: text.slice(0, 300) } };
@@ -121,22 +125,33 @@ function readGtt(g) {
 }
 
 /**
- * The Fyers order feed for one account (R7.1, R7.3, F8): text "ping" every 10 s; no message for
- * 45 s → stale (onStale) and reconnect; every (re)connect → onReconnect (gap-fill, R7.4).
+ * The Fyers order feed for one account (R7.1, R7.3, F8): text "ping" every 10 s; no message for 45 s → stale (onStale)
+ * and reconnect; every open → onReconnect (gap-fill, R7.4).
+ * 1.0.0 (Pings and Checks Review v4, C4 / DP2): opened only inside the trading window and closed at its end (close());
+ * a try that never opens counts as a failure — waits 5 s, 10 s, then the retries STOP with one alert (lib/retry.js);
+ * after a stop the service lets it try once at each natural point (an order, a login, 30 min in market hours).
+ * A drop after it was open reopens in 2 s (the normal Fyers reconnect).
  */
 class FyersOrderFeed {
-  constructor({ appId, account, token, WebSocket, onOrder, onStale, onReconnect, log = () => {} }) {
-    Object.assign(this, { appId, account, token, WebSocket, onOrder, onStale, onReconnect, log });
-    this.events = 0; this.state = 'idle'; this.attempts = 0; this.stopped = false;
+  constructor({ appId, account, token, WebSocket, onOrder, onStale, onReconnect, log = () => {}, retry = null, onCount = () => {} }) {
+    Object.assign(this, { appId, account, token, WebSocket, onOrder, onStale, onReconnect, log, retry, onCount });
+    this.events = 0; this.state = 'closed'; this.stopped = false; this.paused = false; this.opens = 0;
+    this.openedThisTry = false; this.timer = null;
   }
 
   start() {
     if (this.stopped) return;
-    this.state = 'connecting';
+    if (this.ws && (this.state === 'connecting' || this.state === 'open')) return;
+    clearTimeout(this.timer); this.timer = null;
+    this.paused = false; this.state = 'connecting'; this.openedThisTry = false;
+    if (this.retry) this.retry.trying();
     const ws = new this.WebSocket(ORDER_WS, { headers: { Authorization: `${this.appId}:${this.token}` }, handshakeTimeout: 15000 });
     this.ws = ws;
     ws.on('open', () => {
-      this.state = 'open'; this.attempts = 0; this.lastMsg = Date.now();
+      if (ws !== this.ws) return;
+      this.state = 'open'; this.opens += 1; this.openedThisTry = true; this.lastMsg = Date.now();
+      this.onCount('order_feed_opens');
+      if (this.retry) this.retry.succeeded();
       ws.send(JSON.stringify({ T: 'SUB_ORD', SLIST: ['orders', 'trades'], SUB_T: 1 }));
       this.ping = setInterval(() => { try { ws.send('ping'); } catch (_) {} }, 10000);
       this.watch = setInterval(() => {
@@ -145,22 +160,37 @@ class FyersOrderFeed {
       this.onReconnect(this.account);
     });
     ws.on('message', (buf) => {
+      if (ws !== this.ws) return;
       this.lastMsg = Date.now();
       const text = buf.toString('utf8');
       if (text === 'pong' || text === 'ping') return;
       let m; try { m = JSON.parse(text); } catch (_) { return; }
       if (m && m.orders) { this.events += 1; this.onOrder(this.account, { ...readOrder(m.orders), source: 'feed' }); }
     });
-    ws.on('close', () => {
-      clearInterval(this.ping); clearInterval(this.watch);
-      if (this.stopped) return;
-      this.state = 'reconnecting'; this.attempts += 1;
-      setTimeout(() => this.start(), Math.min(30000, 1000 * 2 ** Math.min(this.attempts, 5)));
-    });
-    ws.on('error', (e) => this.log('order_feed_error', { account: this.account, err: e.message }));
+    ws.on('close', () => { if (ws === this.ws) this._closed(); });
+    ws.on('error', (e) => { this.lastError = String(e && e.message).slice(0, 160); this.log('order_feed_error', { account: this.account, err: this.lastError }); });
   }
 
-  stop() { this.stopped = true; try { this.ws && this.ws.close(); } catch (_) {} }
+  _closed() {
+    clearInterval(this.ping); clearInterval(this.watch);
+    this.state = 'closed';
+    if (this.stopped || this.paused) return;
+    if (this.openedThisTry) { this.state = 'reconnecting'; this.timer = setTimeout(() => this.start(), 2000); return; }   // a drop after it was open
+    this.onCount('order_feed_fails');
+    const wait = this.retry ? this.retry.failed(this.lastError || 'did not open') : 5000;
+    if (wait == null) { this.state = 'stopped'; this.log('order_feed_retries_stopped', { account: String(this.account).slice(0, 8) }); return; }
+    this.state = 'reconnecting';
+    this.timer = setTimeout(() => this.start(), wait);
+  }
+
+  /** The trading window closed (C4): close without retrying; start() opens it again in the next window. */
+  close() {
+    this.paused = true; clearTimeout(this.timer); this.timer = null; clearInterval(this.ping); clearInterval(this.watch);
+    const ws = this.ws; this.ws = null; this.state = 'closed';
+    try { if (ws) ws.close(); } catch (_) {}
+  }
+
+  stop() { this.stopped = true; this.close(); }
 }
 
 module.exports = { readGtt, FyersBroker, FyersOrderFeed, readOrder, classify, plainTag };
