@@ -281,11 +281,14 @@ async function runLive() {
   // the live queue's NOTIFY channel (the claim hands out new-format rows only); account reads on request (wms_fyers_read,
   // migration 233); 1.0.0: calendar edits (wms_market_changed, 237) and saved sessions (wms_session_saved, 238)
   listener = startListening({ Client: pg.Client, pgConfig,
-    channels: ['wms_live_commands_new', 'wms_fyers_read', 'wms_market_changed', 'wms_session_saved'], probeChannel: 'wms_probe_fyers_live',
+    channels: ['wms_live_commands_new', 'wms_fyers_read', 'wms_market_changed', 'wms_session_saved', 'wms_deploy_request', 'wms_deploy_done'],
+    probeChannel: 'wms_probe_fyers_live',
     onNotify: (channel, payload) => {
       if (channel === 'wms_fyers_read') return handleRead(payload, { broker, gate, log }).catch((e) => log('read_failed', { err: e.message }));
       if (channel === 'wms_market_changed') return day.load('calendar_changed').then(() => dayTick()).catch(() => {});
       if (channel === 'wms_session_saved') return onSessionSaved(payload).catch((e) => log('session_notice_failed', { err: e.message }));
+      if (channel === 'wms_deploy_request') return deploys && deploys.onRequest(payload).catch((e) => log('deploy_failed', { err: e.message }));   // C26
+      if (channel === 'wms_deploy_done') return codeRestart.onDeployDone(payload);                                                         // C14
       return drainQueue('notify', Date.now());
     },
     // C11: the queue is read at every start and every line repair — the only times a notice can be missed (your call 27-Dec)
@@ -297,6 +300,8 @@ async function runLive() {
   try { const n = await recoverLive(); log('recovered', { orders: n }); }
   catch (e) { log('recover_failed', { err: e.message }); }
   ready = true; drainQueue('start');                       // C11: the queue read of the start
+  deploys = new DeployRequests({ query: (q, p) => listener.query(q, p), log });
+  deploys.start().catch((e) => log('deploy_start_failed', { err: e.message }));   // C26: requests made while it was down
   if (tradingToday()) await loadSessions('start').catch(() => {});
   await startPrices((s, q) => engine.onQuote(s, q));
   setTimeout(() => selfHeal('start'), 4 * 60000 + 30000);  // C10: once after the start (recovery has had its 4 minutes)
@@ -316,6 +321,7 @@ function waitForLine(ms) {
 // rebuilds the working orders (R9.3). On a day with no market nothing needs it — ignored (the next trading day's login
 // sends its own notice). Before any price connection existed (a start before the login): just load it.
 let restartFor = null;
+let deploys = null;
 async function onSessionSaved(payload) {
   let p = {}; try { p = JSON.parse(payload || '{}'); } catch (_) {}
   if (p.broker !== 'fyers') return;
@@ -332,6 +338,7 @@ let lastDay = istDay(); let wasInWindow = null;
 async function dayTick() {
   if (istDay() !== lastDay) { lastDay = istDay(); priceRetry.newDay(); for (const r of feedRetry.values()) r.newDay(); }
   await day.tick().catch(() => {});
+  codeRestart.check();                                     // C14: a deploy's restart waiting for the chase / the close
   if (restartFor) {
     if (chasingNow()) return log('session_rotated_waiting', {});
     const why = restartFor; restartFor = null; log('session_rotated', {}); return stop(why);
@@ -367,7 +374,8 @@ http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(health(), null, 1));
 }).listen(PORT, '127.0.0.1');
-setInterval(() => log('heartbeat', health()), 60000);
+// C28 (Pings and Checks Review v4): one health line every 10 min — the history the database heartbeat (latest only) lacks
+setInterval(() => log('health', beatState()), 600000);
 
 // Database heartbeat (Rulebook R9.1.1, owner 07-Dec): every minute, row 3 of wms_live_heartbeat — the same shape as
 // wms-live's row 1 — written on the listen line (public.wms_fyers_beat, migration 196). The 15-minute checker
@@ -433,7 +441,14 @@ function chasingNow() {
   const e = engine;
   return !!e && [...e.orders.values()].some((o) => ['stage1', 'stage2', 'gap'].includes(o.phase) && !['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status));
 }
-setInterval(() => {
+// 1.0.1 (C14, Pings and Checks Review v4): once deploys come on request (C26), new code is picked up when the deploy says
+// so (notice wms_deploy_done) — never mid-chase, and outside market hours unless the request says now. Until the Droplet
+// part is installed, the old once-a-minute look at its own files stays (local only).
+const { DeployRequests, CodeRestart } = require('./lib/deploy');
+const DEPLOY_ON_REQUEST = fs.existsSync(process.env.WMS_DEPLOY_DIR || '/run/wms-deploy');
+const codeRestart = new CodeRestart({ codeChanged: () => { const n = codePrint(); return !!n && n !== BOOT_PRINT; },
+  chasing: () => chasingNow(), inWindow: () => inWindowNow(), stop, log });
+if (!DEPLOY_ON_REQUEST) setInterval(() => {
   const now = codePrint();
   if (!now || now === BOOT_PRINT) return;
   if (chasingNow()) return log('code_changed_waiting', {});

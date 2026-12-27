@@ -405,6 +405,8 @@ function anySessionOpenNow() {
 function main() {
   setInterval(() => { scheduler().catch((e) => console.error('[scalp-ws] scheduler:', String(e && e.message || e))); }, 15000);
   setInterval(beat, 60000); beat();
+  // C28 (Pings and Checks Review v4): one health line every 10 min in the service log (history; the database keeps the latest only)
+  setInterval(() => console.log('[scalp-ws] health', JSON.stringify({ ...state, at: new Date().toISOString(), lastTickAgoS: lastTickMs ? Math.round((Date.now() - lastTickMs) / 1000) : null })), 600000);
   setTimeout(() => { brokerCheck().catch(() => {}); }, 30000);          // C13: once after the start; then on notices
   setInterval(() => {
     if (state.connected && anySessionOpenNow() && lastTickMs && (Date.now() - lastTickMs) > 120000) {

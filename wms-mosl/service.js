@@ -288,9 +288,10 @@ async function runOrders() {
   // 0.7.0 (21-Dec): window reads (balance, positions, trade book) come on channel wms_mosl_read (migration 228, lib/reads.js)
   const { handleRead } = require('./lib/reads');
   const { callFn } = require('./lib/signed');
-  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new', 'wms_mosl_read', 'wms_market_changed'],
+  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new', 'wms_mosl_read', 'wms_market_changed', 'wms_deploy_done'],
     probeChannel: 'wms_probe_mosl_live',
-    onNotify: (channel, payload) => (channel === 'wms_market_changed'
+    onNotify: (channel, payload) => (channel === 'wms_deploy_done' ? codeRestart.onDeployDone(payload)                // C14
+      : channel === 'wms_market_changed'
       ? day.load('calendar_changed').then(() => dayTick()).catch(() => {})      // C9: the calendar was edited (migration 237)
       : channel === 'wms_mosl_read'
       ? handleRead(payload, { session, post: mosl.post, gate, log,
@@ -339,6 +340,7 @@ async function runOrders() {
   async function dayTick() {
     if (istDay() !== lastDay) { lastDay = istDay(); priceRetry.newDay(); for (const r of feedRetry.values()) r.newDay(); }
     await day.tick().catch(() => {});
+    inWindowFn = inWindowNow; codeRestart.check();                              // C14: a deploy's restart waiting for the chase / the close
     const inWin = inWindowNow();
     if (inWin && wasInWindow === false) selfHeal('open');                       // C10: at the open
     wasInWindow = inWin;
@@ -354,7 +356,8 @@ async function runOrders() {
   dayTick().catch(() => {});
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
   loop();
-  setInterval(() => log('heartbeat', health()), 60000);
+  // C28 (Pings and Checks Review v4): one health line every 10 min, with today's counts (C27)
+  setInterval(() => log('health', { ...health(), window: day.windowText(), counts: counts.snapshot() }), 600000);
 }
 
 // ───────────────────────── deploys, stop ─────────────────────────
@@ -384,7 +387,15 @@ async function stop(reason) {
   if (prices) prices.stop();
   server.close(); process.exit(0);
 }
-setInterval(() => {
+// 1.0.3 (C14, Pings and Checks Review v4): once deploys come on request (C26, run through wms-fyers), new code is picked up
+// when the deploy says so (notice wms_deploy_done) — never mid-chase, and outside market hours unless the request says now.
+// Until the Droplet part is installed, the old once-a-minute look at its own files stays (local only).
+const { CodeRestart } = require('./lib/deploy');
+const DEPLOY_ON_REQUEST = fs.existsSync(process.env.WMS_DEPLOY_DIR || '/run/wms-deploy');
+let inWindowFn = () => true;                              // set by runOrders once today's calendar exists
+const codeRestart = new CodeRestart({ codeChanged: () => { const n = codePrint(); return !!n && n !== BOOT_PRINT; },
+  chasing: () => chasingNow(), inWindow: () => inWindowFn(), stop, log });
+if (!DEPLOY_ON_REQUEST) setInterval(() => {
   const now = codePrint();
   if (!now || now === BOOT_PRINT) return;
   if (chasingNow()) return log('code_changed_waiting', {});

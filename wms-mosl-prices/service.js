@@ -46,7 +46,7 @@ import { startListening } from './lib/listen.js';
 import { makeBeatWriter } from './lib/beat.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = 'wms-mosl-prices/0.5.0';
+const VERSION = 'wms-mosl-prices/0.5.1';
 const env = (k, d = '') => (process.env[k] ?? d).toString().trim();
 const CFG = {
   supabaseUrl: env('SUPABASE_URL'), anonKey: env('SUPABASE_ANON_KEY'), hmacSecret: env('WMS_LIVE_HMAC_SECRET'),
@@ -379,15 +379,18 @@ async function tick() {
   }
 }
 
-function health() {
-  const srv = http.createServer((req, res) => {
-    const body = { version: VERSION, running: S.running, day: S.day, window: S.plan.win, window_source: S.plan.source, login: S.loginMode,
+function healthBody() {
+  return { version: VERSION, running: S.running, day: S.day, window: S.plan.win, window_source: S.plan.source, login: S.loginMode,
       ...(S.book ? S.book.stats() : { symbols: 0 }), skipped: S.skipped,
       connections: S.conns.map((c) => ({ i: c.i, open: c.open, symbols: c.list.length, silent_s: Math.round((Date.now() - c.lastPacket) / 1000) })),
       reconnects: S.reconnects, last_error: S.lastError, push: { configured: !!(CFG.storeUrl && CFG.storeKey), ...S.push }, heartbeat: S.beat,
       listen: S.listen ? { ...S.listen.state, added: S.added } : null,
       memory_mb: Math.round(process.memoryUsage().rss / 1048576) };
-    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body, null, 1));
+}
+
+function health() {
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(healthBody(), null, 1));
   });
   srv.listen(CFG.port, '127.0.0.1');
   return srv;
@@ -400,12 +403,14 @@ async function main() {
   const loop = setInterval(() => { tick().catch((e) => { S.lastError = `tick: ${e.message}`; }); }, 20_000);
   const pushLoop = setInterval(() => { push().catch(() => {}); }, CFG.pushMs);
   const beatLoop = setInterval(() => { beat().catch(() => {}); }, CFG.beatMs);
+  // C28 (Pings and Checks Review v4): one health line every 10 min in the service log (history; the database keeps the latest only)
+  const healthLoop = setInterval(() => { try { const h = healthBody(); delete h.listen; log('health', JSON.stringify(h)); } catch { /* never throws */ } }, 600_000);
   tick().catch((e) => { S.lastError = `tick: ${e.message}`; }).finally(() => beat().catch(() => {}));
 
   let stopping = false;
   const shutdown = async (why) => {
     if (stopping) return; stopping = true;
-    clearInterval(loop); clearInterval(pushLoop); clearInterval(beatLoop);
+    clearInterval(loop); clearInterval(pushLoop); clearInterval(beatLoop); clearInterval(healthLoop);
     try { await Promise.race([stop(why), sleep(10_000)]); } catch { /* ignore */ }
     srv.close(); process.exit(0);
   };

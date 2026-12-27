@@ -142,9 +142,18 @@
     var tries = 0;
     (function start() { if (!build() && ++tries < 80) setTimeout(start, 250); })();
     // The list is read once you are signed in, then every 5 minutes (so a symbol you add to "Current" appears).
+    // 27-Dec-2026 (Pings and Checks Review v4, C36 — your OK): the 5-minute read runs only while the app is on screen and
+    // inside the market window (the same gate as the app's own change check), plus once each time you come back to it.
+    // Prices on the ticker are unchanged (they come from the shared price refresh).
+    function due() { return !document.hidden && (typeof wmsIsRefreshWindow !== 'function' || wmsIsRefreshWindow()); }
     var t2 = 0;
     (function waitUser() {
-        if (window.currentUser) { refreshList(); setInterval(refreshList, 5 * 60 * 1000); return; }   // screen-geometry
+        if (window.currentUser) {
+            refreshList();
+            setInterval(function () { if (due()) refreshList(); }, 5 * 60 * 1000);   // screen-geometry
+            document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshList(); });
+            return;
+        }
         if (++t2 < 240) setTimeout(waitUser, 500);
     })();
 })();

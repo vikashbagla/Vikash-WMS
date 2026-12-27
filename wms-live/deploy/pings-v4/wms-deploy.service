@@ -1,0 +1,19 @@
+# wms-deploy.service — the one-off deploy job (Pings and Checks Review v4, C26). Started by wms-deploy.path only.
+[Unit]
+Description=WMS deploy on request (one-off job)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=wms
+Group=wms
+WorkingDirectory=/opt/Vikash-WMS
+ExecStart=/usr/local/bin/wms-deploy.sh
+TimeoutStartSec=5min
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wms-deploy
+ProtectSystem=full
+PrivateTmp=true
+ReadWritePaths=/run/wms-deploy

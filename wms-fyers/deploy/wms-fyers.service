@@ -39,7 +39,8 @@ PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-ReadWritePaths=/var/log/wms-fyers
+ReadWritePaths=/var/log/wms-fyers -/run/wms-deploy
+# 1.0.1 (C26): /run/wms-deploy — wms-fyers hands deploy requests to the deploy job there (Pings and Checks Review v4)
 
 [Install]
 WantedBy=multi-user.target
