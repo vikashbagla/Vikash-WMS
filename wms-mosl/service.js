@@ -278,7 +278,8 @@ async function runOrders() {
 
   // 0.9.4 (25-Dec-2026, owner — Live Services Tracker 6.2): a daytime restart loads the contract lists now, not on the
   // next order. Skipped when recovery already opened a session (it warmed them) and at night (startWarmDue).
-  if (!anyCtx && startWarmDue()) {
+  // 1.0.1 (27-Dec-2026, owner — DP10): only on a trading day — a restart on a Sunday or holiday makes no MOSL login.
+  if (!anyCtx && startWarmDue() && day.window() !== null) {
     try { anyCtx = await mosl.login(CFG, defaultKey); log('start_login', {}); warmDay(); }
     catch (e) { log('start_warm_failed', { err: e.message }); }
   }
