@@ -22,6 +22,10 @@
 //   5. Every 60 s a heartbeat (row 5 of wms_live_heartbeat) written straight to the database on one kept-open
 //      connection (0.4.0, 20-Dec — log ingest); its Edge Function only if the database can't be reached. The heartbeat
 //      checker alerts the owner if the service goes silent or its feed is down while a market is open.
+//   6. 0.5.0 (27-Dec-2026, owner — Pings and Checks Review v4, C21 / DP2 / C27): a start that fails is tried again after
+//      5 min, then 10 min; after 3 failed starts it stops trying and reports "retry_stopped" (the heartbeat checker sends
+//      ONE iPhone alert, and one "recovered" alert when it streams again); it then tries once every 30 min inside the
+//      window. Today's MOSL calls and failures ride in the heartbeat (counts).
 //   Nothing about prices is saved anywhere (owner, 17-Dec). Health: http://127.0.0.1:3020 (Droplet only).
 //
 // ISOLATION: own folder, unit, memory cap, Edge Function. Never imports, reads or signals wms-live, wms-mosl
@@ -42,7 +46,7 @@ import { startListening } from './lib/listen.js';
 import { makeBeatWriter } from './lib/beat.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = 'wms-mosl-prices/0.4.0';
+const VERSION = 'wms-mosl-prices/0.5.0';
 const env = (k, d = '') => (process.env[k] ?? d).toString().trim();
 const CFG = {
   supabaseUrl: env('SUPABASE_URL'), anonKey: env('SUPABASE_ANON_KEY'), hmacSecret: env('WMS_LIVE_HMAC_SECRET'),
@@ -110,19 +114,24 @@ function headers(ctx) {
   if (ctx.accessToken) h.accesstoken = ctx.accessToken;
   return h;
 }
+// C27: today's calls and failures to MOSL, in each heartbeat
+const COUNTS = { day: null, rest_calls: 0, rest_fails: 0, logins: 0, login_fails: 0, starts: 0, start_fails: 0, conn_opens: 0, conn_closes: 0 };
+function count(k, n = 1) { const d = ist().date; if (COUNTS.day !== d) { for (const x of Object.keys(COUNTS)) COUNTS[x] = 0; COUNTS.day = d; } COUNTS[k] += n; }
 function moslPost(ctx, path, body) {
   if (!ALLOWED.some((p) => path.startsWith(p))) return Promise.reject(new Error(`refused path ${path}`));
   const u = new URL(CFG.moslBase + path); const payload = JSON.stringify(body);
   const t0 = Date.now();
+  count('rest_calls');
   return new Promise((resolve, reject) => {
     const mod = u.protocol === 'https:' ? https : http;
     const req = mod.request({ method: 'POST', hostname: u.hostname, port: u.port || undefined, path: u.pathname, family: 4, timeout: 15_000,
       headers: { ...headers(ctx), 'Content-Length': String(Buffer.byteLength(payload)) } }, (res) => {
       const chunks = []; res.on('data', (c) => chunks.push(c));
       res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); let json = null; try { json = JSON.parse(text); } catch { /* raw */ }
+        if (!json || (res.statusCode ?? 0) >= 400) count('rest_fails');
         resolve({ http: res.statusCode ?? 0, ms: Date.now() - t0, json }); });
     });
-    req.on('timeout', () => req.destroy(new Error('timeout'))); req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('timeout'))); req.on('error', (e) => { count('rest_fails'); reject(e); });
     req.write(payload); req.end();
   });
 }
@@ -135,7 +144,7 @@ function getText(url) {
 
 
 // ── State ───────────────────────────────────────────────────────────────────
-const S = { running: false, starting: false, day: null, ctx: null, targets: [], skipped: {}, conns: [], book: null, listen: null, added: 0,
+const S = { running: false, starting: false, day: null, ctx: null, startFails: 0, retryStopped: false, stoppedAt: null, targets: [], skipped: {}, conns: [], book: null, listen: null, added: 0,
   reconnects: 0, startedAt: null, lastError: null, loginMode: null, nextTry: 0,
   plan: { date: null, win: undefined, source: null, triedAt: 0 },
   push: { ok: null, lastAt: null, fails: 0, sent: 0, needFull: true }, beat: { lastAt: null, ok: null } };
@@ -168,8 +177,9 @@ async function getSession() {
     else S.lastError = `access token: ${at?.json?.message ?? at?.http ?? 'no reply'}`;
     return ctx;
   }
-  const login = await moslPost(ctx, '/rest/login/v7/authdirectapi', { userid: p.clientId, password: p.pwHash, '2FA': p.twoFA, totp: p.totp });
-  if (login.json?.status !== 'SUCCESS' || !login.json?.AuthToken) throw new Error(`login failed: ${login.json?.message ?? login.http}`);
+  count('logins');
+  const login = await moslPost(ctx, '/rest/login/v7/authdirectapi', { userid: p.clientId, password: p.pwHash, '2FA': p.twoFA, totp: p.totp }).catch((e) => { count('login_fails'); throw e; });
+  if (login.json?.status !== 'SUCCESS' || !login.json?.AuthToken) { count('login_fails'); throw new Error(`login failed: ${login.json?.message ?? login.http}`); }
   ctx.authToken = login.json.AuthToken;
   const at = await moslPost(ctx, '/rest/login/v1/getaccesstoken', { clientcode: '' }).catch(() => null);
   if (at?.json?.accesstoken) ctx.accessToken = at.json.accesstoken;
@@ -201,7 +211,7 @@ function openConn(i, list) {
     const ws = new WebSocket(CFG.feedUrl, { family: 4, handshakeTimeout: 10_000 });
     c.ws = ws;
     ws.on('open', async () => {
-      c.open = true; c.opens++; c.lastPacket = Date.now();
+      c.open = true; c.opens++; c.lastPacket = Date.now(); count('conn_opens');
       try {
         ws.send(loginPacket(S.ctx.clientId));
         await sleep(1000);
@@ -224,7 +234,7 @@ function openConn(i, list) {
     ws.on('close', (code, reason) => {
       c.open = false;
       if (!S.running) return;
-      S.reconnects++;
+      S.reconnects++; count('conn_closes');
       if (c.closes.length < 50) c.closes.push({ at: ist().hhmm, code, reason: String(reason).slice(0, 80) });
       const wait = Math.min(60_000, 5_000 * Math.max(1, c.closes.length));
       log(`conn ${i}: closed (${code}) — reconnect in ${wait / 1000}s`);
@@ -256,10 +266,21 @@ async function refreshList(why) {
   else S.lastError = `list re-read failed: ${tg.json?.error ?? tg.err ?? tg.status}`;
 }
 
+// C21 / DP2: a failed start waits 5 min, then 10 min; after 3 in a row it stops ("retry_stopped" — one alert from the
+// heartbeat checker) and tries once every 30 min inside the window; a start that works → "recovered" (checker).
+export const START_WAITS = [5 * 60_000, 10 * 60_000];
+export const START_MAX = 3;
+export const RECOVER_EVERY = 30 * 60_000;
+export function nextStartTry(fails, stopped, nowMs) {
+  if (stopped) return { at: nowMs + RECOVER_EVERY, stopped: true };
+  if (fails >= START_MAX) return { at: nowMs + RECOVER_EVERY, stopped: true };
+  return { at: nowMs + START_WAITS[Math.min(fails - 1, START_WAITS.length - 1)], stopped: false };
+}
 async function start() {
   if (S.running || S.starting || Date.now() < S.nextTry) return;
   S.starting = true;
   const t = ist();
+  count('starts');
   try {
     S.ctx = await getSession();
     const tg = await callEf({ op: 'targets' });
@@ -275,10 +296,16 @@ async function start() {
         onReconnect: () => { refreshList('listen reconnect').catch(() => {}); } });
     } else S.lastError = 'PG_* not set — new symbols arrive only with the next morning\'s list';
     log(`started: ${live.length} symbols on ${S.conns.length} connection(s), login=${S.loginMode}; skipped ${skipped.unmapped.length} unmapped, ${skipped.expired.length} expired`);
+    if (S.retryStopped) log(`recovered after ${Math.round((Date.now() - S.stoppedAt) / 60000)} min`);
+    S.startFails = 0; S.retryStopped = false; S.stoppedAt = null; S.nextTry = 0;
     beat().catch(() => {});
   } catch (e) {
     S.lastError = String(e?.message ?? e).slice(0, 200);
-    S.nextTry = Date.now() + 5 * 60_000;           // retry in 5 min, never in a loop
+    count('start_fails');
+    S.startFails++;
+    const n = nextStartTry(S.startFails, S.retryStopped, Date.now());
+    if (n.stopped && !S.retryStopped) { S.retryStopped = true; S.stoppedAt = Date.now(); warn(`start failed ${S.startFails} times — stopped retrying; next try in 30 min`); }
+    S.nextTry = n.at;                              // never in a loop (DP2)
     warn('start failed:', S.lastError);
     beat().catch(() => {});
   } finally { S.starting = false; }
@@ -320,13 +347,15 @@ function feedUp() { const now = Date.now(); return S.conns.length > 0 && S.conns
 async function beat() {
   const st = S.book ? S.book.stats() : null;
   const warming = S.running && Date.now() - S.startedAt < 90_000;   // first 90 s after a start: connections still opening
-  const status = S.starting ? 'starting' : S.running ? (feedUp() ? 'streaming' : warming ? 'starting' : 'feed_down') : S.want ? 'start_failed' : (S.plan.win === null ? 'closed_today' : 'idle');
+  const status = S.starting ? 'starting' : S.running ? (feedUp() ? 'streaming' : warming ? 'starting' : 'feed_down')
+    : S.want ? (S.retryStopped ? 'retry_stopped' : 'start_failed') : (S.plan.win === null ? 'closed_today' : 'idle');
   const payload = { op: 'heartbeat', status, subscribed: status === 'streaming' || status === 'idle' || status === 'closed_today' || status === 'starting',
     raw: { version: VERSION, window: S.plan.win, window_source: S.plan.source, login: S.loginMode, symbols: st?.symbols ?? 0, priced: st?.priced ?? 0,
       connections: S.conns.map((c) => ({ open: c.open, silent_s: Math.round((Date.now() - c.lastPacket) / 1000) })),
       reconnects: S.reconnects, last_error: S.lastError, skipped: { unmapped: S.skipped.unmapped?.length ?? 0, expired: S.skipped.expired?.length ?? 0 },
       push: { configured: !!(CFG.storeUrl && CFG.storeKey), ok: S.push.ok, last_at: S.push.lastAt, fails: S.push.fails },
       listen: S.listen ? { connected: S.listen.state.connected, opens: S.listen.state.opens, signals: S.listen.state.signals, added: S.added } : null,
+      counts: { ...COUNTS }, start_fails: S.startFails, retry_stopped: S.retryStopped,      // C27, DP2
       memory_mb: Math.round(process.memoryUsage().rss / 1048576), uptime_s: Math.round(process.uptime()) } };
   if (await beatWriter.write(payload)) { S.beat = { lastAt: Date.now(), ok: true, via: 'db' }; return; }
   const r = await callEf(payload);
@@ -340,6 +369,7 @@ async function tick() {
   const win = await todaysWindow(t);
   const want = !!win && t.hm >= win.from && t.hm <= win.to;
   S.want = want;
+  if (S.retryDay !== t.date) { S.retryDay = t.date; S.startFails = 0; S.retryStopped = false; S.stoppedAt = null; S.nextTry = 0; }   // DP2: a new day starts afresh
   if (want && S.running && S.day !== t.date) await stop('new_day');
   if (want && !S.running) await start();
   if (!want && S.running) await stop('market_closed');

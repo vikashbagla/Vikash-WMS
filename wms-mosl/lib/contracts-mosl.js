@@ -53,6 +53,25 @@ class MoslContracts {
     }
   }
 
+  /** C2 (27-Dec-2026): the contract the price feed keeps registered all day — the nearest-expiry GOLDM future (liquid all
+   *  MCX session), else the nearest MCX future. From the MCX list already in memory; null until it is loaded. */
+  keeper(nowMs = Date.now()) {
+    const have = this.lists.get('MCX'); if (!have) return null;
+    const today = new Date(nowMs + 5.5 * 3600e3).toISOString().slice(0, 10);
+    const MON = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
+    let best = null, any = null;
+    for (const x of have.map.values()) {
+      const m = /^(\S+)\s+(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(String(x.scripname || '').trim());   // a future: name + expiry, no strike
+      if (!m || MON[m[3].toUpperCase()] == null) continue;
+      const exp = new Date(Date.UTC(+m[4], MON[m[3].toUpperCase()], +m[2])).toISOString().slice(0, 10);
+      if (exp < today) continue;
+      const c = { symbol: `MCX:${Number(x.scripcode)}`, exp };
+      if (m[1].toUpperCase() === 'GOLDM' && (!best || exp < best.exp)) best = c;
+      if (!any || exp < any.exp) any = c;
+    }
+    return (best || any || {}).symbol || null;
+  }
+
   /** { token, tick, moslLot, band, maxQty, wireExchange, exchange, segment, name } or null (then refused before sending). */
   async get(symbol) {
     const m = /^([A-Z]+):(\d+)$/.exec(String(symbol || ''));

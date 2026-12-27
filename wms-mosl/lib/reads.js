@@ -96,11 +96,11 @@ async function handleRead(payload, deps) {
     // 0.9.1 (24-Dec-2026): the 08:00 daily login always logs in afresh, and any other read that MOSL answers
     // "Invalid Token" logs in again once and retries. A login made after midnight (01:45 nudge, 24-Dec) was ended by
     // MOSL overnight, but was kept as "today's" — so the 08:00 and 08:05 logins failed on the dead session.
-    let ctx = await session(iba, loginKey, { fresh: kind === 'login' });
+    let ctx = await session(iba, loginKey, { fresh: kind === 'login', why: kind === 'login' ? 'login' : 'read' });
     let r = await post(ctx, PATHS[kind], { clientcode: '' });
     if (kind !== 'login' && deadSession(r)) {
       log('read_relogin', { kind });
-      ctx = await session(iba, loginKey, { fresh: true });
+      ctx = await session(iba, loginKey, { fresh: true, why: 'read' });
       r = await post(ctx, PATHS[kind], { clientcode: '' });
     }
     if (!okReply(r && r.json)) throw new Error(`MOSL ${kind}: ${String((r && r.json && r.json.message) || (r && r.raw) || `http ${r && r.http}`).slice(0, 160)}`);
@@ -112,6 +112,7 @@ async function handleRead(payload, deps) {
       const sv = await deps.saveSession(loginKey, ctx.authToken);
       if (!sv || !sv.ok) throw new Error(`logged in, but today's session was not saved: ${String((sv && sv.error) || 'no answer').slice(0, 120)}`);
       extra = { logged_in_at: ctx.loggedInAt || null, session_saved: true };
+      if (typeof deps.onLogin === 'function') { try { deps.onLogin(iba); } catch (_) {} }   // DP2.4: a login is a natural point to retry (C1, C2, C19)
     }
     answer = { ok: true, result: { kind, as_of: new Date().toISOString(), ms: Date.now() - t0, ...extra } };
   } catch (e) {

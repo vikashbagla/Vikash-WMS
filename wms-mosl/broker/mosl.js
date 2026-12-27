@@ -144,29 +144,41 @@ class MoslBroker {
 
 /** MOSL's order + trade WebSocket for one account (register M10). In-band login, OrderSubscribe + TradeSubscribe,
  *  heartbeat every 30 s. It can stall ~90 s, so a 45 s watchdog with no message → onStale (the service reads the
- *  books, R7.4) and the socket is reopened; every reopen → onReconnect (gap-fill). */
+ *  books, R7.4) and the socket is reopened; every reopen → onReconnect (gap-fill).
+ *  1.0.0 (Pings and Checks Review v4, C1 — owner 27-Dec-2026): the service opens it only inside the day's trading window
+ *  and closes it at the close (close(); start() again at the next open). A try that never opens is a failure: waits
+ *  5 s, then 10 s; after 3 in a row the retries stop and one alert goes out (lib/retry.js, DP2) — never the old
+ *  every-18-seconds loop. A drop after it was open is not a failure: it reopens in 3 s. */
 class MoslOrderFeed {
-  constructor({ account, ctx, broker, WebSocket, onOrder, onStale = () => {}, onReconnect = () => {}, log = () => {}, url = FEED_URL, staleMs = 45000 }) {
-    Object.assign(this, { account, ctx, broker, WebSocket, onOrder, onStale, onReconnect, log, url, staleMs });
-    this.state = 'closed'; this.events = 0; this.stopped = false; this.opens = 0; this.lastOrder = new Map();
+  constructor({ account, ctx, broker, WebSocket, onOrder, onStale = () => {}, onReconnect = () => {}, log = () => {}, url = FEED_URL, staleMs = 45000,
+    retry = null, onCount = () => {} }) {
+    Object.assign(this, { account, ctx, broker, WebSocket, onOrder, onStale, onReconnect, log, url, staleMs, retry, onCount });
+    this.state = 'closed'; this.events = 0; this.stopped = false; this.paused = false; this.opens = 0; this.lastOrder = new Map();
+    this.openedThisTry = false; this.timer = null;
   }
 
   start() {
     if (this.stopped) return;
-    this.state = 'connecting';
+    if (this.ws && (this.state === 'connecting' || this.state === 'open')) return;
+    clearTimeout(this.timer); this.timer = null;
+    this.paused = false; this.state = 'connecting'; this.openedThisTry = false;
+    if (this.retry) this.retry.trying();
     const ws = new this.WebSocket(this.url, { family: 4, handshakeTimeout: 15000 });
     this.ws = ws;
     const send = (o) => { try { ws.send(JSON.stringify(o)); } catch (_) {} };
     ws.on('open', () => {
-      this.opens += 1; this.state = 'open'; this.lastMsgAt = Date.now();
+      if (ws !== this.ws) return;
+      this.opens += 1; this.state = 'open'; this.lastMsgAt = Date.now(); this.openedThisTry = true;
+      this.onCount('order_feed_opens');
+      if (this.retry) this.retry.succeeded();
       send({ clientid: this.ctx.clientId, authtoken: this.ctx.authToken, apikey: this.ctx.apiKey });
       setTimeout(() => { send({ clientid: this.ctx.clientId, action: 'OrderSubscribe' }); send({ clientid: this.ctx.clientId, action: 'TradeSubscribe' }); }, 500);
       this.hb = setInterval(() => send({ clientid: this.ctx.clientId, action: 'heartbeat' }), 30000);
       if (this.opens > 1) this.onReconnect(this.account);
     });
-    ws.on('message', (d) => { this.lastMsgAt = Date.now(); this.handle(String(d)); });
-    ws.on('error', (e) => this.log('order_feed_error', { error: String(e && e.message).slice(0, 160) }));
-    ws.on('close', () => this._closed());
+    ws.on('message', (d) => { if (ws !== this.ws) return; this.lastMsgAt = Date.now(); this.handle(String(d)); });
+    ws.on('error', (e) => { this.lastError = String(e && e.message).slice(0, 160); this.log('order_feed_error', { error: this.lastError }); });
+    ws.on('close', () => { if (ws === this.ws) this._closed(); });
     this.watch = setInterval(() => {
       if (this.state === 'open' && Date.now() - this.lastMsgAt > this.staleMs) {
         this.log('order_feed_stale', { quiet_s: Math.round((Date.now() - this.lastMsgAt) / 1000) });
@@ -179,7 +191,19 @@ class MoslOrderFeed {
   _closed() {
     clearInterval(this.hb); clearInterval(this.watch);
     this.state = 'closed';
-    if (!this.stopped) setTimeout(() => this.start(), 3000);
+    if (this.stopped || this.paused) return;
+    if (this.openedThisTry) { this.timer = setTimeout(() => this.start(), 3000); return; }   // a drop after it was open: reopen
+    this.onCount('order_feed_fails');
+    const wait = this.retry ? this.retry.failed(this.lastError || 'did not open') : 3000;
+    if (wait == null) { this.state = 'stopped'; this.log('order_feed_retries_stopped', { account: String(this.account).slice(0, 8) }); return; }
+    this.timer = setTimeout(() => this.start(), wait);
+  }
+
+  /** The trading window closed (C1): close without retrying; start() opens it again at the next open. */
+  close() {
+    this.paused = true; clearTimeout(this.timer); this.timer = null; clearInterval(this.hb); clearInterval(this.watch);
+    const ws = this.ws; this.ws = null; this.state = 'closed';
+    try { if (ws) ws.close(); } catch (_) {}
   }
 
   /** One feed message (JSON). Order frames carry `orderstatus`; trade frames carry `tradeno`. Anything else
@@ -203,7 +227,7 @@ class MoslOrderFeed {
   }
 
   stop() {
-    this.stopped = true; clearInterval(this.hb); clearInterval(this.watch);
+    this.stopped = true; clearTimeout(this.timer); clearInterval(this.hb); clearInterval(this.watch);
     try { this.ws.send(JSON.stringify({ clientid: this.ctx.clientId, action: 'logout' })); } catch (_) {}
     try { this.ws.close(); } catch (_) {}
   }

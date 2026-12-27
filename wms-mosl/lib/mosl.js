@@ -5,6 +5,7 @@
 'use strict';
 const https = require('node:https');
 const { callFn } = require('./signed');
+const counts = require('./counts');          // C27: today's calls and failures, in each heartbeat
 
 const USER_AGENT = 'MOSL/V.1.1.0';
 const ALLOWED = ['/rest/login/', '/rest/report/', '/rest/book/'];
@@ -31,6 +32,7 @@ function post(ctx, path, body, timeoutMs = 30000) {
   if (!ok) return Promise.reject(new Error(`wms-mosl refuses ${path} — ${ordersAllowed ? 'not an order call' : 'order calls are off (not in live mode)'}`));
   const payload = JSON.stringify(body);
   const t0 = Date.now();
+  counts.add('rest_calls');
   return new Promise((resolve, reject) => {
     const req = https.request({ method: 'POST', hostname: new URL(BASE).hostname, path, family: 4, agent: ctx.agent, timeout: timeoutMs,
       headers: { ...headers(ctx), 'Content-Length': String(Buffer.byteLength(payload)) } }, (res) => {
@@ -39,11 +41,12 @@ function post(ctx, path, body, timeoutMs = 30000) {
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
         let json = null; try { json = JSON.parse(text); } catch (_) {}
+        if (!json || (res.statusCode || 0) >= 400) counts.add('rest_fails');
         resolve({ http: res.statusCode || 0, ms: Date.now() - t0, json, bytes: text.length, raw: json ? undefined : text.slice(0, 300) });
       });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
+    req.on('error', (e) => { counts.add('rest_fails'); reject(e); });
     req.write(payload); req.end();
   });
 }
@@ -60,6 +63,10 @@ function publicIp() {
 /** Log in to MOSL for one account (login key, e.g. VEINS): a prepared login from our own `mosl-probe`
  *  (hashed password, fresh TOTP — same as the relay), then MOSL login + access token. Never logged. */
 async function login(cfg, loginKey) {
+  counts.add('logins');
+  try { return await loginOnce(cfg, loginKey); } catch (e) { counts.add('login_fails'); throw e; }
+}
+async function loginOnce(cfg, loginKey) {
   const ctx = { agent: new https.Agent({ keepAlive: true, family: 4, maxSockets: 4 }), apiKey: '', apiSecret: '', clientId: '', publicIp: await publicIp(), authToken: '', accessToken: '' };
   const prep = await callFn(cfg, 'mosl-probe', { mode: 'relay_prepare', login_key: loginKey });
   if (prep.status !== 200 || !prep.json || !prep.json.ok) throw new Error(`prepare failed (http ${prep.status}) ${String((prep.json && prep.json.error) || '').slice(0, 120)}`);

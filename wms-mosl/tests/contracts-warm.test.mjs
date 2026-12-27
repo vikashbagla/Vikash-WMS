@@ -52,7 +52,7 @@ test('0.9.4: a start loads the lists only between 08:00 and 23:55 IST', () => {
 test('0.9.4: the service warms at start when no session was opened by recovery', async () => {
   const fs = await import('node:fs');
   const src = fs.readFileSync(new URL('../service.js', import.meta.url), 'utf8');
-  assert.match(src, /if \(!anyCtx && startWarmDue\(\)\) \{\s*try \{ anyCtx = await mosl\.login\(CFG, defaultKey\);[^\n]*contracts\.warm\(\);/);
+  assert.match(src, /if \(!anyCtx && startWarmDue\(\)\) \{\s*try \{ anyCtx = await mosl\.login\(CFG, defaultKey\);[^\n]*warmDay\(\);/);   // 1.0.0: warmDay() = contracts.warm (every list) + the price keeper
   assert.ok(src.indexOf('startWarmDue()') > src.indexOf("log('recover_failed'"), 'after recovery');
   assert.ok(src.indexOf('startWarmDue()') < src.indexOf('listener = startListening'), 'before new orders are taken');
 });
