@@ -144,7 +144,7 @@ test('daily login always logs in afresh (never reuses a held session)', async ()
     { session: async (iba, key, o) => { opts.push(o); return { authToken: 'tok' }; }, saveSession: async () => ({ ok: true }) });
   const a = await handleRead(req('login'), d);
   assert.equal(a.ok, true);
-  assert.deepEqual(opts, [{ fresh: true }]);
+  assert.deepEqual(opts, [{ fresh: true, why: 'login' }]);
 });
 
 test('a read answered "Invalid Token" logs in again once and retries', async () => {
@@ -153,7 +153,7 @@ test('a read answered "Invalid Token" logs in again once and retries', async () 
     { session: async (iba, key, o) => { opts.push(o); return { ctx: n }; } });
   const a = await handleRead(req('trades'), d);
   assert.equal(a.ok, true);
-  assert.deepEqual(opts, [{ fresh: false }, { fresh: true }]);
+  assert.deepEqual(opts, [{ fresh: false, why: 'read' }, { fresh: true, why: 'read' }]);
   assert.equal(seen.posts.length, 2);
   assert.ok(seen.logs.some(([ev]) => ev === 'read_relogin'));
 });

@@ -10,8 +10,10 @@
 //   4. Per row: matched → MOSL code added or updated; no longer in MOSL's list → code kept, row reported;
 //      expired contract → skipped (the master read leaves them out); MOSL's list is the only source — Fyers codes
 //      are not checked.
-//   5. MOSL down → tries again every 30 min that day, each try with a fresh MOSL login; codes left as they were.
-//   6. Report: its own email after each run (sent by the function); MOSL unreachable → that email + an alert.
+//   5. MOSL down → at most 3 tries 30 min apart (DP2, Pings and Checks Review v4 C19 — owner 27-Dec-2026; it made 26 on
+//      26-Dec), each with a fresh MOSL login; codes left as they were. After the 3rd: one alert, and the next try once at
+//      the next morning login (onLogin) — never a loop. If that try works: one "recovered" alert with the report.
+//   6. Report: its own email after each run (sent by the function); MOSL unreachable → one alert, only when it stops.
 // Read-only towards MOSL (only /rest/login/ and /rest/report/ — lib/mosl.js refuses anything else here).
 'use strict';
 
@@ -20,6 +22,7 @@ const FO_EXCHANGE = { NSEFO: 'NSE', BSEFO: 'BSE', MCX: 'MCX' };
 /** BSE index short names in MOSL's BSE F&O list → the master's underlying name (17-Dec; checked by bse_fo in the report). */
 const BSE_INDEX = { BSX: 'SENSEX', BKX: 'BANKEX', BIT: 'FOCIT', SX50: 'SENSEX50' };   // BIT = BSE Focused IT (Fyers FOCIT)
 const RETRY_MS = 30 * 60000;
+const MAX_TRIES = 3;                     // C19 (27-Dec-2026): then stop, one alert, next try at the next morning login
 const START_MIN = 10 * 60 + 30;          // 10:30 IST, Saturday
 const LAST_MIN = 23 * 60;                // no new try after 23:00 IST; a failure then is final for the day
 
@@ -132,6 +135,7 @@ class CodesSync {
   constructor({ call, login, forget, post, log = () => {}, now = () => Date.now() }) {
     Object.assign(this, { call, login, forget, post, log, now });
     this.running = false; this.doneDay = null; this.lastTry = 0; this.attempts = 0; this.attemptsDay = null; this.pendingButton = false;
+    this.pendingLogin = false;            // stopped after MAX_TRIES: try once at the next morning login
     this.last = null;
   }
 
@@ -142,6 +146,7 @@ class CodesSync {
     if (this.pendingButton) { this.pendingButton = false; return this.run('button'); }
     if (p.day !== 6 || p.min < START_MIN || p.min > LAST_MIN || this.doneDay === p.date) return;
     if (this.attemptsDay !== p.date) { this.attemptsDay = p.date; this.attempts = 0; this.lastTry = 0; }
+    if (this.attempts >= MAX_TRIES) return;                          // stopped for today; the next morning login tries once
     if (this.lastTry && this.now() - this.lastTry < RETRY_MS) return;
     return this.run(this.attempts ? 'retry' : 'saturday');
   }
@@ -149,7 +154,14 @@ class CodesSync {
   /** The Master Data button (database notice). */
   request() { this.pendingButton = true; }
 
-  async run(trigger) {
+  /** C19 / DP2.4: the morning login is a natural point — a refresh that stopped tries once now. */
+  onLogin() {
+    if (!this.pendingLogin || this.running) return null;
+    this.pendingLogin = false;
+    return this.run('retry', { afterStop: true });
+  }
+
+  async run(trigger, opts = {}) {
     if (this.running) return null;
     this.running = true; this.lastTry = this.now();
     const p = istParts(this.now());
@@ -169,17 +181,20 @@ class CodesSync {
       const master = await this.call('rows', {});
       if (!master || !master.ok) throw new Error(`master read failed: ${(master && master.error) || 'no reply'}`);
       const { changes, counts } = compare(lists, master);
-      const a = await this.call('apply', { run_id: runId, trigger, changes, counts });
+      const a = await this.call('apply', { run_id: runId, trigger, changes, counts, after_stop: !!opts.afterStop });
       if (!a || !a.ok) throw new Error(`write failed: ${(a && a.error) || 'no reply'}`);
       if (trigger !== 'button') this.doneDay = p.date;
       this.last = { at: new Date().toISOString(), ok: true, trigger, counts: { ...counts, by: undefined, ids: undefined, bse_fo: undefined }, written: a.written };
       this.log('mosl_codes_done', this.last);
       return this.last;
     } catch (e) {
-      const final = trigger === 'button' || istParts(this.now()).min >= LAST_MIN - 30;
+      // final = this try ends the retries: the 3rd try of the day, the button (one try), or the day's last half hour.
+      // A recovery try at the morning login that fails again stays quiet (no repeat alert, DP2.4).
+      const final = !opts.afterStop && (trigger === 'button' || this.attempts >= MAX_TRIES || istParts(this.now()).min >= LAST_MIN - 30);
+      if (trigger !== 'button' && (final || opts.afterStop)) this.pendingLogin = true;
       this.last = { at: new Date().toISOString(), ok: false, trigger, error: String(e.message).slice(0, 200), attempt: this.attempts };
       this.log('mosl_codes_failed', this.last);
-      try { await this.call('failed', { run_id: runId, trigger, error: this.last.error, attempt: this.attempts, final }); } catch (_) {}
+      try { await this.call('failed', { run_id: runId, trigger, error: this.last.error, attempt: this.attempts, final, next: 'the next morning login' }); } catch (_) {}
       return this.last;
     } finally {
       if (ctx) { try { this.forget(ctx); } catch (_) {} }
@@ -188,4 +203,4 @@ class CodesSync {
   }
 }
 
-module.exports = { CodesSync, compare, expiryOf, isInav };
+module.exports = { CodesSync, compare, expiryOf, isInav, MAX_TRIES };

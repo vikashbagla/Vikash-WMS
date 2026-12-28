@@ -7,6 +7,18 @@
 //
 // Secrets: read from wms-live's existing .env on the Droplet (WMS_ENV_FILE) — nothing new to set up.
 // Broker sessions arrive in signed gate replies, stay in memory, are never logged (R11.2).
+//
+// 1.0.0 (27-Dec-2026, Pings and Checks Review v4, tracker steps 4 and 5 — owner's go):
+//   • Market hours first (DP1, C3, C4): today's calendar read once in the morning (lib/day.js); the order and price
+//     connections open 5 min before the day's first open and close 5 min after its last close — nothing at night or on
+//     holidays. The price connection keeps one contract flowing (the nearest GOLDM future) so Fyers never drops it quiet.
+//   • Retries stop (DP2): 3 failed tries → one iPhone alert; then one try at each natural point; one "recovered" alert.
+//   • Ready in the morning (DP10, C5, C34): sessions of every Fyers account with today's login, the contract lists, the
+//     calendar — loaded at the start and after the morning login, never on an order's path.
+//   • Triggers instead of clocks (DP4): the GTT list is read once at the open and when an unlinked order arrives (C7);
+//     a new session arrives as a database notice (C8, migration 238) instead of a check every minute; the queue is read at
+//     each start and line repair only (C11); the self-heal check runs at the start, after a login and at the open (C10).
+//   • Counted (DP9, C27): today's calls and failures to Fyers in every heartbeat.
 
 'use strict';
 
@@ -28,6 +40,10 @@ const { FyersPrices } = require('./lib/prices');
 const { startListening } = require('./lib/listen');
 const { FyersBroker, FyersOrderFeed } = require('./broker/fyers');
 const { scrub } = require('./lib/scrub');
+const { Retry } = require('./lib/retry');
+const { MarketDay } = require('./lib/day');
+const counts = require('./lib/counts');
+const VERSION = `wms-fyers/${require('./package.json').version}`;
 
 const MODE = 'live';                                     // the only mode since 18-Dec (shadow and test removed)
 const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
@@ -56,19 +72,58 @@ const pgConfig = { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) 
 // one connection kept open (20-Dec: the default closed it after 10 s idle, so the minute session check opened a new
 // database connection every minute — ~1,440 connection log lines a day)
 const pool = new pg.Pool({ ...pgConfig, max: 1, idleTimeoutMillis: 0, keepAlive: true, ssl: { rejectUnauthorized: false } });
-const { minuteCheck, workingCount } = require('./lib/queue-check');
+const { workingCount } = require('./lib/queue-check');
 const gate = new Gate({ url: GATE_URL, anonKey: process.env.SUPABASE_ANON_KEY, secret: process.env.WMS_LIVE_HMAC_SECRET, log });
 const contracts = new Contracts({ log });
+const istDay = (ms = Date.now()) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
 
-// opening time per exchange: from the gate's claim (market_hours, special sessions included);
-// before any claim, the usual times (MCX 09:00, NSE / BSE 09:15 IST)
-const opens = new Map();
+let engine; let prices; let listener;
+const feeds = new Map();
+const broker = new FyersBroker({ appId: APP_ID, log, onCount: (k) => counts.add(k) });
+
+// DP2.3 / 2.5: one alert when a connection's retries stop, one when it is back (gate → alert log + iPhone)
+const alertOwner = (code, text, glyph = '🔴', account = null) =>
+  gate.call('alert', { event: { code, text, glyph, account } }).catch((e) => log('alert_failed', { code, err: e.message }));
+const feedRetry = new Map();                              // account → Retry (kept across reconnects: one stop = one alert)
+function retryFor(account) {
+  if (!feedRetry.has(account)) feedRetry.set(account, new Retry({ name: `order_feed:${String(account).slice(0, 8)}`, log,
+    onStop: (x) => alertOwner('FYERS_ORDER_FEED_STOPPED', `Fyers order connection stopped retrying after ${x.fails} failed tries (${x.error || 'no answer'}). `
+      + 'Fyers fills reach WMS only by reading the order book until it is back. Next try: at the next order, the next login, or in 30 min (market hours only).', '🔴', account),
+    onRecover: (x) => alertOwner('FYERS_ORDER_FEED_RECOVERED', `Fyers order connection is back (down ${x.down_min} min).`, '🟢', account) }));
+  return feedRetry.get(account);
+}
+const priceRetry = new Retry({ name: 'price_feed', log,
+  onStop: (x) => alertOwner('FYERS_PRICE_FEED_STOPPED', `Fyers price connection (wms-fyers) closed ${x.fails} times in a row without reconnecting. `
+    + 'A Fyers order that needs prices waits until it is back. Next try: in 30 min (market hours only) or at the next login.'),
+  onRecover: (x) => alertOwner('FYERS_PRICE_FEED_RECOVERED', `Fyers price connection (wms-fyers) is back (down ${x.down_min} min).`, '🟢') });
+
+// C34 / DP10: today's market calendar, read once in the morning on the listen line (the gate only while the line is down);
+// again on a calendar edit (notice wms_market_changed, migration 237) or at a new day
+const day = new MarketDay({ log, read: async (exchange, segment) => {
+  if (listener && typeof listener.query === 'function') {
+    try { return (await listener.query('select public.wms_gate_market($1, $2) as v', [exchange, segment])).rows[0].v; } catch (_) { /* the gate below */ }
+  }
+  return gate.call('market', { exchange, segment });
+} });
+/** Inside today's trading window? From the calendar; if it cannot be read, weekdays 08:55–23:59 IST (never at night). */
+function inWindowNow(nowMs = Date.now()) {
+  const v = day.inWindow(nowMs); if (v != null) return v;
+  const d = new Date(nowMs + 5.5 * 3600e3), m = d.getUTCHours() * 60 + d.getUTCMinutes(), wd = d.getUTCDay();
+  return wd >= 1 && wd <= 5 && m >= 8 * 60 + 55 && m <= 23 * 60 + 59;
+}
+/** Does any market open today? (calendar; weekdays when it cannot be read) */
+function tradingToday(nowMs = Date.now()) {
+  if (day.fresh()) return day.window() !== null;
+  const wd = new Date(nowMs + 5.5 * 3600e3).getUTCDay(); return wd >= 1 && wd <= 5;
+}
+
+// opening time per exchange (stage-1 hold-over, R4.6): from today's calendar (special sessions included); before it is
+// read, the usual times (MCX 09:00, NSE / BSE 09:15 IST)
 const sessions = {
   openAt(exchange, nowMs) {
-    const known = opens.get(exchange);
-    if (known && new Date(known).toISOString().slice(0, 10) === new Date(nowMs + 5.5 * 3600e3).toISOString().slice(0, 10)) return known;
-    const ist = new Date(nowMs + 5.5 * 3600e3); const d = ist.toISOString().slice(0, 10);
-    return Date.parse(`${d}T${exchange === 'MCX' ? '09:00' : '09:15'}:00+05:30`);
+    const known = day.openAt(exchange, nowMs);
+    if (known) return known;
+    return Date.parse(`${istDay(nowMs)}T${exchange === 'MCX' ? '09:00' : '09:15'}:00+05:30`);
   },
 };
 
@@ -78,23 +133,23 @@ async function priceSession() {
   return rows[0]?.u?.token || null;
 }
 
-let engine; let prices; let listener;
-const feeds = new Map();
-const broker = new FyersBroker({ appId: APP_ID, log });
-
+/** C3: the price connection object for today's session. Opened only inside the window (dayTick); a start before the
+ *  morning login waits for the session notice (C8) instead of asking every minute. */
 async function startPrices(onQuote) {
-  for (;;) {
-    let token = null;
-    try { token = await priceSession(); } catch (e) { log('price_session_failed', { err: e.message }); }
-    if (token) {
-      prices = new FyersPrices({ appId: APP_ID, token, fyersDataSocket: fyers.fyersDataSocket, logPath: LOG_DIR, onQuote,
-        onState: (s) => log('price_feed', { state: s }), log });
-      for (const [sym, n] of priceUsers) if (n > 0) prices.subscribe(sym);   // asked for before the socket existed
-      prices.start();
-      return;
-    }
-    log('no_price_session_yet', {}); await realClock.sleep(60000);
-  }
+  if (prices) return;
+  let token = null;
+  try { token = await priceSession(); } catch (e) { log('price_session_failed', { err: e.message }); }
+  if (!token) { log('no_price_session_yet', { waits_for: 'session notice' }); return; }
+  prices = new FyersPrices({ appId: APP_ID, token, fyersDataSocket: fyers.fyersDataSocket, logPath: LOG_DIR, onQuote,
+    onState: (s) => log('price_feed', { state: s }), log, retry: priceRetry, onCount: (k) => counts.add(k) });
+  for (const [sym, n] of priceUsers) if (n > 0) prices.subscribe(sym);   // asked for before the connection existed
+  const k = contracts.keeper(); if (k) prices.setKeeper(k);
+}
+function ensurePrices() {
+  if (!prices) return;
+  if (!prices.keeper) { const k = contracts.keeper(); if (k) prices.setKeeper(k); }
+  if (prices.closedForDay) return;                         // closed at last night's close: the next session restarts the service
+  if (!prices.started) { prices.start(); log('price_feed_opened', { keeper: prices.keeper }); }
 }
 // one price socket for the whole process (socket budget, Build Plan §2.3.1); counted per symbol, so two orders
 // on one contract never drop each other's subscription
@@ -106,7 +161,9 @@ const lazyPrices = {
 
 // ───────────────────────── claiming rows (live queue, new-format rows only) ─────────────────────────
 let draining = false; let again = false;
+let ready = false;                                 // R9.3: no new row is claimed before restart recovery has finished
 async function drainQueue(why, heardAt = null) {   // heardAt: when the database's notice arrived (timing, 3.8.30)
+  if (!ready) return;                              // the start drains once itself, right after recovery
   if (draining) { again = true; return; }
   draining = true;
   try {
@@ -119,8 +176,7 @@ async function drainQueue(why, heardAt = null) {   // heardAt: when the database
         if (r.kill_switch || !r.command) break;
         const c = r.command;
         broker.setSession(c.iba_id, r.broker.api_access_token);
-        ensureFeed(c.iba_id, r.broker.api_access_token);
-        if (r.session && r.session.open_at) opens.set(r.contract.exchange, Date.parse(r.session.open_at));
+        ensureFeed(c.iba_id, r.broker.api_access_token, 'order');
         const k = await contracts.get(c.broker_symbol);
         const row = { ...c, account_id: c.iba_id, rule_set: r.rule_set,
           contract: { exchange: r.contract.exchange, lot_size: r.contract.lot_size || (k && k.lot) || 1, tick: k ? k.tick : 0 },
@@ -137,15 +193,40 @@ async function drainQueue(why, heardAt = null) {   // heardAt: when the database
   finally { draining = false; }
 }
 
-function ensureFeed(account, token) {
-  const f = feeds.get(account);
-  if (f && f.token === token) return;
-  if (f) f.stop();
-  const feed = new FyersOrderFeed({ appId: APP_ID, account, token, WebSocket,
-    onOrder: (a, u) => engine.onOrderUpdate(a, u),
-    onStale: (a) => { log('order_feed_stale', { account: a }); gapFill(a); },
-    onReconnect: (a) => gapFill(a), log });
-  feeds.set(account, feed); feed.start();
+/** C4: an account's order connection — created with its session, OPENED only inside the trading window (never at night).
+ *  An order or a login inside the window is a natural point for a stopped connection to try once (DP2.4). */
+function ensureFeed(account, token, why = 'window') {
+  let f = feeds.get(account);
+  if (!f || f.token !== token) {
+    if (f) f.stop();
+    f = new FyersOrderFeed({ appId: APP_ID, account, token, WebSocket, retry: retryFor(account), onCount: (k) => counts.add(k),
+      onOrder: (a, u) => engine.onOrderUpdate(a, u),
+      onStale: (a) => { log('order_feed_stale', { account: a }); gapFill(a); },
+      onReconnect: (a) => gapFill(a), log });
+    feeds.set(account, f);
+  }
+  if (!inWindowNow()) return;
+  if (f.timer || f.state === 'connecting' || f.state === 'open') return;
+  if (f.retry.stopped && !f.retry.mayTry(why === 'window' ? 'timer' : why)) return;
+  f.start();
+}
+
+/** C34 / DP10: every Fyers account with today's login gets its session now (ids on the listen line, each session through
+ *  the signed gate — never logged), so its order connection opens at the open, not at its first order. */
+async function loadSessions(why) {
+  let ids = [];
+  try { ids = (await listener.query('select public.wms_fyers_session_accounts() as a')).rows[0].a || []; }
+  catch (e) { return log('session_accounts_failed', { err: e.message }); }
+  for (const iba of ids) {
+    if (broker.tokens.get(iba)) continue;
+    try {
+      counts.add('session_reads');
+      const s = await gate.call('read_session', { iba });
+      const token = s && s.sessions && s.sessions[iba];
+      if (token) { broker.setSession(iba, token); ensureFeed(iba, token, why === 'login' ? 'login' : 'window'); }
+    } catch (e) { log('session_read_failed', { account: String(iba).slice(0, 8), err: e.message }); }
+  }
+  log('sessions_loaded', { why, accounts: ids.length });
 }
 
 async function gapFill(account) {                         // R7.4: read the book, bring every order up to date
@@ -156,6 +237,7 @@ async function gapFill(account) {                         // R7.4: read the book
 
 function makeEngine() {
   return new Engine({ clock: realClock, broker, reporter: gate.reporter(), prices: lazyPrices, sessions,
+    gttCheckMs: 0,      // 1.0.0 (C7): no GTT clock — read at the open (dayTick) and when an unlinked order arrives
     priceFeedUp: () => !!(prices && prices.connected),
     foreignOrders: process.env.WMS_FYERS_FOREIGN === 'nudge' ? 'nudge' : 'ignore',   // parallel run with wms-live
     bandWaitMs: 0,      // 18-Dec (owner): Fyers' price feed never sends the day's band (9 of 9 orders waited 2 s for nothing) — no band check before sending; Fyers refuses an out-of-band price itself (Rulebook F15)
@@ -186,7 +268,7 @@ async function recoverLive() {
     const token = (w.sessions || {})[account];
     if (!token) { log('recover_no_session', { account: account.slice(0, 8), orders: list.length }); continue; }
     broker.setSession(account, token);
-    ensureFeed(account, token);
+    ensureFeed(account, token, 'login');
     await engine.recover(list, account);
     n += list.length;
   }
@@ -195,27 +277,93 @@ async function recoverLive() {
 
 async function runLive() {
   engine = makeEngine();
-  startPrices((s, q) => engine.onQuote(s, q));
+  const { handleRead } = require('./lib/reads');
+  // the live queue's NOTIFY channel (the claim hands out new-format rows only); account reads on request (wms_fyers_read,
+  // migration 233); 1.0.0: calendar edits (wms_market_changed, 237) and saved sessions (wms_session_saved, 238)
+  listener = startListening({ Client: pg.Client, pgConfig,
+    channels: ['wms_live_commands_new', 'wms_fyers_read', 'wms_market_changed', 'wms_session_saved', 'wms_deploy_request', 'wms_deploy_done'],
+    probeChannel: 'wms_probe_fyers_live',
+    onNotify: (channel, payload) => {
+      if (channel === 'wms_fyers_read') return handleRead(payload, { broker, gate, log }).catch((e) => log('read_failed', { err: e.message }));
+      if (channel === 'wms_market_changed') return day.load('calendar_changed').then(() => dayTick()).catch(() => {});
+      if (channel === 'wms_session_saved') return onSessionSaved(payload).catch((e) => log('session_notice_failed', { err: e.message }));
+      if (channel === 'wms_deploy_request') return deploys && deploys.onRequest(payload).catch((e) => log('deploy_failed', { err: e.message }));   // C26
+      if (channel === 'wms_deploy_done') return codeRestart.onDeployDone(payload);                                                         // C14
+      return drainQueue('notify', Date.now());
+    },
+    // C11: the queue is read at every start and every line repair — the only times a notice can be missed (your call 27-Dec)
+    onConnect: () => drainQueue('gap-fill-on-connect'), log });
+  // morning readiness (DP10): calendar, contract lists, working orders, every account's session, the price connection
+  await waitForLine(10000);
+  await day.load('start').catch(() => {});
+  contracts.warm().then(() => { if (prices && !prices.keeper) ensurePrices(); }).catch(() => {});
   try { const n = await recoverLive(); log('recovered', { orders: n }); }
   catch (e) { log('recover_failed', { err: e.message }); }
-  // the live queue's NOTIFY channel; the claim hands out new-format rows only
-  // 0.3.0 (23-Dec, Rulebook R13): account reads on request come on channel wms_fyers_read (migration 233, lib/reads.js)
-  const { handleRead } = require('./lib/reads');
-  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new', 'wms_fyers_read'], probeChannel: 'wms_probe_fyers_live',
-    onNotify: (channel, payload) => (channel === 'wms_fyers_read'
-      ? handleRead(payload, { broker, gate, log }).catch((e) => log('read_failed', { err: e.message }))
-      : drainQueue('notify', Date.now())),
-    onConnect: () => drainQueue('gap-fill-on-connect'), log });
-  // belt and braces: a missed notice waits at most 60 s. 20-Dec: checked on the listen line; the gate only when a row waits
-  setInterval(() => { minuteCheck({ listener, broker: 'fyers', drain: drainQueue, log }); }, 60000);
+  ready = true; drainQueue('start');                       // C11: the queue read of the start
+  deploys = new DeployRequests({ query: (q, p) => listener.query(q, p), log });
+  deploys.start().catch((e) => log('deploy_start_failed', { err: e.message }));   // C26: requests made while it was down
+  if (tradingToday()) await loadSessions('start').catch(() => {});
+  await startPrices((s, q) => engine.onQuote(s, q));
+  setTimeout(() => selfHeal('start'), 4 * 60000 + 30000);  // C10: once after the start (recovery has had its 4 minutes)
+  setInterval(() => { dayTick().catch((e) => log('day_tick_failed', { err: e.message })); }, 20000);
+  dayTick().catch(() => {});
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
   loop();
+}
+
+function waitForLine(ms) {
+  const t0 = Date.now();
+  return new Promise((res) => { const w = () => (listener && listener.state && listener.state.connected) || Date.now() - t0 > ms ? res() : setTimeout(w, 200); w(); });
+}
+
+// C8 (migration 238): a session saved. A new Fyers session on a trading day → stop cleanly (never mid-chase) and systemd
+// starts the service again: the start opens the price connection and every order connection with the new session and
+// rebuilds the working orders (R9.3). On a day with no market nothing needs it — ignored (the next trading day's login
+// sends its own notice). Before any price connection existed (a start before the login): just load it.
+let restartFor = null;
+let deploys = null;
+async function onSessionSaved(payload) {
+  let p = {}; try { p = JSON.parse(payload || '{}'); } catch (_) {}
+  if (p.broker !== 'fyers') return;
+  if (!tradingToday()) return log('session_saved_ignored', { why: 'no market today' });
+  log('session_saved', { account: String(p.iba || '').slice(0, 8) });
+  if (!prices) { await startPrices((s, q) => engine.onQuote(s, q)); await loadSessions('login'); setTimeout(() => selfHeal('login'), 60000); return dayTick(); }
+  restartFor = 'session-saved';                             // dayTick does it as soon as no chase is running
+  return dayTick();
+}
+
+// C3 / C4 / C7 / C10: one local clock (no call to Fyers or the database unless something is due): open the connections in
+// the window, close them after it; at the window's start read the GTT list once and run the self-heal check.
+let lastDay = istDay(); let wasInWindow = null;
+async function dayTick() {
+  if (istDay() !== lastDay) { lastDay = istDay(); priceRetry.newDay(); for (const r of feedRetry.values()) r.newDay(); }
+  await day.tick().catch(() => {});
+  codeRestart.check();                                     // C14: a deploy's restart waiting for the chase / the close
+  if (restartFor) {
+    if (chasingNow()) return log('session_rotated_waiting', {});
+    const why = restartFor; restartFor = null; log('session_rotated', {}); return stop(why);
+  }
+  const inWin = inWindowNow();
+  if (inWin) {
+    for (const [a, f] of feeds) ensureFeed(a, f.token, 'window');
+    ensurePrices();
+    if (prices && prices.started && priceRetry.stopped && priceRetry.mayTry('timer')) prices.retryNow();   // DP2.4: one try every 30 min
+    if (wasInWindow === false || wasInWindow === null) {
+      log('window_open', { window: day.windowText() });
+      engine.gttReadAll(wasInWindow === null ? 'start' : 'open');                                  // C7: once at the open
+      if (wasInWindow === false) selfHeal('open');                                                // C10
+    }
+  } else {
+    for (const f of feeds.values()) if (!f.paused || f.state !== 'closed') f.close();
+    if (prices && prices.started) prices.closeForDay();
+  }
+  wasInWindow = inWin;
 }
 
 // ───────────────────────── health, heartbeat, stop ─────────────────────────
 function health() {
   return {
-    service: 'wms-fyers', mode: MODE, up_s: Math.round((Date.now() - START) / 1000),
+    service: 'wms-fyers', mode: MODE, version: VERSION, up_s: Math.round((Date.now() - START) / 1000),
     listening: listener ? listener.state : null,
     price_feed: prices ? { connected: prices.connected, ticks: prices.ticks, symbols: [...prices.symbols] } : null,
     order_feeds: Object.fromEntries([...feeds].map(([a, f]) => [a.slice(0, 8), { state: f.state, events: f.events }])),
@@ -226,7 +374,8 @@ http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(health(), null, 1));
 }).listen(PORT, '127.0.0.1');
-setInterval(() => log('heartbeat', health()), 60000);
+// C28 (Pings and Checks Review v4): one health line every 10 min — the history the database heartbeat (latest only) lacks
+setInterval(() => log('health', beatState()), 600000);
 
 // Database heartbeat (Rulebook R9.1.1, owner 07-Dec): every minute, row 3 of wms_live_heartbeat — the same shape as
 // wms-live's row 1 — written on the listen line (public.wms_fyers_beat, migration 196). The 15-minute checker
@@ -237,19 +386,23 @@ function beatState() {
   const okAt = st && st.probe && st.probe.okAt;
   const listen = { ok: !!(st && st.connected && okAt && Date.now() - okAt < 180000), ok_at: okAt ? new Date(okAt).toISOString() : null,
     checks: st && st.probe ? st.probe.checks : 0, reconnects: st ? st.reconnects : 0, last_fail: st ? st.lastFail : null };
-  // a reconnect of a few seconds is not an outage (fix 09-Dec: Fyers drops a price socket with no data every ~2 min
-  // and it is back in ~5 s); 'down' only after 30 s down without a break
+  // a reconnect of a few seconds is not an outage (fix 09-Dec: Fyers drops a quiet price socket and it is back in ~5 s);
+  // 'down' only after 30 s down without a break
   const priceUp = !!(prices && (prices.connected || (prices.downSince && Date.now() - prices.downSince < 30000)));
   const feeds = Object.values(h.order_feeds);
-  // an account's order feed opens on its first claim (ensureFeed); live with no account yet = idle, not down
-  // (owner 07-Dec, go-live night). Once any feed exists, every feed must be open.
-  const feedsUp = feeds.every((f) => f.state === 'open');
-  const up = priceUp && feedsUp;
-  const status = up ? 'subscribed' : (h.up_s < 120 ? 'starting' : 'down');
-  return { service: 'wms-fyers', mode: MODE, ws_subscribed: up, ws_status: status, uptime_seconds: h.up_s, listen,
-    order_feeds_idle: feeds.length === 0,
-    price_feed: h.price_feed && { connected: priceUp, ticks: h.price_feed.ticks, symbols: h.price_feed.symbols.length },
-    order_feeds: h.order_feeds, engine: h.engine && { working: h.engine.working, chasing: h.engine.chasing } };
+  // 1.0.0 (C3, C4): inside the trading window the price connection and every account's order connection should be open;
+  // outside it nothing is open and that is normal ("idle"). In the window with no account yet = idle too (07-Dec rule).
+  const inWin = inWindowNow();
+  const idle = !inWin || (feeds.length === 0 && !prices);
+  const up = !inWin || (priceUp && feeds.every((f) => f.state === 'open'));
+  const stopped = priceRetry.stopped || [...feedRetry.values()].some((r) => r.stopped);
+  const status = stopped ? 'retry_stopped' : up ? (idle ? 'idle' : 'subscribed') : (h.up_s < 120 ? 'starting' : 'down');
+  return { service: 'wms-fyers', mode: MODE, version: VERSION, ws_subscribed: up && !stopped, ws_status: status, uptime_seconds: h.up_s, listen,
+    order_feeds_idle: idle,
+    price_feed: h.price_feed && { connected: priceUp, ticks: h.price_feed.ticks, symbols: h.price_feed.symbols.length, keeper: prices ? prices.keeper : null },
+    order_feeds: h.order_feeds, engine: h.engine && { working: h.engine.working, chasing: h.engine.chasing },
+    window: day.windowText(), counts: counts.snapshot(),                       // C27: today's calls and failures to Fyers
+    retries: { price_feed: priceRetry.snapshot(), order_feeds: Object.fromEntries([...feedRetry].map(([a, r]) => [a.slice(0, 8), r.snapshot()])) } };
 }
 let beatFailLogged = false;
 function dbBeat() {
@@ -288,58 +441,47 @@ function chasingNow() {
   const e = engine;
   return !!e && [...e.orders.values()].some((o) => ['stage1', 'stage2', 'gap'].includes(o.phase) && !['FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status));
 }
-setInterval(() => {
+// 1.0.1 (C14, Pings and Checks Review v4): once deploys come on request (C26), new code is picked up when the deploy says
+// so (notice wms_deploy_done) — never mid-chase, and outside market hours unless the request says now. Until the Droplet
+// part is installed, the old once-a-minute look at its own files stays (local only).
+const { DeployRequests, CodeRestart } = require('./lib/deploy');
+const DEPLOY_ON_REQUEST = fs.existsSync(process.env.WMS_DEPLOY_DIR || '/run/wms-deploy');
+const codeRestart = new CodeRestart({ codeChanged: () => { const n = codePrint(); return !!n && n !== BOOT_PRINT; },
+  chasing: () => chasingNow(), inWindow: () => inWindowNow(), stop, log });
+if (!DEPLOY_ON_REQUEST) setInterval(() => {
   const now = codePrint();
   if (!now || now === BOOT_PRINT) return;
   if (chasingNow()) return log('code_changed_waiting', {});
   stop('code-changed');
 }, 60000);
 
-// 14-Dec: a restart before the morning login left no orders followed after the login — fixed by the health check below.
-// Daily Fyers session (fix 08-Dec: the price socket kept last night's session, Fyers expired it in the morning,
-// the feed died and a Scalp MARKET entry was refused NO_PRICE at 09:15). Every minute: if the session in the
-// database is newer than the one the price socket was opened with, stop cleanly (never mid-chase) and systemd
-// restarts the service — the start reads the new session for the price socket and restart recovery (R9.3)
-// reopens each account's order feed with it. Same approach as wms-scalp-ws ("token rotated — restarting").
-setInterval(async () => {
-  if (!prices) return;
-  let token = null;
-  try { token = await priceSession(); } catch (_) { return; }
-  if (!token || token === prices.token) return;
-  if (chasingNow()) return log('session_rotated_waiting', {});
-  log('session_rotated', {});
-  stop('session-rotated');
-}, 60000);
-
-// Health check and self-heal (14-Dec, your rule): the Droplet rebooted at 07:30, before the 08:00 Fyers login. Recovery
-// found no session, so no order was rebuilt, and the session check above never fired (it only reacts to a session
-// that CHANGES). The service then followed 0 orders while 7 rested at Fyers, until a restart at 08:58.
-// Every 5 minutes: if the live queue has working orders, a session exists for their account, and this process is
-// following none of them, stop cleanly so systemd restarts it — the start rebuilds the orders (R9.3). Never mid-chase;
-// not in the first 4 minutes after a start (recovery may still be running). Each self-heal raises one alert.
+// Health check and self-heal (14-Dec, your rule; R9.3): if the live queue has working orders with a session and this
+// process follows none of them, stop cleanly so systemd restarts it — the start rebuilds the orders. Never mid-chase; not
+// in the first 4 minutes after a start. Each self-heal raises one alert.
+// 1.0.0 (C10, your call 27-Dec): no longer every 5 minutes — at the start (4.5 min in), after a login and at the open.
 const STARTED_AT = Date.now();
-setInterval(async () => {
+async function selfHeal(why) {
   if (!engine) return;
   if (Date.now() - STARTED_AT < 4 * 60000) return;
   if (engine.orders.size > 0) return;
-  // 20-Dec: read on the listen line (no function call); the gate only if the line is down
+  // read on the listen line (no function call); the gate only if the line is down
   let n = await workingCount(listener, 'fyers', true);
   if (n == null) {
     let w;
     try { w = await gate.working('fyers'); } catch (e) { return log('health_check_failed', { err: e.message }); }
     n = (w.rows || []).filter((r) => (w.sessions || {})[r.iba_id]).length;
   }
-  const withSession = { length: n };
-  if (!withSession.length) return;
+  log('health_check', { why, working_in_queue: n, followed: engine.orders.size });
+  if (!n) return;
   if (chasingNow()) return log('health_waiting', {});
   log('health_orders_not_followed', { working_in_queue: n, followed: 0 });
-  try { await gate.call('alert', { event: { code: 'ORDERS_NOT_FOLLOWED', text: `wms-fyers was following 0 of ${withSession.length} working orders — restarting itself to rebuild them (R9.3)` } }); } catch (_) {}
+  try { await gate.call('alert', { event: { code: 'ORDERS_NOT_FOLLOWED', text: `wms-fyers was following 0 of ${n} working orders — restarting itself to rebuild them (R9.3)` } }); } catch (_) {}
   stop('health-orders-not-followed');
-}, 5 * 60000);
+}
 
 process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 
-log('starting', { port: PORT, gate: GATE_NAME });
+log('starting', { version: VERSION, port: PORT, gate: GATE_NAME });
 
 runLive().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });

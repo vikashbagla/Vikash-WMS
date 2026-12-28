@@ -36,7 +36,8 @@ class Engine {
     this.feedCount = new Map();                // account → order-feed events (R7.2)
     this.restFillCount = new Map();
     this.unknown = new Map();                  // broker id → first seen (R7.13)
-    this.gttCheckMs = deps.gttCheckMs ?? 15000; // GTT list read while a WMS GTT rests (no feed for GTTs)
+    this.gttCheckMs = deps.gttCheckMs ?? 15000; // GTT list read while a WMS GTT rests (no feed for GTTs); 0 = by event only (C7)
+    this.gttHints = new Map();                 // account → when to read its GTT list (C7: an untagged order arrived)
     this.gttCheckedAt = new Map();             // account → last GTT list read
     this.gttChecking = new Set();
     this.stopping = false;
@@ -451,6 +452,8 @@ class Engine {
       o.filled = lotsFilled; o.avg = u.avgPrice ?? o.avg;
       if (u.source === 'rest') this.restFillCount.set(o.account, (this.restFillCount.get(o.account) || 0) + 1);
       if (o.trigger != null && !o.triggered) this._triggered(o, 'first fill');   // R4.5
+    } else if (lotsFilled > 0 && lotsFilled === o.filled && u.avgPrice != null) {
+      o.avg = u.avgPrice;                                       // R7.18 (28-Dec): a price-only correction is kept
     }
     if ((status === 'CANCELLED' || status === 'EXPIRED') && this._carryDrop(o)) {   // R7.17: a fired CARRY order ended unfilled
       o.rearming = true;
@@ -463,7 +466,8 @@ class Engine {
   _applyStatus(o, status, before) {
     this._advance(o, status);
     if (o.status !== before.status || o.filled !== before.filled) {   // only real changes (R7.9, C80)
-      this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
+      if (FINAL.has(o.status) && o.filled > 0 && !o.priceChecked) this._finalPrice(o);   // R7.18: final average from the book
+      else this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
       this._checkFeed(o);
     }
     if (o.status === 'FILLED' && o.other && !FINAL.has(o.other.status)) this._cancelOther(o);
@@ -476,6 +480,21 @@ class Engine {
    *  on every row before it (the order's own row last), so the engine sees the order end once, as one order
    *  (filled → FILLED; cancelled by you → CANCELLED, its rules apply). No broker number is sent, so nothing is
    *  copied onto a fired row; the fills stay counted once, on the rows that filled (Fill Booking rule 14). */
+  /** R7.18 (28-Dec-2026): an order that ends with fills is reported with the broker's FINAL average, read once from
+   *  the order book — the feed's average can lag its lot count on a fast multi-piece fill (28-Dec PNBHOUSING roll:
+   *  12 lots reported with the average of the first 4 trades). Book not readable, or its lots differ → the feed's
+   *  average is kept. Its lots never change here; only the price. */
+  async _finalPrice(o) {
+    o.priceChecked = true;
+    const book = await this._call(() => this.broker.orderBook(o.account));
+    const x = book && book.ok ? (book.orders || []).find((y) => (o.brokerId && y.id === o.brokerId) || (o.row.broker_tag && y.tag === o.row.broker_tag)) : null;
+    if (x && x.avgPrice != null && Number(x.avgPrice) > 0 && this._toLots(o, x.filledQty || 0) === o.filled) {
+      if (Number(x.avgPrice) !== Number(o.avg)) this.log('final_price', { row: o.row.id, feed: o.avg, book: Number(x.avgPrice) });
+      o.avg = Number(x.avgPrice);
+    } else this.log('final_price_unread', { row: o.row.id, why: x ? 'lots differ' : (book && book.ok ? 'not in book' : 'book not read') });
+    await this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
+  }
+
   _echoEnd(o) {
     o.echoed = true;
     const ids = o.echoIds.slice();
@@ -608,6 +627,19 @@ class Engine {
   /** Read Fyers' GTT list for one account and bring every resting WMS GTT in line with it:
    *  cancelled / expired / gone at Fyers → row CANCELLED + 🔴; rejected → REJECTED + 🔴; triggered but
    *  its order not yet linked → linked from the order book; values changed → recorded + 🔴. */
+  _restingGtts(account) {
+    return [...this.orders.values()].filter((o) => (account == null || o.account === account) && o.phase === 'gtt' && !FINAL.has(o.status));
+  }
+
+  /** 1.0.0 (C7, your call 27-Dec): read the GTT list of every account with a resting WMS GTT — once at the day's open
+   *  (catches a GTT cancelled, expired or rejected outside WMS since the last read). Returns the accounts read. */
+  gttReadAll(why = 'open') {
+    const accts = [...new Set(this._restingGtts(null).map((o) => o.account))];
+    for (const a of accts) this.checkGtts(a).catch((e) => this.log('gtt_check_failed', { account: a, err: String(e && e.message) }));
+    if (accts.length) this.log('gtt_read_all', { why, accounts: accts.length });
+    return accts;
+  }
+
   async checkGtts(account) {
     const mine = () => [...this.orders.values()].filter((o) => o.account === account && o.phase === 'gtt' && !FINAL.has(o.status));
     if (!mine().length || this.gttChecking.has(account)) return;
@@ -721,6 +753,12 @@ class Engine {
     if (!u.id || this.unknown.has(u.id)) return;
     const g = this._matchFiredGtt(account, u);
     if (g) { this._gttFired(g, u); return; }
+    // 1.0.0 (C7): the GTT list is no longer read on a clock. An order we cannot link, on an account with a resting WMS GTT,
+    // may be a GTT that fired — read that account's GTT list once, 3 s later (Fyers updates the GTT list first).
+    if (this.gttCheckMs === 0 && this._restingGtts(account).length && !this.gttHints.has(account)) {
+      this.gttHints.set(account, this.clock.now() + 3000);
+      this.log('gtt_read_asked', { account: String(account).slice(0, 8), order: u.id });
+    }
     // Parallel run (Build Plan v2 §2.3.3): wms-live still places MS007 / order-window orders on the
     // same account and already nudges the trade import for them. Orders without a WMS tag of ours
     // are counted and left alone — no "outside WMS" alert, no nudge. After wms-live is retired the
@@ -842,6 +880,11 @@ class Engine {
         o.lastSnapAt = now;
         this.reporter.snapshot(o.row, o.log.slice());
       }
+    }
+    for (const [a, at] of this.gttHints) {                           // C7: a GTT read asked for by an unlinked order
+      if (now < at) continue;
+      this.gttHints.delete(a);
+      this.checkGtts(a).catch((e) => this.log('gtt_check_failed', { account: a, err: String(e && e.message) }));
     }
     for (const [id, x] of this.unknown) {                            // R7.13: 20 s, then nudge import
       if (!x.nudged && now - x.at >= 20000) {

@@ -19,8 +19,14 @@
 //      once; a failed poke is retried once (3.3). The engine's version check stops any double write (3.4).
 //   7. Its own heartbeat (5.2, Q17): scalp_ws_beat() every minute; wms-scalp `driver_check` raises A19.
 //   8. Broker back (Scalp Open Items 3.5, 16-Dec-2026, mig 209): every minute reads the order service's health
-//      (scalp_ws_broker()); one `broker_back` poke when wms-fyers goes from down to up, and one after this
-//      driver's own start if any live rung is marked "broker down". Never on a timer (decideBrokerBack).
+//      (scalp_ws_broker()); per order service — each book's own account's service (migration 235): one `broker_back`
+//      poke for that service's books when it goes from down to up, and one after this driver's own start for books
+//      with a rung marked "broker down". Never on a timer (decideBrokerBack → decideBrokerBackPerService).
+//   9. 27-Dec-2026 (Pings and Checks Review v4, C12 / C13 — owner's go): no clocks for things a notice can tell it.
+//      The books are re-read on each change notice, after each poke, at a new day (local clock) and on a calendar edit
+//      or a saved session (migrations 237, 238) — the 30-min safety re-read is gone (C12). The order services' health is
+//      read when a service's heartbeat changes status (notice wms_service_state, migration 238), at the start and on
+//      each line repair — no longer every minute (C13).
 // ============================================================================
 
 import 'dotenv/config';
@@ -37,7 +43,6 @@ const CRON_SECRET_KEY   = process.env.CRON_SECRET_KEY;
 const ENGINE            = process.env.SCALP_ENGINE || 'wms-scalp';
 const HEALTH_PORT       = Number(process.env.SCALP_WS_HEALTH_PORT) || 3003;
 const FIRST_ENTRY_COOLDOWN_MS = Number(process.env.SCALP_WS_FIRST_ENTRY_COOLDOWN_MS) || 3000;
-const SAFETY_REDERIVE_MS      = Number(process.env.SCALP_WS_SAFETY_REDERIVE_MS) || 1800000;   // 30 min
 const LOG_PATH          = process.env.FYERS_WS_LOG_PATH || '/tmp';
 const ADVANCE_AT_S      = (Number(process.env.SCALP_WS_PREOPEN_MIN) || 510) * 60;              // 08:30 IST
 const ADVANCE_RETRY_MS  = Number(process.env.SCALP_WS_ADVANCE_RETRY_MS) || 120000;
@@ -180,8 +185,10 @@ function onTick(msg) {
 }
 
 // ── the clock: session open, Event A, the roll (every 15 s) ─────────────────────────────────
+let booksDay = ist().day;
 async function scheduler() {
   const { day, sec } = ist();
+  if (day !== booksDay) { booksDay = day; scheduleRefresh(); }           // C12: today's sessions for every book, once a day
   // 2.4 session open — bell (book ids) then ~30 s later entries (books + the price then)
   const bell = [], entries = [];
   for (const st of books.values()) {
@@ -224,10 +231,19 @@ async function scheduler() {
   }
 }
 
-// 8. Broker back — the order service's health, once a minute (mig 209). A missing function (before the migration)
-// is logged once and skipped.
+// 8. Broker back — the order service's health (mig 209), read when a service's heartbeat changes status (C13, notice
+// wms_service_state), at the start and on each line repair. A missing function is logged once and skipped.
 const brokerMem = { wasDown: false, startupPending: true };
 let brokerFailLogged = false;
+/** C13: a service beat again after 3+ min of silence → it was down, even if its status reads the same as before. */
+function onServiceState(payload) {
+  let p = {}; try { p = JSON.parse(payload || '{}'); } catch (_) {}
+  if (p.was_silent && p.service) {
+    brokerMem.services = brokerMem.services || {};
+    brokerMem.services[p.service] = { ...(brokerMem.services[p.service] || { started: true }), wasDown: true };
+  }
+  brokerCheck().catch(() => {});
+}
 async function brokerCheck() {
   let cur;
   try { const { rows } = await pool.query('select public.scalp_ws_broker() as b'); cur = rows[0]?.b; brokerFailLogged = false; }
@@ -336,6 +352,7 @@ function armListenProbe(client, channel, onDead, opts = {}) {
 // ── LISTEN-PROBE END ──
 
 const PROBE_CHANNEL = 'wms_probe_scalp';   // private to this program (26-Nov-2026)
+let listenConnects = 0;
 
 // Event-driven: LISTEN on a dedicated pg client (wms_ws_refresh — book arm / contract / settings, rung status,
 // strategy on/off, kill switch: migrations 108, 194). Reconnects on drop or when the LISTEN-PROBE finds it dead.
@@ -357,17 +374,24 @@ function startListener() {
     setTimeout(() => { try { client.connection && client.connection.stream && client.connection.stream.destroy(); } catch (_) {} }, 3000);
     setTimeout(startListener, 5000);
   };
-  client.on('notification', (msg) => { if (msg.channel === 'wms_ws_refresh') scheduleRefresh(); });
+  client.on('notification', (msg) => {
+    if (msg.channel === 'wms_ws_refresh' || msg.channel === 'wms_market_changed' || msg.channel === 'wms_session_saved') scheduleRefresh();
+    else if (msg.channel === 'wms_service_state') onServiceState(msg.payload);
+  });
   client.on('error', (e) => restart('error: ' + String(e && e.message || e)));
   client.on('end', () => restart('connection ended'));
   client.connect()
     .then(() => client.query('LISTEN wms_ws_refresh'))
+    .then(() => client.query('LISTEN wms_market_changed'))
+    .then(() => client.query('LISTEN wms_session_saved'))
+    .then(() => client.query('LISTEN wms_service_state'))
     .then(() => client.query(`LISTEN ${PROBE_CHANNEL}`))
     .then(() => {
-      console.log('[scalp-ws] LISTEN wms_ws_refresh — event-driven re-read armed');
+      console.log('[scalp-ws] LISTEN wms_ws_refresh, wms_market_changed, wms_session_saved, wms_service_state — event-driven');
       probe = armListenProbe(client, PROBE_CHANNEL, (why) => restart('listen probe: ' + why));
       probe.tick();
       scheduleRefresh();
+      if (listenConnects++ > 0) brokerCheck().catch(() => {});          // C13: a repaired line may have missed a notice
     })
     .catch((e) => restart('connect failed: ' + String(e && e.message || e)));
 }
@@ -379,10 +403,11 @@ function anySessionOpenNow() {
 }
 
 function main() {
-  setInterval(refreshUniverse, SAFETY_REDERIVE_MS);
   setInterval(() => { scheduler().catch((e) => console.error('[scalp-ws] scheduler:', String(e && e.message || e))); }, 15000);
   setInterval(beat, 60000); beat();
-  setTimeout(() => { brokerCheck(); setInterval(() => { brokerCheck().catch(() => {}); }, 60000); }, 30000);
+  // C28 (Pings and Checks Review v4): one health line every 10 min in the service log (history; the database keeps the latest only)
+  setInterval(() => console.log('[scalp-ws] health', JSON.stringify({ ...state, at: new Date().toISOString(), lastTickAgoS: lastTickMs ? Math.round((Date.now() - lastTickMs) / 1000) : null })), 600000);
+  setTimeout(() => { brokerCheck().catch(() => {}); }, 30000);          // C13: once after the start; then on notices
   setInterval(() => {
     if (state.connected && anySessionOpenNow() && lastTickMs && (Date.now() - lastTickMs) > 120000) {
       console.log('[scalp-ws] no ticks >120s during market hours — restarting'); process.exit(1);

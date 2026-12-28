@@ -1834,6 +1834,15 @@ async function postHeartbeat() {
   }
 }
 setInterval(() => { if (running) postHeartbeat(); }, HEARTBEAT_MS);
+// C28 (Pings and Checks Review v4, until wms-live retires): one health line every 10 min in the service log
+setInterval(() => {
+  try {
+    const fyers = [...wsPool.values()].find((s) => (s.broker_code || '').toLowerCase() === 'fyers');
+    console.log('[health]', JSON.stringify({ at: new Date().toISOString(), uptime_s: Math.round(process.uptime()), running,
+      fyers_ws: fyers ? { status: fyers.status, reconnects: fyers.reconnectAttempts, last_message_at: fyers.lastMessageAt ? new Date(fyers.lastMessageAt).toISOString() : null } : null,
+      status_updates_ws: totalStatusUpdatesFromWs, listen: listenProbeView() }));
+  } catch (_) { /* never throws */ }
+}, 600_000);
 postHeartbeat();   // one immediately so the beacon is fresh from startup
 
 // ── Graceful shutdown ───────────────────────────────────────────────────────

@@ -5,6 +5,18 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 1.0.0 (27-Dec-2026, owner — Pings and Checks Review v4, step 2): MOSL connections follow market hours.
+//   C1  the order connection opens at the day's first market open and closes at the last close — never at night, at
+//       weekends or on holidays (on 24–25 Dec it retried every 18 s all night: ~1,600 failed tries; MOSL then blocked us).
+//   C2  the price connection stays open through the same hours with one contract kept registered, so no order waits for it.
+//   DP2 a try that fails waits 5 s, then 10 s; after 3 in a row the retries stop and one iPhone alert goes out; it then
+//       tries once at the next order, the next login, or 30 min later (in market hours only); one "recovered" alert.
+//   C9 / C34 market hours read once in the morning (and when the calendar is edited — migration 237), not every minute;
+//       the NSE and BSE share lists load with the others at the login, so no share order waits for a download.
+//   C19 the Saturday MOSL code refresh: at most 3 tries, one alert, the next try at the next morning login.
+//   C27 today's calls and failures to MOSL ride in every heartbeat.
+// 0.9.4 (25-Dec-2026, owner): a restart between 08:00 and 23:55 IST logs in once at start and loads the contract lists
+//   then, so the first order after a daytime restart no longer waits for them (Live Services Tracker 6.2).
 // 0.9.3 (25-Dec-2026): the day's first NSE order waited 7–8 s inside the service while MOSL's NSE F&O list (~87,000
 //   contracts) downloaded — the MCX and NSE F&O lists now load in the background as soon as a MOSL session exists (the
 //   08:00 login, or the first order after a restart); only the fields used are kept; the wait shows as `setup_ms`.
@@ -95,9 +107,12 @@ async function runOrders() {
   const { Pacer } = require('./lib/pacer');
   const { Gate } = require('./lib/gate');
   const { startListening } = require('./lib/listen');
-  const { MoslContracts } = require('./lib/contracts-mosl');
+  const { MoslContracts, startWarmDue } = require('./lib/contracts-mosl');
   const { MoslPrices } = require('./lib/prices-mosl');
   const { MoslBroker, MoslOrderFeed } = require('./broker/mosl');
+  const { Retry } = require('./lib/retry');
+  const { MarketDay } = require('./lib/day');
+  const counts = require('./lib/counts');
 
   mosl.allowOrders(MODE);
   const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
@@ -108,22 +123,76 @@ async function runOrders() {
   const defaultKey = process.env.WMS_MOSL_LOGIN_KEY || 'VEINS';
   let anyCtx = null;
 
+  // DP2.3 / 2.5: one alert when a connection's retries stop, one when it is back (gate → alert log + iPhone)
+  const alertOwner = (code, text, glyph = '🔴', account = null) =>
+    gate.call('alert', { event: { code, text, glyph, account } }).catch((e) => log('alert_failed', { code, err: e.message }));
+  const feedRetry = new Map();                              // account → Retry (kept across new sessions, so one stop = one alert)
+  function retryFor(account) {
+    if (!feedRetry.has(account)) feedRetry.set(account, new Retry({ name: `order_feed:${String(account).slice(0, 8)}`, log,
+      onStop: (x) => alertOwner('MOSL_ORDER_FEED_STOPPED', `MOSL order connection stopped retrying after ${x.fails} failed tries (${x.error || 'no answer'}). `
+        + 'MOSL fills reach WMS only by reading the order book until it is back. Next try: at the next order, the next login, or in 30 min (market hours only).', '🔴', account),
+      onRecover: (x) => alertOwner('MOSL_ORDER_FEED_RECOVERED', `MOSL order connection is back (down ${x.down_min} min).`, '🟢', account) }));
+    return feedRetry.get(account);
+  }
+  const priceRetry = new Retry({ name: 'price_feed', log,
+    onStop: (x) => alertOwner('MOSL_PRICE_FEED_STOPPED', `MOSL price connection stopped retrying after ${x.fails} failed tries (${x.error || 'no answer'}). `
+      + 'A MOSL order that needs prices waits until it is back. Next try: at the next order, the next login, or in 30 min (market hours only).'),
+    onRecover: (x) => alertOwner('MOSL_PRICE_FEED_RECOVERED', `MOSL price connection is back (down ${x.down_min} min).`, '🟢') });
+
+  // C9 / C34: today's market calendar, read once in the morning (on the listen line; the gate only while the line is down)
+  const day = new MarketDay({ log, read: async (exchange, segment) => {
+    if (listener && typeof listener.query === 'function') {
+      try { return (await listener.query('select public.wms_gate_market($1, $2) as v', [exchange, segment])).rows[0].v; } catch (_) { /* the gate below */ }
+    }
+    return gate.call('market', { exchange, segment });
+  } });
+
+  /** Inside today's trading window? From the calendar; if it cannot be read, weekdays 08:55–23:59 IST (never at night). */
+  function inWindowNow(nowMs = Date.now()) {
+    const v = day.inWindow(nowMs); if (v != null) return v;
+    const d = new Date(nowMs + 5.5 * 3600e3), m = d.getUTCHours() * 60 + d.getUTCMinutes(), wd = d.getUTCDay();
+    return wd >= 1 && wd <= 5 && m >= 8 * 60 + 55 && m <= 23 * 60 + 59;
+  }
+  /** C1: open an account's order connection — only inside the trading window (never per order, never at night).
+   *  An order or a login inside the window is a natural point for a stopped connection to try once (DP2.4). */
+  function ensureFeed(account, why) {
+    const f = feeds.get(account); if (!f) return;
+    if (!inWindowNow()) return;
+    if (f.timer || f.state === 'connecting' || f.state === 'open') return;
+    if (f.retry.stopped && !f.retry.mayTry(why === 'window' ? 'timer' : why)) return;
+    f.start();
+  }
+  /** C2: keep the price connection open through the window, with the keeper contract registered. */
+  function ensurePrices(why) {
+    if (!prices) return;
+    if (!prices.keeper) { const k = contracts.keeper(); if (k) prices.setKeeper(k); }
+    if (inWindowNow()) prices.openForDay(priceRetry.stopped ? (why === 'window' ? 'timer' : why) : 'window');
+  }
+  /** C34: every contract list for the day — MCX, NSE F&O and (new) the NSE and BSE share lists — then the keeper. */
+  function warmDay() {
+    contracts.warm(['MCX', 'NSEFO', 'NSE', 'BSE']);
+    contracts._list('MCX').then(() => ensurePrices('window')).catch(() => {});
+  }
+
   // the day's MOSL session per account (MOSL ends a session between 06:13 and 06:43 IST — T3; R10.4: a new one each day)
-  async function session(account, loginKey, opts = {}) {      // 0.9.1: { fresh: true } = always a new MOSL login
+  async function session(account, loginKey, opts = {}) {      // 0.9.1: { fresh: true } = always a new MOSL login; why: order | login | read | restart
+    const why = opts.why || 'order';
     const have = sessions.get(account);
-    if (have && !opts.fresh && istDay(Date.parse(have.loggedInAt)) === istDay()) return have;
+    if (have && !opts.fresh && istDay(Date.parse(have.loggedInAt)) === istDay()) { ensureFeed(account, why); return have; }
     if (have) mosl.forget(have);
     const ctx = await mosl.login(CFG, loginKey || defaultKey);
     sessions.set(account, ctx); anyCtx = ctx;
     broker.setSession(account, ctx);
     const f = feeds.get(account); if (f) f.stop();        // the order socket moves to the new session
-    const feed = new MoslOrderFeed({ account, ctx, broker, WebSocket, log,
+    const feed = new MoslOrderFeed({ account, ctx, broker, WebSocket, log, retry: retryFor(account), onCount: (k) => counts.add(k),
       onOrder: (a, u) => engine.onOrderUpdate(a, u),
       onStale: (a) => gapFill(a), onReconnect: (a) => gapFill(a) });
-    feeds.set(account, feed); feed.start();
-    if (!prices) prices = new MoslPrices({ clientCode: ctx.clientId, log, onQuote: (s, q) => engine.onQuote(s, q), onState: (s) => log('price_feed', { state: s }) });
-    log('mosl_session', { account: account.slice(0, 8) });
-    contracts.warm();                                     // 0.9.3: MCX + NSE F&O lists loaded now, not on the day's first order
+    feeds.set(account, feed);
+    ensureFeed(account, why);                              // C1: only in market hours (or for an order)
+    if (!prices) prices = new MoslPrices({ clientCode: ctx.clientId, log, retry: priceRetry, onCount: (k) => counts.add(k),
+      onQuote: (s, q) => engine.onQuote(s, q), onState: (s) => log('price_feed', { state: s }) });
+    log('mosl_session', { account: account.slice(0, 8), why });
+    warmDay();                                            // 0.9.3 / C34: every list loaded now, not on the day's first order
     return ctx;
   }
   async function gapFill(account) {                       // R7.4: read the books, bring every order up to date
@@ -132,36 +201,19 @@ async function runOrders() {
   }
   const contracts = new MoslContracts({ post: mosl.post, log, ctx: async () => { if (!anyCtx) throw new Error('no MOSL session yet'); return anyCtx; } });
   const lazyPrices = { subscribe: (s) => prices && prices.subscribe(s), unsubscribe: (s) => prices && prices.unsubscribe(s) };
-  const opens = new Map();
-  // B4 (17-Dec, MOSL Plan §5.2): the market calendar from the gate (op `market`, migration 217) — when a held CARRY
-  // order's session opens, and whether a dropped order ended with the market closed (R7.17.3). Cached per exchange +
-  // segment, refreshed every minute; unknown (no answer yet, or a stale one) → null, and the engine then holds / alerts.
-  const market = new Map();                                // 'MCX|COMM' → { at, v }
-  async function refreshMarket(exchange, segment) {
-    const k = `${exchange}|${segment}`;
-    try {
-      // 20-Dec: read on the listen line (no function call, no log line); the gate only if the line is down
-      let v;
-      try { v = (await listener.query('select public.wms_gate_market($1, $2) as v', [exchange, segment])).rows[0].v; }
-      catch (_) { v = await gate.call('market', { exchange, segment }); }
-      market.set(k, { at: Date.now(), v });
-      if (v && v.open_at) opens.set(exchange, Date.parse(v.open_at));
-    } catch (e) { log('market_read_failed', { k, err: e.message }); }
-  }
-  setInterval(() => { for (const k of market.keys()) { const [e, g] = k.split('|'); refreshMarket(e, g); } }, 60000);
+  const opens = new Map();                                 // exchange → today's open, as the gate's claim reports it (backup)
+  // C9 (27-Dec): market hours from today's calendar in memory (lib/day.js) — no read every minute. Unknown → null, and
+  // the engine then holds / alerts (R7.17.3); a missing calendar is read again at once.
   const sessionsHours = {
     openAt(exchange, nowMs) {
+      const d = day.openAt(exchange, nowMs); if (d) return d;
       const k = opens.get(exchange); if (k && istDay(k) === istDay(nowMs)) return k;
       return Date.parse(`${istDay(nowMs)}T${exchange === 'MCX' ? '09:00' : '09:15'}:00+05:30`);
     },
     isOpen(exchange, segment, nowMs) {
-      const k = `${exchange}|${segment}`;
-      const c = market.get(k);
-      if (!c) { market.set(k, { at: 0, v: null }); refreshMarket(exchange, segment); return null; }
-      const v = c.v;
-      if (!v || !v.known || v.day !== istDay(nowMs) || nowMs - c.at > 5 * 60000) return null;
-      if (!v.trading_day) return false;
-      return nowMs >= Date.parse(v.open_at) && nowMs <= Date.parse(v.close_at);
+      const v = day.isOpen(exchange, segment, nowMs);
+      if (v == null) day.tick().catch(() => {});
+      return v;
     },
   };
 
@@ -187,7 +239,7 @@ async function runOrders() {
           if (r.session && r.session.open_at) opens.set(r.contract.exchange, Date.parse(r.session.open_at));
           const base = { ...c, account_id: c.iba_id, rule_set: r.rule_set };
           let k = null; const setupAt = Date.now();
-          try { await session(c.iba_id, r.broker && r.broker.login_key); k = await contracts.get(c.broker_symbol); }
+          try { await session(c.iba_id, r.broker && r.broker.login_key, { why: 'order' }); k = await contracts.get(c.broker_symbol); }
           catch (e) { log('claim_setup_failed', { id: c.id, err: e.message }); }
           const setupMs = Date.now() - setupAt;              // 0.9.3: login + contract lookup, shown in the row's timing
           log('claimed', { id: c.id, why, action: c.action, kind: c.order_kind, validity: c.validity, symbol: c.broker_symbol, tag: c.broker_tag });
@@ -204,6 +256,7 @@ async function runOrders() {
     finally { draining = false; }
   }
 
+  await day.load('start').catch(() => {});                // C9: today's calendar first — recovery needs it for held orders
   // restart recovery (R9.3): working orders rebuilt from the live queue + MOSL's book
   try {
     const w = await gate.working('mosl');
@@ -211,7 +264,7 @@ async function runOrders() {
     const byAcct = new Map();
     for (const r of (Array.isArray(w) ? w : (w.rows || []))) { if (!byAcct.has(r.iba_id)) byAcct.set(r.iba_id, []); byAcct.get(r.iba_id).push(r); }
     for (const [account, list] of byAcct) {
-      await session(account, (list[0] && list[0].login_key) || undefined);   // 0.5.0: the account's own login (gate 'working')
+      await session(account, (list[0] && list[0].login_key) || undefined, { why: 'restart' });   // 0.5.0: the account's own login (gate 'working')
       const rows = [];
       for (const r of list) {
         const k = await contracts.get(r.broker_symbol);
@@ -223,22 +276,39 @@ async function runOrders() {
     }
   } catch (e) { log('recover_failed', { err: e.message }); }
 
+  // 0.9.4 (25-Dec-2026, owner — Live Services Tracker 6.2): a daytime restart loads the contract lists now, not on the
+  // next order. Skipped when recovery already opened a session (it warmed them) and at night (startWarmDue).
+  // 1.0.1 (27-Dec-2026, owner — DP10): only on a trading day — a restart on a Sunday or holiday makes no MOSL login.
+  if (!anyCtx && startWarmDue() && day.window() !== null) {
+    try { anyCtx = await mosl.login(CFG, defaultKey); log('start_login', {}); warmDay(); }
+    catch (e) { log('start_warm_failed', { err: e.message }); }
+  }
+
   const pgConfig = { host: process.env.PG_HOST, port: Number(process.env.PG_PORT) || 5432, database: process.env.PG_DATABASE || 'postgres', user: process.env.PG_USER, password: process.env.PG_PASSWORD };
   // 0.7.0 (21-Dec): window reads (balance, positions, trade book) come on channel wms_mosl_read (migration 228, lib/reads.js)
   const { handleRead } = require('./lib/reads');
   const { callFn } = require('./lib/signed');
-  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new', 'wms_mosl_read'],
+  listener = startListening({ Client: pg.Client, pgConfig, channels: ['wms_live_commands_new', 'wms_mosl_read', 'wms_market_changed', 'wms_deploy_done'],
     probeChannel: 'wms_probe_mosl_live',
-    onNotify: (channel, payload) => (channel === 'wms_mosl_read'
+    onNotify: (channel, payload) => (channel === 'wms_deploy_done' ? codeRestart.onDeployDone(payload)                // C14
+      : channel === 'wms_market_changed'
+      ? day.load('calendar_changed').then(() => dayTick()).catch(() => {})      // C9: the calendar was edited (migration 237)
+      : channel === 'wms_mosl_read'
       ? handleRead(payload, { session, post: mosl.post, gate, log,
+          onLogin: (iba) => {                                                     // DP2.4: the morning login is a natural point
+            const f = feeds.get(iba); if (f && f.retry.stopped) ensureFeed(iba, 'login');
+            if (priceRetry.stopped) ensurePrices('login');
+            if (codes) codes.onLogin();                                           // C19: a stopped Saturday refresh tries once now
+            setTimeout(() => selfHeal('login'), 60000);                           // C10: after each login
+          },
           // 4.5: the daily login keeps today's session in the account's record, as the relay did (mosl-probe relay_session)
           saveSession: async (loginKey, token) => { const r = await callFn(CFG, 'mosl-probe', { mode: 'relay_session', login_key: loginKey, session: token });
             return r.status === 200 && r.json ? r.json : { ok: false, error: `http ${r.status}` }; } })
       : drainQueue('notify', Date.now())),
     onConnect: () => drainQueue('gap-fill-on-connect'), log });
   {
-    // as wms-fyers: a missed notice waits at most 60 s; 20-Dec: checked on the listen line, the gate only when a row waits
-    setInterval(() => { minuteCheck({ listener, broker: 'mosl', drain: drainQueue, log }); }, 60000);
+    // 1.0.0+ (C11, your call 27-Dec): no once-a-minute queue check — the queue is read at every start and every line repair
+    // (onConnect above), the only times a notice can be missed.
     // B6 (Rulebook R9.1.1, migration 224): heartbeat row 4 every minute on the listen line (a test copy never writes)
     // same shape as wms-fyers' row 3 (Rulebook R9.1.1): an account's feeds open on its first order — none yet = idle
     const beat = () => {
@@ -248,21 +318,46 @@ async function runOrders() {
       const listen = { ok: !!(st.connected && okAt && Date.now() - okAt < 180000), ok_at: okAt ? new Date(okAt).toISOString() : null,
         checks: st.probe ? st.probe.checks : 0, reconnects: st.reconnects || 0, last_fail: st.lastFail || null };
       const feeds = Object.values(h.order_feeds);
-      const idle = feeds.length === 0;
-      // 0.7.3 (21-Dec): the price feed opens only while an order watches prices (lib/prices-mosl.js) — an open order feed
-      // with no price watched (e.g. after a window balance read logged in for the day) is not "down"
-      const pricesNeeded = !!(prices && prices.symbols && prices.symbols.size);
-      const up = idle || ((!pricesNeeded || !!(prices && prices.connected)) && feeds.every((f) => f.state === 'open'));
+      // 1.0.0 (C1, C2): inside the trading window every order connection and the price connection should be open;
+      // outside it nothing is open and that is normal ("idle")
+      const inWin = inWindowNow();
+      const idle = !inWin || feeds.length === 0;
+      const up = !inWin || (!!(prices && prices.connected) && feeds.every((f) => f.state === 'open'));
+      const stopped = priceRetry.stopped || [...feedRetry.values()].some((r) => r.stopped);
+      const status = stopped ? 'retry_stopped' : up ? (idle ? 'idle' : 'subscribed') : (h.uptime_s < 120 ? 'starting' : 'down');
       listener.query('select public.wms_mosl_beat($1::jsonb)', [JSON.stringify({ service: 'wms-mosl', mode: MODE, version: VERSION,
-        ws_subscribed: up, ws_status: up ? 'subscribed' : (h.uptime_s < 120 ? 'starting' : 'down'), uptime_seconds: h.uptime_s, listen,
-        order_feeds_idle: idle, order_feeds: h.order_feeds, engine: h.engine })])
+        ws_subscribed: up && !stopped, ws_status: status, uptime_seconds: h.uptime_s, listen,
+        order_feeds_idle: idle, order_feeds: h.order_feeds, engine: h.engine,
+        window: day.windowText(), counts: counts.snapshot(),                       // C27: today's calls and failures to MOSL
+        retries: { price_feed: priceRetry.snapshot(), order_feeds: Object.fromEntries([...feedRetry].map(([a, r]) => [a.slice(0, 8), r.snapshot()])) } })])
         .catch((e) => log('beat_failed', { err: e.message }));
     };
     setTimeout(() => { beat(); setInterval(beat, 60000); }, 20000);
   }
+  // C1 / C2: one local clock (no call to MOSL or the database unless the day changes): open the connections at the day's
+  // first open, close them at the last close; a stopped connection tries once every 30 min in market hours (DP2.4)
+  let lastDay = istDay(); let wasInWindow = null;
+  async function dayTick() {
+    if (istDay() !== lastDay) { lastDay = istDay(); priceRetry.newDay(); for (const r of feedRetry.values()) r.newDay(); }
+    await day.tick().catch(() => {});
+    inWindowFn = inWindowNow; codeRestart.check();                              // C14: a deploy's restart waiting for the chase / the close
+    const inWin = inWindowNow();
+    if (inWin && wasInWindow === false) selfHeal('open');                       // C10: at the open
+    wasInWindow = inWin;
+    if (inWin) {
+      for (const a of feeds.keys()) ensureFeed(a, 'window');
+      ensurePrices('window');
+    } else {
+      for (const f of feeds.values()) if (!f.paused || f.state !== 'closed') f.close();
+      if (prices && prices.dayOpen) prices.closeForDay();
+    }
+  }
+  setInterval(() => { dayTick().catch((e) => log('day_tick_failed', { err: e.message })); }, 20000);
+  dayTick().catch(() => {});
   const loop = async () => { try { await engine.tick(); } catch (e) { log('tick_failed', { err: e.message }); } setTimeout(loop, 200); };
   loop();
-  setInterval(() => log('heartbeat', health()), 60000);
+  // C28 (Pings and Checks Review v4): one health line every 10 min, with today's counts (C27)
+  setInterval(() => log('health', { ...health(), window: day.windowText(), counts: counts.snapshot() }), 600000);
 }
 
 // ───────────────────────── deploys, stop ─────────────────────────
@@ -292,7 +387,15 @@ async function stop(reason) {
   if (prices) prices.stop();
   server.close(); process.exit(0);
 }
-setInterval(() => {
+// 1.0.3 (C14, Pings and Checks Review v4): once deploys come on request (C26, run through wms-fyers), new code is picked up
+// when the deploy says so (notice wms_deploy_done) — never mid-chase, and outside market hours unless the request says now.
+// Until the Droplet part is installed, the old once-a-minute look at its own files stays (local only).
+const { CodeRestart } = require('./lib/deploy');
+const DEPLOY_ON_REQUEST = fs.existsSync(process.env.WMS_DEPLOY_DIR || '/run/wms-deploy');
+let inWindowFn = () => true;                              // set by runOrders once today's calendar exists
+const codeRestart = new CodeRestart({ codeChanged: () => { const n = codePrint(); return !!n && n !== BOOT_PRINT; },
+  chasing: () => chasingNow(), inWindow: () => inWindowFn(), stop, log });
+if (!DEPLOY_ON_REQUEST) setInterval(() => {
   const now = codePrint();
   if (!now || now === BOOT_PRINT) return;
   if (chasingNow()) return log('code_changed_waiting', {});
@@ -303,14 +406,20 @@ setInterval(() => {
 // in to MOSL itself, but a failed login or contract read at start leaves the same gap. Every 5 minutes: if the queue has
 // working orders and this process follows none, stop cleanly so systemd restarts it — the start rebuilds them. The
 // rules (never mid-chase, not in the first 4 minutes, one alert) are in lib/self-heal.js (0.5.1, test C105).
+// 1.0.2 (C10, your call 27-Dec): no longer every 5 minutes — at the start (4.5 min in), after each login and at the open.
+// (Fixed in the same pass: the `chasing` check had slipped into a comment on 20-Dec, so a self-heal that reached it
+// failed silently.)
 const { checkFollowed } = require('./lib/self-heal');
-const { minuteCheck, workingCount } = require('./lib/queue-check');
-setInterval(() => {
+const { workingCount } = require('./lib/queue-check');
+function selfHeal(why) {
   if (!engine || !healthGate) return;
+  log('health_check', { why });
   checkFollowed({ mode: MODE, startedAt: STARTED, now: Date.now, followed: () => engine.orders.size,
-    readWorking: async () => { const n = await workingCount(listener, 'mosl', false); return n == null ? healthGate.working('mosl') : n; },   // 20-Dec: listen line first chasing: chasingNow,
-    alert: (event) => healthGate.call('alert', { event }), stop, log }).catch(() => {});
-}, 5 * 60000);
+    readWorking: async () => { const n = await workingCount(listener, 'mosl', false); return n == null ? healthGate.working('mosl') : n; },   // 20-Dec: listen line first
+    chasing: chasingNow,
+    alert: (event) => healthGate.call('alert', { event }), stop, log }).catch((e) => log('health_check_failed', { err: e.message }));
+}
+setTimeout(() => selfHeal('start'), 4 * 60000 + 30000);
 process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 

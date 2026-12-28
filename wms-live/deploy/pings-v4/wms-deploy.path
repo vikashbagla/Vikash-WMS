@@ -1,0 +1,10 @@
+# wms-deploy.path — starts the one-off deploy job when a deploy request file appears (Pings and Checks Review v4, C26).
+[Unit]
+Description=WMS deploy on request (watches /run/wms-deploy)
+
+[Path]
+PathExistsGlob=/run/wms-deploy/request-*.json
+Unit=wms-deploy.service
+
+[Install]
+WantedBy=multi-user.target
