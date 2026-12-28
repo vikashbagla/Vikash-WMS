@@ -452,6 +452,8 @@ class Engine {
       o.filled = lotsFilled; o.avg = u.avgPrice ?? o.avg;
       if (u.source === 'rest') this.restFillCount.set(o.account, (this.restFillCount.get(o.account) || 0) + 1);
       if (o.trigger != null && !o.triggered) this._triggered(o, 'first fill');   // R4.5
+    } else if (lotsFilled > 0 && lotsFilled === o.filled && u.avgPrice != null) {
+      o.avg = u.avgPrice;                                       // R7.18 (28-Dec): a price-only correction is kept
     }
     if ((status === 'CANCELLED' || status === 'EXPIRED') && this._carryDrop(o)) {   // R7.17: a fired CARRY order ended unfilled
       o.rearming = true;
@@ -464,7 +466,8 @@ class Engine {
   _applyStatus(o, status, before) {
     this._advance(o, status);
     if (o.status !== before.status || o.filled !== before.filled) {   // only real changes (R7.9, C80)
-      this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
+      if (FINAL.has(o.status) && o.filled > 0 && !o.priceChecked) this._finalPrice(o);   // R7.18: final average from the book
+      else this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
       this._checkFeed(o);
     }
     if (o.status === 'FILLED' && o.other && !FINAL.has(o.other.status)) this._cancelOther(o);
@@ -477,6 +480,21 @@ class Engine {
    *  on every row before it (the order's own row last), so the engine sees the order end once, as one order
    *  (filled → FILLED; cancelled by you → CANCELLED, its rules apply). No broker number is sent, so nothing is
    *  copied onto a fired row; the fills stay counted once, on the rows that filled (Fill Booking rule 14). */
+  /** R7.18 (28-Dec-2026): an order that ends with fills is reported with the broker's FINAL average, read once from
+   *  the order book — the feed's average can lag its lot count on a fast multi-piece fill (28-Dec PNBHOUSING roll:
+   *  12 lots reported with the average of the first 4 trades). Book not readable, or its lots differ → the feed's
+   *  average is kept. Its lots never change here; only the price. */
+  async _finalPrice(o) {
+    o.priceChecked = true;
+    const book = await this._call(() => this.broker.orderBook(o.account));
+    const x = book && book.ok ? (book.orders || []).find((y) => (o.brokerId && y.id === o.brokerId) || (o.row.broker_tag && y.tag === o.row.broker_tag)) : null;
+    if (x && x.avgPrice != null && Number(x.avgPrice) > 0 && this._toLots(o, x.filledQty || 0) === o.filled) {
+      if (Number(x.avgPrice) !== Number(o.avg)) this.log('final_price', { row: o.row.id, feed: o.avg, book: Number(x.avgPrice) });
+      o.avg = Number(x.avgPrice);
+    } else this.log('final_price_unread', { row: o.row.id, why: x ? 'lots differ' : (book && book.ok ? 'not in book' : 'book not read') });
+    await this._report(o.row, { status: o.status, filled_lots: o.filled, avg_price: o.avg, broker_order_id: o.brokerId });
+  }
+
   _echoEnd(o) {
     o.echoed = true;
     const ids = o.echoIds.slice();
