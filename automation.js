@@ -5495,6 +5495,16 @@ async function auAt2Get(table, query) {
     return await r.json();
 }
 
+// Every MS007 trade the login may see, newest first, however many there are. If the
+// MS007 family cannot be identified, all trades are read (the caller's own F.13 rule).
+function auAt2LoadTrades(strategies, families) {
+    var fam = (families || []).find(function (f) { return f.code === 'MS007'; })
+           || (families || []).find(function (f) { return f.engine === 'at2-ms007'; });
+    var ids = fam ? (strategies || []).filter(function (s) { return s.family_id === fam.id; }).map(function (s) { return s.id; }) : [];
+    return wmsFetchAllRaw(SUPABASE_URL + '/rest/v1/at2_trade?select=*'
+        + (ids.length ? '&strategy_id=in.(' + ids.join(',') + ')' : '') + '&order=created_at.desc,id.desc');
+}
+
 // Resolve a set of AT2/Scalp trades' securities_nfo contract rows (symbol,
 // expiry, lot_size, underlying) from the app-wide securities master store
 // (wmsRefData.securitiesNfoMap, keyed by id) — ADR-001 / LESSONS §A.21. Replaces
@@ -5528,10 +5538,15 @@ async function autoAt2Refresh() {
     });
 
     try {
+        // Trades: ALL of MS007's, page by page (30-Dec-2026). A "latest 500" of every family
+        // together let Scalp and Broker Order trades push old MS007 trades out, so the
+        // closed count and P&L were short and differed between logins.
+        var stratReq = auAt2Get('at2_strategy', 'select=*&order=code');
+        var famReq = auAt2Get('at2_strategy_family', 'select=id,code,name,engine,driver,params_schema&order=code');
         var res = await Promise.all([
-            auAt2Get('at2_strategy', 'select=*&order=code'),
+            stratReq,
             auAt2Get('at2_book', 'select=*&order=display_name'),
-            auAt2Get('at2_trade', 'select=*&order=created_at.desc&limit=500'),
+            Promise.all([stratReq, famReq]).then(function (r) { return auAt2LoadTrades(r[0], r[1]); }),
             auAt2Get('at2_alert', 'select=*&order=last_seen.desc&limit=200'),
             auAt2Get('at2_signal', 'select=*&order=fired_at.desc&limit=100'),
             auAt2Get('at2_trade_event', 'select=*&order=at.desc&limit=200'),
@@ -5540,12 +5555,14 @@ async function autoAt2Refresh() {
             // refuses a book whose (investor, broker) pair has no real account,
             // so offering only real pairs prevents a refusal the owner would
             // have to decode.
-            auAt2Get('at2_strategy_family', 'select=id,code,name,engine,driver,params_schema&order=code'),
+            famReq,
             auAt2Get('investor_broker_accounts',
                      'select=investor_id,broker_id,investors(name),brokers(name)&order=investor_id'),
             // The per-run journal (migration 95) — the terse events the digest emails
             // used to carry. Feeds the Log tab; every scan, newest first.
-            auAt2Get('at2_run_log', 'select=*&order=run_at.desc&limit=200')
+            auAt2Get('at2_run_log', 'select=*&order=run_at.desc&limit=200'),
+            // Charge rate for a viewer who cannot read broker accounts (no call for the owner).
+            (typeof auMs007LoadChargeRate === 'function') ? auMs007LoadChargeRate() : null
         ]);
         _auAt2.strategies = res[0]; _auAt2.books = res[1]; _auAt2.trades = res[2];
         _auAt2.alerts = res[3]; _auAt2.signals = res[4]; _auAt2.events = res[5];

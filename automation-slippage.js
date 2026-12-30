@@ -185,8 +185,20 @@ function auMs007ChargeRate() {
         var iba = inv && brk && wmsRefData.ibaRatesMap && wmsRefData.ibaRatesMap[inv + '|' + brk];
         var pct = iba && iba.rates && iba.rates.derivatives && iba.rates.derivatives.futures && iba.rates.derivatives.futures.pct;
         var n = Number(pct);
-        return (pct !== undefined && pct !== null && isFinite(n)) ? n : null;
-    } catch (e) { return null; }
+        return (pct !== undefined && pct !== null && isFinite(n)) ? n : _auMs007RateDb;
+    } catch (e) { return _auMs007RateDb; }
+}
+// A viewer (e.g. Nikhar) cannot read broker accounts, so his Net P&L had no charges. The database
+// gives him this one rate and nothing else (wms_ms007_charge_rate, migration 248). Asked once per session.
+var _auMs007RateDb = null;
+async function auMs007LoadChargeRate() {
+    if (auMs007ChargeRate() !== null) return;
+    try {
+        var r = await fetch(SUPABASE_URL + '/rest/v1/rpc/wms_ms007_charge_rate', {
+            method: 'POST', headers: wmsHeaders({ 'Content-Type': 'application/json' }), body: '{}' });
+        var v = r.ok ? await r.json() : null;
+        if (v !== null && isFinite(Number(v))) _auMs007RateDb = Number(v);
+    } catch (e) { /* no rate -> the card says "before charges" */ }
 }
 function auMs007ChargeLabel(rate) {
     return rate === null ? 'rate not set' : (rate * 100).toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + '%/side';
