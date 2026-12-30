@@ -11,6 +11,7 @@
 //   • grey details after the Symbol: company name for shares, expiry for F&O (display only).
 //   • ⓘ on Charges — opens the same charges breakdown the desktop opens on double-click.
 //   • "+ Add another entry" under the cards — a blank entry (the desktop's addAddTxnRow()).
+//   • the calculator keypad (m-keypad.js) on every number box, the same one as Live order (30-Dec-2026).
 // Everything is skipped while the full web app is showing (wide mode), so the desktop look never changes.
 // ============================================================================
 (function () {
@@ -57,6 +58,34 @@
         var el = td.querySelector('.addTxn-m-symdet');
         if (!el) { el = document.createElement('span'); el.className = 'addTxn-m-symdet'; td.appendChild(el); }
         el.textContent = detailsFor(rowOf(rid), sec);
+    }
+
+    // ---- the calculator keypad ----
+    var NUM = ['lots', 'qty', 'price', 'gross', 'totchg', 'trdchg', 'net'].map(function (k) { return '.addTxn-' + k + '-input'; });
+    var pad = null;
+    function keypad() {
+        if (pad || typeof wmsPhoneKeypad !== 'function') return pad;
+        var ov = document.getElementById('addTxnOverlay'), host = ov && ov.querySelector('.addTxn-modal');
+        if (!host) return null;
+        pad = wmsPhoneKeypad({ host: host, boxes: [
+            { sel: NUM[0], label: 'Lots', sign: true, next: NUM[2] }, { sel: NUM[1], label: 'Qty', sign: true, next: NUM[2] },
+            { sel: NUM[2], label: 'Price', sign: false }, { sel: NUM[3], label: 'Gross', sign: true, next: NUM[4] },
+            { sel: NUM[4], label: 'Charges', sign: true, next: NUM[5] }, { sel: NUM[5], label: 'Trader charges', sign: true, next: NUM[6] },
+            { sel: NUM[6], label: 'Net amount', sign: true }] });
+        host.addEventListener('focusin', function (e) {
+            if (!phone()) return;
+            if (e.target.matches('#addTxnTbody ' + NUM.join(', #addTxnTbody '))) { if (!e.target.disabled) pad.open(e.target); }
+            else pad.close();
+        });
+        return pad;
+    }
+    // On the phone layout the iPhone's own keyboard stays away from these boxes; in the full web app it is back.
+    function padBoxes(tr) {
+        var on = phone() && !!keypad();
+        NUM.forEach(function (s, i) {
+            var b = tr.querySelector(s); if (!b) return;
+            if (on) b.setAttribute('inputmode', 'none'); else if (i === 2) b.setAttribute('inputmode', 'decimal'); else b.removeAttribute('inputmode');
+        });
     }
 
     function enhance(tr) {
@@ -123,6 +152,8 @@
         var tb = document.getElementById('addTxnTbody');
         if (!tb) return;
         var add = document.getElementById('addTxnMAddRow');
+        if (pad) { if (phone()) pad.reattach(); else pad.close(); }
+        Array.prototype.forEach.call(tb.querySelectorAll('tr[data-row-id]'), padBoxes);
         if (!phone()) { if (add) add.style.display = 'none'; return; }
         ensureAddButton();
         add = document.getElementById('addTxnMAddRow');

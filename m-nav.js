@@ -42,6 +42,7 @@
 
     // ---- open overlays, closed first ----
     function closeOverlay() {
+        if (window.wmsPhoneKeypadBack && window.wmsPhoneKeypadBack()) return true;
         if (window.wmsPhoneOrderBack && window.wmsPhoneOrderBack()) return true;      // Live order: keypad → confirm → window
         var sheets = Array.prototype.slice.call(document.querySelectorAll('.mau-sheet')).filter(visible);
         if (sheets.length) {
