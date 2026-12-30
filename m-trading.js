@@ -22,12 +22,9 @@ var trFnoMobileContractKey = null; // phone: 'symbol|idx' of the contract row wh
 // Phone landing → m-home.js (Home screen, 2026-11-03).
 
 
-// Phone helper: format a per-share PRICE with a ₹ prefix (to distinguish prices
-// from rupee amounts in the compact lists). Returns '-' untouched for zero/null.
-// Never used on desktop — desktop keeps plain formatPrice.
+// Phone helper: format a per-share PRICE. No rupee sign (owner, 30-Dec-2026): the column heading says Price (₹).
 function trFmtRupee(v) {
-    var s = formatPrice(v, false);
-    return s === '-' ? s : '₹' + s;
+    return formatPrice(v, false);
 }
 
 // ============================================================================
@@ -415,7 +412,7 @@ function trFnoRenderMobile(positions) {
     var totRow =
         '<div class="trm-fno-tot fc3">' +
             '<div class="fc-a"><span class="trm-tot-k">Exposure</span> <span class="trm-tot-v">' + formatAmount(totExp) + '</span></div>' +
-            '<div class="fc-p"><div class="trm-tot-k">Price</div></div>' +
+            '<div class="fc-p"><div class="trm-tot-k">Price (₹)</div></div>' +
             '<div class="fc-b"><div class="trm-tot-k">Day\'s P&L</div><div class="trm-tot-v ' + getAmountClass(totDay) + '">' + formatAmount(totDay) + '</div></div>' +
             '<div class="fc-c"><div class="trm-tot-k">Total P&L</div><div class="trm-tot-v ' + getAmountClass(totNet) + '">' + formatAmount(totNet) + '</div></div>' +
             '<div class="fc-x"><div class="trm-tot-k">Exposure</div><div class="trm-tot-v">' + formatAmount(totExp) + '</div></div>' +
