@@ -947,6 +947,17 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     .app-header { padding-top: env(safe-area-inset-top, 0px) !important; }
 }
 
+/* Duo opened upright: the header buttons sit IN iOS's top band, beside the clock and battery (owner, 30-Dec-2026).
+   iOS keeps an 82-point band there but uses only its right end (clock from ~550 of 669 points, centred ~47 down),
+   so the header row fills the band, level with the clock, and stops 140 points short of the right edge; the ticker
+   follows straight after. Every size comes from the band itself, so where there is none (Safari's address bar on
+   top) all of this is zero and the header is as before. */
+@media screen and (orientation: portrait) and (min-width: 601px) and (max-width: 699px) {
+    .app-header { padding-top: calc(env(safe-area-inset-top, 0px) * 0.15) !important; }
+    .app-header .logo-section, .app-header .user-section { min-height: calc(env(safe-area-inset-top, 0px) * 0.85); box-sizing: border-box; }
+    .app-header .user-section { margin-right: min(140px, calc(env(safe-area-inset-top, 0px) * 10)); }
+}
+
 /* ---------------- Auto Trading › Scalp (m-scalp.js, 16-Dec-2026; Scalp Dashboard Plan v2 §10) ----------------
    The desktop Scalp dashboard keeps loading the data underneath; on the phone it is hidden and #msc-root draws
    the same figures (scalp-calc.js) for a small screen. The desktop pop-ups open as full-screen sheets. */
