@@ -722,7 +722,7 @@ body.mh-early .mh-label::after { content: ' · loading your data…'; font-weigh
    (m-mode.js). The phone-only screens that the phone files add stay in the page (so switching back is
    instant) but are hidden here. Same rule as above, inverted. */
 @media screen and (min-width: 761px), screen and (orientation: portrait) and (min-width: 700px), screen and (orientation: landscape) and (min-width: 601px) and (max-height: 449.98px) {   /* the inverse of the phone rule (Duo folded sideways = phone, 22-Nov-2026) */
-    .mh-pane, .mau-landing, #mau-root, #msc-root, .mau-bnav, .mau-sheet, #mst-root, .mst-sheet, .tr-mobile-list, #wms-strip, #wmsMT { display: none !important; }   /* #wmsMT = the moving ticker (30-Dec-2026: it showed as a long list) */
+    .mh-pane, .mau-landing, #mau-root, #msc-root, .mau-bnav, .mau-sheet, #mst-root, .mst-sheet, #mtx-root, .tr-mobile-list, #wms-strip, #wmsMT { display: none !important; }   /* #wmsMT = the moving ticker (30-Dec-2026: it showed as a long list) */
 }
 /* Duo opened sideways (full web app; owner 30-Dec-2026): iOS keeps the clock / Wi-Fi in an 84-point strip at the side, over the
    top of the page — the header, menu and Day's P&L banner stop short of it. x1.35 = the page's zoom (1,280 laid out on ~951);
@@ -844,7 +844,7 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
    ============================================================================ */
 @media screen and (max-width: 600px), screen and (orientation: portrait) and (max-width: 699px), screen and (orientation: landscape) and (min-height: 450px) and (max-width: 760px) {
     :root { --ph-bg: #f3f5f9; }
-    html, body, .app-header, #wmsGlobalBanner, .trading-header-bar, #content-container, .main-content, .mh-pane, #mst-root, #mau-root, #msc-root {
+    html, body, .app-header, #wmsGlobalBanner, .trading-header-bar, #content-container, .main-content, .mh-pane, #mst-root, #mtx-root, #mau-root, #msc-root {
         background: var(--ph-bg) !important; }
     .app-header, #content-container { box-shadow: none !important; border-radius: 0 !important; }
     .app-header { border-bottom: none !important; }
@@ -1032,4 +1032,65 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     .msc-modalhost .sd-fld { grid-template-columns: 1fr; gap: 4px; }
     .msc-modalhost .sd-fld input, .msc-modalhost .sd-fld select { font-size: 14px; padding: 7px 9px; }
     .msc-modalhost table { font-size: 12px; }
+}
+
+/* ---------------- Trading › Txns as cards, view only (m-txns.js, Phone Txns Plan v2, 30-Dec-2026) ----------------
+   The desktop tab stays underneath (hidden on the phone); #mtx-root shows the same trades. Duo opened upright: columns. */
+@media screen and (max-width: 600px), screen and (orientation: portrait) and (max-width: 699px), screen and (orientation: landscape) and (min-height: 450px) and (max-width: 760px) {
+    #tr-transactions:not(.mtx-fallback) > #tr-transactions-container { display: none !important; }
+    #tr-transactions.mtx-fallback > #mtx-root { display: none; }
+    #mtx-root { display: flex; flex-direction: column; flex: 1; min-height: 0; color: #2d3748; }
+    #mtx-root button, .mtx-sheet .mtx-fl, .mtx-sheet .mtx-seg button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
+    .mtx-top { display: flex; align-items: center; gap: 6px; padding: 8px 8px 4px; }
+    .mtx-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0 10px; font-size: 12.5px; }
+    .mtx-find input { flex: 1; min-width: 0; width: 100%; border: none !important; outline: none; background: transparent; padding: 5px 0; font-size: 16px; color: #2d3748;   /* 16px: iOS zooms the page into anything smaller */ box-shadow: none !important; -webkit-appearance: none; appearance: none; }
+    .mtx-find:focus-within { border-color: #667eea; }
+    .mtx-find input::placeholder { color: #94a0b3; font-size: 12.5px; }
+    .mtx-chip { position: relative; flex: none; font-size: 11.5px; border: 1px solid #cbd5e0; border-radius: 999px; padding: 6px 10px; background: #ffffff; color: #2d3748; white-space: nowrap; line-height: 1.2; }
+    .mtx-chip.on { border-color: #667eea; color: #4c51bf; font-weight: 600; }
+    .mtx-date select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; }
+    .mtx-date:focus-within { border-color: #667eea; }
+    #mtx-active button { display: block; max-width: 100%; border: none; background: none; text-align: left; font-size: 11px; color: #4c51bf; padding: 4px 14px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mtx-head { display: none; }
+    .mtx-list { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 8px 110px; }
+    .mtx-day { display: flex; justify-content: space-between; align-items: baseline; width: 100%; border: none; background: none; font-size: 10px; letter-spacing: .4px; color: #718096; padding: 10px 6px 6px; text-align: left; text-transform: uppercase; }
+    .mtx-day b { font-weight: 600; } .mtx-day span { font-weight: 400; font-size: 11px; letter-spacing: 0; text-transform: none; }
+    .mtx-c { background: #ffffff; border-radius: 11px; margin: 0 0 6px; box-shadow: 0 1px 2px rgba(20, 30, 45, .05); overflow: hidden; }
+    .mtx-c.hid { opacity: .55; }
+    .mtx-r { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px; width: 100%; border: none; background: none; padding: 8px 12px; text-align: left; align-items: baseline; color: inherit; }
+    .mtx-n { display: flex; gap: 6px; align-items: baseline; min-width: 0; font-size: 13px; font-weight: 600; }
+    .mtx-n > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mtx-n em { flex: none; font-style: normal; font-size: 9px; font-weight: 700; border-radius: 4px; padding: 1px 5px; }
+    .mtx-v { font-size: 13px; font-weight: 600; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .mtx-s { font-size: 10.5px; color: #94a0b3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mtx-s.p { text-align: right; color: #718096; }
+    .mtx-r .w { display: none; }
+    .mtx-l2 { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 10px; min-width: 0; } .mtx-l2 .mtx-s:first-child { flex: none; }
+    .mtx-d { background: #fafbfd; box-shadow: inset 0 1px 0 #edf0f5; padding: 9px 12px 10px; }
+    .mtx-g { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+    .mtx-g > div { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; min-width: 0; }
+    .mtx-g i { font-style: normal; color: #94a0b3; white-space: nowrap; } .mtx-g b { font-weight: 500; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+    .mtx-t { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; } .mtx-t em { font-style: normal; font-size: 9.5px; background: #eef2ff; color: #4338ca; border-radius: 5px; padding: 2px 6px; }
+    .mtx-empty { padding: 48px 20px; text-align: center; font-size: 13px; line-height: 1.6; color: #718096; }
+    /* Filters */
+    .mtx-sheet { background: #f3f5f9; }
+    .mtx-clear { border: none; background: none; font-size: 12px; font-weight: 600; color: #4c51bf; padding: 6px 4px; }
+    .mtx-fc { background: #ffffff; border-radius: 11px; box-shadow: 0 1px 2px rgba(20, 30, 45, .05); margin-bottom: 10px; overflow: hidden; }
+    .mtx-fl { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; min-height: 44px; border: none; border-bottom: 1px solid #f0f2f6; background: none; padding: 8px 12px; font-size: 13.5px; color: #2d3748; text-align: left; }
+    .mtx-fl:last-child { border-bottom: none; }
+    .mtx-fl i { font-style: normal; font-size: 12px; color: #718096; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mtx-fl i.on, .mtx-opt.on, .mtx-opt.on i { color: #4c51bf; font-weight: 600; }
+    .mtx-seg { display: flex; background: #eef1f6; border-radius: 8px; padding: 2px; } .mtx-seg button { border: none; background: none; font-size: 12px; padding: 6px 10px; border-radius: 6px; color: #4a5568; }
+    .mtx-seg .on { background: #ffffff; color: #4c51bf; font-weight: 700; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+    .mtx-tg { flex: none; width: 38px; height: 22px; border-radius: 99px; background: #cbd5e0; position: relative; } .mtx-tg::after { content: ''; position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #ffffff; left: 2px; top: 2px; }
+    .mtx-tg.on { background: #667eea; } .mtx-tg.on::after { left: 18px; }
+    .mtx-sheet #trTx-date-filter select { display: none; } .mtx-sheet .wms-df-popover { position: static !important; width: 100%; box-shadow: none !important; }
+    .mtx-sheet #trTx-date-filter { display: flex !important; flex-wrap: wrap; gap: 10px !important; background: #ffffff; border-radius: 11px; padding: 12px; }
+}
+@media screen and (orientation: portrait) and (min-width: 601px) and (max-width: 699px) {
+    .mtx-r, .mtx-head { grid-template-columns: minmax(0, 1fr) 78px 96px 104px; column-gap: 12px; }
+    .mtx-head { display: grid; margin: 0 8px; padding: 6px 12px 4px; font-size: 9.5px; font-weight: 600; color: #94a0b3; text-transform: uppercase; letter-spacing: .3px; border-bottom: 1px solid #e2e8f0; }
+    .mtx-head span + span { text-align: right; }
+    .mtx-r .w { display: block; } .mtx-r .nw { display: none; }
+    .mtx-v.px { font-weight: 500; color: #4a5568; } .mtx-s { font-size: 11.5px; }
+    .mtx-g { grid-template-columns: 1fr 1fr 1fr; } .mtx-g > div { font-size: 11.5px; }
 }
