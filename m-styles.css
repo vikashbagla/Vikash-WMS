@@ -715,7 +715,16 @@ body.mh-early .mh-label::after { content: ' · loading your data…'; font-weigh
    (m-mode.js). The phone-only screens that the phone files add stay in the page (so switching back is
    instant) but are hidden here. Same rule as above, inverted. */
 @media screen and (min-width: 761px), screen and (orientation: portrait) and (min-width: 700px), screen and (orientation: landscape) and (min-width: 601px) and (max-height: 449.98px) {   /* the inverse of the phone rule (Duo folded sideways = phone, 22-Nov-2026) */
-    .mh-pane, .mau-landing, #mau-root, #msc-root, .mau-bnav, .mau-sheet, #mst-root, .mst-sheet, .tr-mobile-list, #wms-strip { display: none !important; }
+    .mh-pane, .mau-landing, #mau-root, #msc-root, .mau-bnav, .mau-sheet, #mst-root, .mst-sheet, .tr-mobile-list, #wms-strip, #wmsMT { display: none !important; }   /* #wmsMT = the moving ticker (30-Dec-2026: it showed as a long list) */
+}
+/* Duo opened sideways (full web app; owner 30-Dec-2026): iOS keeps the clock / Wi-Fi in an 84-point strip at the side, over the
+   top of the page — the header, menu and Day's P&L banner stop short of it. x1.35 = the page's zoom (1,280 laid out on ~951);
+   capped in case iOS already reports the zoomed figure. No strip = 0, so nothing moves elsewhere. */
+@media screen and (orientation: landscape) and (min-width: 1200px) and (min-height: 700px) {
+    html.wms-wide-mode .app-header, html.wms-wide-mode .top-nav, html.wms-wide-mode #wmsGlobalBanner {
+        padding-right: min(calc(env(safe-area-inset-right, 0px) * 1.35 + var(--wms-pad0, 0px)), 120px) !important;
+        padding-left: min(calc(env(safe-area-inset-left, 0px) * 1.35 + var(--wms-pad0, 0px)), 120px) !important; }
+    html.wms-wide-mode #wmsGlobalBanner { --wms-pad0: 16px; }
 }
 
 /* Phone New Entry extras (⧉ copy, ⓘ, grey symbol details, + Add another entry) never show in the full web app. */
@@ -727,25 +736,31 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
    WMS iPhone App Plan, mock-ups B–D (21-Nov-2026). Layout only: same rows, same values, same taps.
    Regular phones (≤600) and the full web app are not affected by anything in this block.
    ============================================================================ */
+.trm-u3 { display: none; }      /* the three amount columns show only on the Duo opened upright */
 .trm-uhead { display: none; }   /* the Portfolio column header shows only on the Duo opened upright */
 @media screen and (orientation: portrait) and (min-width: 601px) and (max-width: 699px) {
     /* B · Home (and the Auto Trading landing, which uses the same tiles): 3 across */
     .mh-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .mh-tile { min-height: 120px; padding: 16px 12px; }
 
-    /* C · Trading › Portfolio: each holding on ONE line, under a column header (m-upright.js adds it).
-       Columns: Holding · Qty @ Avg · Price & day % · amount · % (amount and % follow the Sort choice, as today). */
-    #tr-portfolio-cards .trm-row { display: grid; align-items: baseline; column-gap: 10px;
-        grid-template-columns: minmax(0, 2.3fr) minmax(0, 1.6fr) minmax(0, 1.5fr) minmax(0, 1.15fr) minmax(0, 0.8fr); }
-    #tr-portfolio-cards .trm-row .trm-l1, #tr-portfolio-cards .trm-row .trm-l2 { display: contents; }
-    #tr-portfolio-cards .trm-row .trm-sym { order: 1; }
-    #tr-portfolio-cards .trm-row .trm-zl  { order: 2; font-size: 11.5px; color: #4a5568; text-align: right; }
-    #tr-portfolio-cards .trm-row .trm-zm  { order: 3; font-size: 11.5px; color: #4a5568; text-align: right; }
-    #tr-portfolio-cards .trm-row .trm-r1  { order: 4; text-align: right; }
-    #tr-portfolio-cards .trm-row .trm-zr  { order: 5; font-size: 11.5px; text-align: right; }
-    .trm-uhead { display: grid; column-gap: 10px; padding: 6px 12px; background: #f7f8fb; border-bottom: 1px solid #e2e8f0;
-        grid-template-columns: minmax(0, 2.3fr) minmax(0, 1.6fr) minmax(0, 1.5fr) minmax(0, 1.15fr) minmax(0, 0.8fr);
-        font-size: 9.5px; font-weight: 600; color: #94a0b3; text-transform: uppercase; letter-spacing: .3px; position: sticky; top: 0; z-index: 2; }
+    /* C · Trading › Portfolio (redone, owner 30-Dec-2026): two lines per holding, as on the folded phone, with THREE
+       amount columns: Day's P&L · Total P&L · Value, each with its % under it (Value's = share of the total value).
+       Sub-line: Qty @ Avg · price; the day % moves under Day's P&L. m-upright.js adds the column header. */
+    #tr-portfolio-cards .trm-row, .trm-uhead { display: grid; column-gap: 10px; align-items: baseline;
+        grid-template-columns: minmax(0, 1fr) 76px 92px 100px 108px; }
+    #tr-portfolio-cards .trm-row { row-gap: 2px; }
+    #tr-portfolio-cards .trm-row .trm-l1, #tr-portfolio-cards .trm-row .trm-l2, #tr-portfolio-cards .trm-row .trm-u3 { display: contents; }
+    #tr-portfolio-cards .trm-row .trm-r1, #tr-portfolio-cards .trm-row .trm-zr, #tr-portfolio-cards .trm-row .trm-zm > span { display: none; }
+    #tr-portfolio-cards .trm-row .trm-sym { grid-area: 1 / 1 / 2 / 3; }
+    #tr-portfolio-cards .trm-row .trm-zl  { grid-area: 2 / 1; font-size: 11.5px; color: #718096; }
+    #tr-portfolio-cards .trm-row .trm-zm  { grid-area: 2 / 2; font-size: 11.5px; color: #4a5568; text-align: right; }
+    #tr-portfolio-cards .trm-u3 > span { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #tr-portfolio-cards .trm-u3 > .trm-ua { grid-row: 1; font-size: 13px; font-weight: 600; }
+    #tr-portfolio-cards .trm-u3 > .trm-up { grid-row: 2; font-size: 11px; }
+    #tr-portfolio-cards .trm-u3 > .c1 { grid-column: 3; } #tr-portfolio-cards .trm-u3 > .c2 { grid-column: 4; } #tr-portfolio-cards .trm-u3 > .c3 { grid-column: 5; }
+    .trm-uhead { padding: 6px 12px; background: #f7f8fb; border-bottom: 1px solid #e2e8f0;
+        font-size: 9.5px; font-weight: 600; color: #94a0b3; text-transform: uppercase; letter-spacing: .3px; position: sticky; top: 0; z-index: 2; }   /* top = under the totals line, set by m-upright.js */
+    #tr-portfolio-cards > .trm-summary, #tr-portfolio-cards > .trm-breakup-hd { background: var(--ph-bg, #f3f5f9) !important; z-index: 3; }   /* solid, so rows do not show through on scroll */
     .trm-uhead span + span { text-align: right; }
 
     /* Trading › F&O: name and its Qty @ Avg · CMP on one line; wider amount columns */
