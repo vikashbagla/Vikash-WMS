@@ -112,6 +112,11 @@
         new MutationObserver(folds).observe(byId('bomMargin'), kids);
         new MutationObserver(folds).observe(byId('bomCharges'), kids);
         new MutationObserver(todayCards).observe(byId('bomToday'), kids);
+        // Once a cancel is sent its button is no longer waiting for the second tap. The desktop leaves it marked as waiting,
+        // which holds every later refresh of the list (owner, 30-Dec-2026: cancelled and new orders did not show).
+        new MutationObserver(function () {
+            qa('#bomToday .bom-cxl.ask').forEach(function (b) { if (b.disabled && b.textContent === 'Cancel sent') b.classList.remove('ask'); });
+        }).observe(byId('bomToday'), { childList: true, subtree: true });
         new MutationObserver(footMsg).observe(byId('bomFootNote'), { childList: true, attributes: true, attributeFilter: ['class'] });
         var shown = false;                                     // only when the sheet opens or closes, not on every class change
         new MutationObserver(function () { var s = pw.classList.contains('show'); if (s === shown) return; shown = s; if (s) openConfirm(); else { bioReset(); restoreButtons(); } })
