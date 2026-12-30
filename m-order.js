@@ -170,6 +170,14 @@
         return true;
     };
     window.wmsPhoneOrderOpen = isOpen;
+    // The WMS logo stays in view beside this screen on the folded Duo: it goes Home from here too (owner, 30-Dec-2026).
+    // This runs before the logo's own tap (m-home.js), which then shows Home. Mid-send it does nothing, as Back.
+    document.addEventListener('click', function (e) {
+        if (!isOpen() || !phone() || !e.target.closest('.logo-section h1')) return;
+        if (busy) { e.stopPropagation(); e.preventDefault(); return; }
+        closeKeys();
+        bomClose();
+    }, true);
 
     // =====================================================================
     // Order cards
