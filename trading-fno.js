@@ -628,10 +628,12 @@ function trFnoCalcPositions(filtersOverride) {
         // Array.sort is stable, so the existing order is kept within each half.
         contractGroups.sort(function(a, b) { return (a.openQty > 0 ? 0 : 1) - (b.openQty > 0 ? 0 : 1); });
 
-        // In "open" mode, filter contract groups to only those with open positions
+        // In "open" mode, hide an underlying only when NOTHING in it is open. One that still
+        // has an open position keeps its closed lines from the selected expiries too (listed
+        // after the open ones), so the lines add up to the symbol row's realised P&L, which
+        // already includes them (owner 30-Dec-2026). View only — no figure changes.
         if (effMode === 'open') {
-            contractGroups = contractGroups.filter(function(cg) { return cg.openQty > 0; });
-            if (contractGroups.length === 0) return;
+            if (!contractGroups.some(function(cg) { return cg.openQty > 0; })) return;
         }
 
         // Resolve company name from CM securities master — but NOT for MCX
