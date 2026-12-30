@@ -647,6 +647,13 @@ body.mst-on .wms-bottom-nav { display: none !important; }
 .mst-br { margin-left: auto; font-size: 11.5px; font-weight: 600; text-align: right; }
 .mst-bsub { font-size: 10.5px; color: #718096; padding: 0 4px; }
 .mst-sws { display: flex; gap: 6px; }
+/* An opened block (Transactions, Booked P&L, Open positions) is ONE card: heading, switches and rows together (owner, 30-Dec-2026) */
+.mst-blk:has(> .mst-bh + *) { gap: 0; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; }
+.mst-blk > .mst-bh:has(+ *) { border: none; border-radius: 0; background: transparent; }
+.mst-blk > .mst-sws { padding: 0 10px 9px; }
+.mst-blk > .mst-sws:empty { display: none; }
+.mst-blk > .mau-list { border: none; border-radius: 0; border-top: 1px solid #edf0f5; }
+.mst-blk > .mau-more { border: none; border-top: 1px solid #edf0f5; border-radius: 0; margin: 0; width: 100%; }
 .mst-sw { font-size: 11px; border: 1px solid #cbd5e0; border-radius: 999px; padding: 4px 10px; background: #fff; color: #4a5568; }
 .mst-sw.on { border-color: #667eea; color: #4c51bf; font-weight: 600; }
 .mst-row { padding: 8px 10px; border-bottom: 1px solid #f0f2f6; }
@@ -760,10 +767,6 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     #tr-portfolio-cards .trm-u3 > .c1 { grid-column: 3; } #tr-portfolio-cards .trm-u3 > .c2 { grid-column: 4; } #tr-portfolio-cards .trm-u3 > .c3 { grid-column: 5; }
     .trm-uhead { padding: 6px 12px; background: #f7f8fb; border-bottom: 1px solid #e2e8f0;
         font-size: 9.5px; font-weight: 600; color: #94a0b3; text-transform: uppercase; letter-spacing: .3px; position: sticky; top: 0; z-index: 2; }   /* top = under the totals line, set by m-upright.js */
-    /* An opened holding is ONE card: its details sit inside it, under a thin line (owner, 30-Dec-2026; same as F&O) */
-    #tr-portfolio-cards > .trm-row:has(+ .trm-detail) { border-radius: 11px 11px 0 0; margin-bottom: 0; box-shadow: none; }
-    #tr-portfolio-cards > .trm-row + .trm-detail { margin: 0 0 6px; background: #fafbfd; border: none; border-radius: 0 0 11px 11px;
-        box-shadow: inset 0 1px 0 #edf0f5, 0 1px 2px rgba(20, 30, 45, 0.05); }
     #tr-portfolio-cards > .trm-summary, #tr-portfolio-cards > .trm-breakup-hd { background: var(--ph-bg, #f3f5f9) !important; z-index: 3; }   /* solid, so rows do not show through on scroll */
     .trm-uhead span + span { text-align: right; }
 
@@ -778,13 +781,8 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     #tr-fno-cards .fc-p { font-size: 13px; font-weight: 500; line-height: 18px; color: #4a5568; font-variant-numeric: tabular-nums; }
     #tr-fno-cards .fc-p > span { display: block; font-size: 11px; font-weight: 400; line-height: 17px; margin-top: 2px; }
     #tr-fno-cards .fc-x .fc-amt { color: #2d3748; }
-    /* An expanded symbol is ONE card: its contracts are rows inside it, split by thin lines (owner, 30-Dec-2026) */
-    #tr-fno-cards > .trm-grp:has(+ .trm-sub) { border-radius: 11px 11px 0 0; margin-bottom: 0; box-shadow: none; }
-    #tr-fno-cards > .trm-sub { padding: 7px 12px !important; margin: 0; background: #ffffff !important; border: none !important; box-shadow: inset 0 1px 0 #edf0f5; }
-    #tr-fno-cards > .trm-sub .fc-a { padding-left: 14px; }
+    #tr-fno-cards > .trm-sub { padding: 7px 12px !important; }
     #tr-fno-cards > .trm-sub .fc-a-l1 { font-weight: 500; }
-    #tr-fno-cards > .trm-sub + .trm-detail { margin: 0; padding-left: 26px; background: #fafbfd; border: none; }
-    #tr-fno-cards > .trm-sub:not(:has(+ .trm-sub, + .trm-detail)), #tr-fno-cards > .trm-sub + .trm-detail:not(:has(+ .trm-sub)) { border-radius: 0 0 11px 11px; margin-bottom: 6px; }
     #tr-fno-cards > .trm-fno-tot { background: var(--ph-bg, #f3f5f9) !important; }   /* totals over their own columns */
     #tr-fno-cards > .trm-fno-tot .fc-a > * { display: none; } #tr-fno-cards > .trm-fno-tot .fc-a::before { content: 'Contract'; font: 600 9px/1.4 inherit; font-size: 9px; color: #94a0b3; text-transform: uppercase; letter-spacing: .2px; }
     #tr-fno-cards > .trm-fno-tot .fc-p { line-height: normal; font-weight: 400; }
@@ -857,6 +855,15 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     #tr-portfolio-cards .trm-row, #tr-fno-cards > .trm-grp { background: #ffffff !important; border: none !important; border-radius: 11px;
         margin: 0 0 6px; box-shadow: 0 1px 2px rgba(20, 30, 45, 0.05); }
     #tr-portfolio-cards, #tr-fno-cards { background: transparent !important; border: none !important; }
+    /* Opening is ONE card on every phone layout (owner, 30-Dec-2026): a holding's details, and an F&O symbol's contracts
+       (rows split by thin lines) with their details, sit inside the card that was tapped. */
+    #tr-portfolio-cards > .trm-row:has(+ .trm-detail), #tr-fno-cards > .trm-grp:has(+ .trm-sub) { border-radius: 11px 11px 0 0; margin-bottom: 0; box-shadow: none; }
+    #tr-portfolio-cards > .trm-row + .trm-detail { margin: 0 0 6px; background: #fafbfd; border: none; border-radius: 0 0 11px 11px;
+        box-shadow: inset 0 1px 0 #edf0f5, 0 1px 2px rgba(20, 30, 45, 0.05); }
+    #tr-fno-cards > .trm-sub { padding: 8px 12px; margin: 0; background: #ffffff !important; border: none !important; box-shadow: inset 0 1px 0 #edf0f5; }
+    #tr-fno-cards > .trm-sub .fc-a { padding-left: 14px; }
+    #tr-fno-cards > .trm-sub + .trm-detail { margin: 0; padding-left: 26px; background: #fafbfd; border: none; }
+    #tr-fno-cards > .trm-sub:not(:has(+ .trm-sub, + .trm-detail)), #tr-fno-cards > .trm-sub + .trm-detail:not(:has(+ .trm-sub)) { border-radius: 0 0 11px 11px; margin-bottom: 6px; }
 
     /* Back button (m-nav.js) and the Live order placeholder */
     .wms-back-btn { width: 32px; height: 32px; border-radius: 9px; border: none; background: rgba(91, 111, 224, 0.12); color: #4c51bf;
