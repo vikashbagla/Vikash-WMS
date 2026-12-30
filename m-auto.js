@@ -149,7 +149,7 @@
             '<div class="mau-kpis mau-kpis3">',
             kpi('PEAK EXPOSURE', '', inner(m(mode, 'maxexp')), inner(m(mode, 'maxexp-sub'))),
             kpi('GROSS P&amp;L', gross[1], inner(m(mode, 'realised')), gross[0]),
-            kpi('NET P&amp;L', net[1] ? (/^before/.test(net[1]) ? 'before charges' : 'after charges') : '', inner(m(mode, 'net')), net[0]),
+            kpi('NET P&amp;L', net[1].replace(/:.*$/, ''), inner(m(mode, 'net')), net[0]),
             '</div>',
             closedTrades(mode),
             '</div>'].join('');
