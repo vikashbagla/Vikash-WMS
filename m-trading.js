@@ -70,7 +70,8 @@ function trRenderPortfolioMobile(holdings, totalInvested, totalValue, totalPL, t
         var m = trSortMetric(vm);
         var leftHtml = qtyStr + ' <span class="trm-at">@</span> ' + trFmtRupee(h.avgCost);
         var midHtml = trFmtRupee(vm.price) + dayPctHtml;
-        var row = trBuildMobileRow(h.key, name, m.topHtml, leftHtml, midHtml, m.botHtml, isOpen);
+        var row = trBuildMobileRow(h.key, name, m.topHtml, leftHtml, midHtml, m.botHtml, isOpen,
+            trWideCols(vm.dayPL, vm.dayChp, vm.pl, vm.plPct, vm.currentValue, vm.valPct));
 
         var detail = '';
         if (isOpen) {
@@ -209,7 +210,7 @@ function trSortDropdownMark() {
 // Shared 3-zone compact-row markup (holdings list AND breakup list):
 // line 1 = name + right-top amount; line 2 = Qty@Avg (left) · CMP day% (middle) · metric% (right).
 // All four content slots are ready HTML so callers control formatting/colour.
-function trBuildMobileRow(key, name, rightTopHtml, leftHtml, midHtml, rightBotHtml, isOpen) {
+function trBuildMobileRow(key, name, rightTopHtml, leftHtml, midHtml, rightBotHtml, isOpen, wideHtml) {
     return '<div class="trm-row' + (isOpen ? ' trm-open' : '') + '" data-key="' + key + '">' +
             '<div class="trm-l1">' +
                 '<span class="trm-sym">' + name + '</span>' +
@@ -219,8 +220,21 @@ function trBuildMobileRow(key, name, rightTopHtml, leftHtml, midHtml, rightBotHt
                 '<span class="trm-zl">' + leftHtml + '</span>' +
                 '<span class="trm-zm">' + midHtml + '</span>' +
                 '<span class="trm-zr">' + rightBotHtml + '</span>' +
-            '</div>' +
+            '</div>' + (wideHtml || '') +
         '</div>';
+}
+
+// The three amount columns of the Duo opened upright (owner, 30-Dec-2026): Day's P&L · Total P&L · Value, each with
+// its % under it. Same figures as the tap-open details; hidden on every other phone layout (m-styles.css .trm-u3).
+function trWideCols(dayPL, dayChp, pl, plPct, value, valuePct) {
+    function pair(c, amt, amtCls, pct, pctCls) {
+        return '<span class="trm-ua ' + c + ' ' + amtCls + '">' + amt + '</span><span class="trm-up ' + c + ' ' + pctCls + '">' + pct + '</span>';
+    }
+    return '<div class="trm-u3">' +
+        pair('c1', dayPL != null ? formatAmount(dayPL) : '-', dayPL != null ? getAmountClass(dayPL) : '', dayChp != null ? formatPercent(dayChp) : '-', dayChp != null ? getAmountClass(dayChp) : 'trm-muted-pct') +
+        pair('c2', formatAmount(pl), getAmountClass(pl), formatPercent(plPct), getAmountClass(plPct)) +
+        pair('c3', formatAmount(value), '', valuePct != null ? valuePct.toFixed(1) + '%' : '', 'trm-muted-pct') +
+    '</div>';
 }
 
 // Right-column metric for the compact row, driven by the active sort:
@@ -286,7 +300,8 @@ function trRenderPortfolioBreakup(box, h, totalInvested, totalValue) {
         var bLeft = qtyStr + ' <span class="trm-at">@</span> ' + trFmtRupee(g.avgCost);
         var bMid = trFmtRupee(vm.price) + dayPctHtml;
         var bRightBot = '<span class="' + getAmountClass(g.plPct) + '">' + formatPercent(g.plPct) + '</span>';
-        var row = trBuildMobileRow('inv:' + g.investorId, wmsEsc(g.name), bRightTop, bLeft, bMid, bRightBot, isOpen);
+        var row = trBuildMobileRow('inv:' + g.investorId, wmsEsc(g.name), bRightTop, bLeft, bMid, bRightBot, isOpen,
+            trWideCols(g.dayPL, g.dayChp, g.pl, g.plPct, g.value, null));   // no % under Value here: "% of stock" (by cost) is in the details
 
         var detail = '';
         if (isOpen) {
