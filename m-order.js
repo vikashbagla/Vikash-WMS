@@ -77,6 +77,7 @@
     // Window set-up (once): back button, + button, keypad, confirm sheet, watchers
     // =====================================================================
     var wired = false, active = null, pad = null;
+    var BIO = { kind: 'none', saved: false, typed: false, used: false, busy: false, keep: true, hint: '' };      // Touch ID / Face ID, below
     function closeKeys() { if (pad) pad.close(); }
     function wire() {
         var ov = byId('bomOverlay');
@@ -95,6 +96,7 @@
         pw.parentNode.insertBefore(dim, pw);
         pw.insertBefore(el('div', 'bom-m-only bom-m-confirm'), pw.firstChild);
         pw.appendChild(el('div', 'bom-m-only bom-m-pwmsg'));
+        bioWire(pw);
         q('.bom-m', ov).appendChild(el('div', 'bom-m-only bom-m-net'));
         pad = wmsPhoneKeypad({ host: q('.bom-m', ov), boxes: [
             { sel: '.bom-lots', label: 'Lots', sign: true, next: '.bom-px' },              // lots fill the quantity by themselves
@@ -111,7 +113,8 @@
         new MutationObserver(folds).observe(byId('bomCharges'), kids);
         new MutationObserver(todayCards).observe(byId('bomToday'), kids);
         new MutationObserver(footMsg).observe(byId('bomFootNote'), { childList: true, attributes: true, attributeFilter: ['class'] });
-        new MutationObserver(function () { if (pw.classList.contains('show')) openConfirm(); else restoreButtons(); })
+        var shown = false;                                     // only when the sheet opens or closes, not on every class change
+        new MutationObserver(function () { var s = pw.classList.contains('show'); if (s === shown) return; shown = s; if (s) openConfirm(); else { bioReset(); restoreButtons(); } })
             .observe(pw, { attributes: true, attributeFilter: ['class'] });
         byId('bomRows').addEventListener('input', function (e) { if (phone()) { sideOf(e.target.closest('tr')); } });
         byId('bomRows').addEventListener('click', rowClick);
@@ -166,7 +169,7 @@
     // Back: keypad → confirm sheet → the window. Never sends or cancels anything.
     window.wmsPhoneOrderBack = function () {
         if (!isOpen()) return false;
-        if (busy) return true;                                   // sending or checking: stay
+        if (busy || BIO.busy) return true;                       // sending or checking: stay
         if (pad && pad.isOpen()) { closeKeys(); return true; }
         if (byId('bomPw').classList.contains('show')) { byId('bomPwCancel').click(); return true; }
         bomClose();
@@ -177,7 +180,7 @@
     // This runs before the logo's own tap (m-home.js), which then shows Home. Mid-send it does nothing, as Back.
     document.addEventListener('click', function (e) {
         if (!isOpen() || !phone() || !e.target.closest('.logo-section h1')) return;
-        if (busy) { e.stopPropagation(); e.preventDefault(); return; }
+        if (busy || BIO.busy) { e.stopPropagation(); e.preventDefault(); return; }
         closeKeys();
         bomClose();
     }, true);
@@ -320,6 +323,7 @@
         if (!phone()) { restoreButtons(); return; }
         closeKeys(); footMsg();
         q('.bom-m-pwmsg').style.display = 'none';
+        bioPaint(); bioCheck();
         ltpAt = {};
         paintConfirm();
         // Market orders: read the price now, and show when it was read. Never an older one.
@@ -353,8 +357,93 @@
         }).join('');
         box.innerHTML = '<h2>Send ' + (n === 1 ? 'this' : 'these') + ' to ' + esc(brokerName()) + '?</h2><div class="ac">' + esc(acctName()) + ' · ' + n + (n === 1 ? ' order' : ' orders') +
             (night ? ' · <b class="night">Keep overnight</b>' : '') + '</div><div class="bom-m-list">' + list + '</div>';
-        byId('bomSend').textContent = n > 1 ? 'Send ' + n + ' orders' : 'Send to broker';
+        byId('bomSend').textContent = (n > 1 ? 'Send ' + n + ' orders' : 'Send to broker') + (bioOn() ? ' · ' + bioName() : '');
         byId('bomPwCancel').textContent = 'Back';
+    }
+
+    // =====================================================================
+    // Touch ID / Face ID instead of typing the order password (release 3, owner 30-Dec-2026: plan Q14 (a)).
+    // iPhone app only, and only a build that has the secure store (WMSKeychain); anywhere else nothing here shows.
+    // The iPhone keeps the password and hands it over after the fingerprint or face; it then goes into the window's
+    // own password box and the window's own Send runs, so the server sees exactly what it sees today.
+    // Saved only after an order went through with it. Typing it always stays possible.
+    // =====================================================================
+    function bioPlugin() {
+        try { var C = window.Capacitor; return C && C.isNativePlatform && C.isNativePlatform() && C.Plugins && C.Plugins.WMSKeychain || null; } catch (e) { return null; }
+    }
+    function bioWho() { return String((window.currentUser && window.currentUser.email) || '').toLowerCase(); }
+    function bioName() { return BIO.kind === 'face' ? 'Face ID' : 'Touch ID'; }
+    function bioReady() { return !!bioPlugin() && (BIO.kind === 'touch' || BIO.kind === 'face'); }
+    function bioOn() { return phone() && bioReady() && BIO.saved && !BIO.typed; }
+    function bioReset() { BIO.typed = false; BIO.used = false; BIO.hint = ''; BIO.keep = true; }
+    function bioWire(pw) {
+        var d = el('div', 'bom-m-only bom-m-bio'); pw.appendChild(d);
+        d.addEventListener('click', function (e) {
+            if (!e.target.closest('.bom-m-typeit') || BIO.busy) return;
+            BIO.typed = true; bioPaint(); paintConfirm(); byId('bomPwInput').focus();
+        });
+        d.addEventListener('change', function (e) { if (e.target.type === 'checkbox') BIO.keep = e.target.checked; });
+        pw.addEventListener('click', function (e) {          // before the window's own Send
+            if (!e.target.closest('#bomSend') || !bioOn() || byId('bomPwInput').value) return;
+            e.stopPropagation(); e.preventDefault();
+            bioSend();
+        }, true);
+        bioCheck();
+    }
+    function bioPaint() {
+        var pw = byId('bomPw'), d = q('.bom-m-bio'); if (!pw || !d) return;
+        var on = bioOn();
+        pw.classList.toggle('bom-m-byid', on);
+        var h = BIO.hint ? '<p>' + esc(BIO.hint) + '</p>' : '';
+        if (on) h = h + '<button type="button" class="bom-m-typeit">Type the password instead</button>';
+        else if (phone() && bioReady() && !BIO.saved) h = h + '<label><input type="checkbox"' + (BIO.keep ? ' checked' : '') + '> Use ' + bioName() + ' next time</label>';
+        if (d.innerHTML !== h) d.innerHTML = h;
+        d.style.display = h ? '' : 'none';
+    }
+    function bioCheck() {
+        var P = bioPlugin(); if (!P || !bioWho()) return;
+        Promise.resolve(P.keyStatus({ account: bioWho() })).then(function (s) {
+            if (BIO.busy || !s || (s.kind === BIO.kind && s.saved === BIO.saved)) return;
+            BIO.kind = s.kind; BIO.saved = !!s.saved;
+            if (byId('bomPw').classList.contains('show')) { bioPaint(); paintConfirm(); }
+        }).catch(function (e) { console.warn('Touch ID / Face ID: not available', e && e.message); });
+    }
+    async function bioSend() {
+        if (BIO.busy || busy) return;
+        var P = bioPlugin(), pw = byId('bomPw'), box = byId('bomPwInput'), btn = byId('bomSend'), v = '';
+        if (btn.disabled) return;
+        BIO.busy = true; btn.disabled = true;
+        try {
+            var r = await P.keyRead({ account: bioWho(), reason: btn.textContent.split(' · ')[0] + ' to ' + brokerName() });
+            v = (r && r.value) || '';
+        } catch (e) {
+            var c = e && e.code;
+            if (c === 'gone') { Promise.resolve(P.keyClear({ account: bioWho() })).catch(function () {}); BIO.saved = false; BIO.typed = true; BIO.hint = 'The fingerprints or face on this phone changed. Type the password once more.'; }
+            else if (c !== 'cancel') { BIO.typed = true; BIO.hint = bioName() + ' did not work. Type the password.'; }
+        } finally { BIO.busy = false; btn.disabled = false; }
+        if (!v) { bioPaint(); paintConfirm(); return; }
+        if (!isOpen() || !pw.classList.contains('show')) return;       // the sheet was closed meanwhile: nothing is sent
+        BIO.used = true;
+        box.value = v; btn.click(); box.value = '';                    // the window's own Send reads it at once
+    }
+    // After the server's answer. Never changes the answer, and never holds it up.
+    async function bioAfter(res, typed) {
+        try {
+            var P = bioPlugin();
+            if (!P || !phone()) return res;
+            if (res.status === 401) {
+                var j = await res.clone().json();
+                if (/wrong order password/.test(j.error || '') && BIO.used) {      // the order password was changed since
+                    BIO.saved = false; BIO.used = false; BIO.typed = true; BIO.hint = 'The saved password is no longer right. Type the new one once.';
+                    Promise.resolve(P.keyClear({ account: bioWho() })).catch(function () {});
+                    bioPaint(); paintConfirm();
+                }
+            } else if (res.ok && !BIO.used && !BIO.saved && BIO.keep && bioReady()) {
+                BIO.saved = true;
+                Promise.resolve(P.keySave({ account: bioWho(), value: typed })).catch(function (e) { BIO.saved = false; console.warn('Touch ID / Face ID: not saved', e && e.message); });
+            }
+        } catch (e) { console.warn('Touch ID / Face ID:', e && e.message); }
+        return res;
     }
 
     // =====================================================================
@@ -477,7 +566,7 @@
             var url = typeof input === 'string' ? input : (input && input.url) || '';
             if (url.indexOf('/functions/v1/wms-broker-order') >= 0 && init && typeof init.body === 'string') {
                 var body = JSON.parse(init.body);
-                if (body.action === 'place' || body.action === 'roll') return guarded(url, init, body);
+                if (body.action === 'place' || body.action === 'roll') return guarded(url, init, body).then(function (res) { return bioAfter(res, body.password); });
             } else if (url.indexOf('signal_ref=like.BOM-') >= 0) {      // the desktop's booking watch follows the reference really used
                 for (var k in refMap) if (refMap[k] !== k && url.indexOf(k) >= 0) return realFetch(url.replace(k, refMap[k]), init);
             }
