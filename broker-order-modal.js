@@ -1500,7 +1500,7 @@
           body: JSON.stringify({ action: 'cancel', command_id: b.getAttribute('data-cxl') }) });
         var j = await r.json().catch(function () { return {}; });
         if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
-        b.textContent = 'Cancel sent';
+        b.classList.remove('ask'); b.textContent = 'Cancel sent';   // no longer waiting for the second click: an 'ask' button holds every refresh (30-Dec-2026)
         setTimeout(loadToday, 2000);
       } catch (e) {
         b.disabled = false; b.classList.remove('ask'); b.textContent = 'Cancel';
