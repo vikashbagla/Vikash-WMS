@@ -12,6 +12,10 @@
 //   • wider than tall, 450+ tall and 760 or less wide → phone layout   (Duo folded, turned sideways — 22-Nov)
 //   • anything wider                                  → the full web app, laid out at 1,280 points and
 //                                                        zoomed out to fit (as Chrome on the iPad)
+// WHO gets the full web app on a phone (owner, 30-Dec-2026): only the owner's login, or a login given the
+// 'web_app:landscape' grant (app_grants). Everyone else stays on the phone screens: turned sideways they see
+// "turn your phone upright" (a web page cannot stop a phone from rotating), and upright they are exactly where
+// they were. This is about layout only — what a login may read is decided by the database.
 // The phone styles (m-styles.css) use the SAME rule as a CSS media query, so they switch on and off by
 // themselves; this file sets the zoom for the full web app and tells the phone screens about a switch
 // ('wms-mode-change' event on window, detail = { phone: true|false }).
@@ -40,11 +44,37 @@
     // stay on the full web app, decision 2). The Duo opened sideways (867 wide) stays on the full web app.
     function phoneFor(s) { return s.w <= 600 || (s.h > s.w && s.w < 700) || (s.w > s.h && s.h >= 450 && s.w <= 760); }
 
+    // Signed in, and not allowed the full web app on a phone? (false until we know who is signed in)
+    function phoneOnly() {
+        var email = window.currentUser && window.currentUser.email;
+        if (!email || typeof WMS_OWNER_EMAIL === 'undefined' || String(email).toLowerCase() === WMS_OWNER_EMAIL) return false;
+        var caps = window.wmsAccess && window.wmsAccess.caps;
+        return !(caps && caps['web_app:landscape']);
+    }
+    function turnCover(on) {
+        var el = document.getElementById('wmsTurnUpright');
+        if (!on) { if (el) el.remove(); return; }
+        if (el || !document.body) return;
+        el = document.createElement('div');
+        el.id = 'wmsTurnUpright';
+        el.setAttribute('role', 'alert');
+        el.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:#f3f5f9;color:#2d3748;display:flex;flex-direction:column;' +
+            'align-items:center;justify-content:center;gap:10px;text-align:center;padding:24px;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+        el.innerHTML = '<svg width="54" height="54" viewBox="0 0 54 54" fill="none" stroke="#667eea" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<rect x="17" y="6" width="20" height="36" rx="4"/><path d="M24.5 37h5"/><path d="M8 34a21 21 0 0 0 12 14"/><path d="M20 42v6h-6"/></svg>' +
+            '<div style="font-size:18px;font-weight:600;">Please turn your phone upright</div>' +
+            '<div style="font-size:14px;color:#718096;">WMS works upright on this phone.</div>';
+        document.body.appendChild(el);
+    }
+
     var current = null;
     function apply(force) {
         var s = usableSize();
         if (!s.w || !s.h) return;
         var phone = phoneFor(s);
+        var hold = !phone && phoneOnly();      // sideways, but this login stays on the phone screens
+        if (hold) phone = true;
+        turnCover(hold);
         if (phone === current && !force) return;
         var changed = current !== null && phone !== current;
         current = phone;
@@ -67,4 +97,11 @@
     if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
 
     apply(true);
+    // Who is signed in is known a moment after the page opens: check again then, and once more when the grants arrive.
+    var tries = 0;
+    (function whenSignedIn() {
+        if (window.currentUser && window.currentUser.email) apply(false);
+        var known = window.wmsAccess && (window.wmsAccess.caps || (window.currentUser && window.currentUser.email && !phoneOnly()));
+        if (!known && ++tries < 480) setTimeout(whenSignedIn, 250);
+    })();
 })();
