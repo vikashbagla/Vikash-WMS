@@ -1101,6 +1101,7 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
    for the phone. .bom-m-only = pieces that exist for the phone only; never shown in the full web app.
    ============================================================================ */
 .bom-m-only { display: none !important; }
+.wms-kp, .wms-ra, .wms-ra-foot { display: none; }
 @media screen and (max-width: 600px), screen and (orientation: portrait) and (max-width: 699px), screen and (orientation: landscape) and (min-height: 450px) and (max-width: 760px) {
     .bom-ov { padding: 0; background: #f3f5f9; align-items: stretch; justify-content: stretch; overflow: hidden; bottom: var(--bom-kb, 0px); }
     html.wms-side-strip .bom-ov { right: var(--wms-strip, 0px); }
@@ -1165,7 +1166,7 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     #bomRows .bom-sym-in { padding-right: 38px; text-overflow: ellipsis; }
     .bom-m-only.bom-m-x { display: block !important; position: absolute; right: 0; top: 15px; width: 38px; height: 40px; border: none; background: none; color: #a0aec0; font-size: 12px; padding: 0; }
     #bomRows tr:has(.bom-sym-in:placeholder-shown) .bom-m-x { display: none !important; }
-    #bomRows .bom-m-fx { border-color: #667eea; box-shadow: 0 0 0 2px #667eea33; outline: none; }
+    
     .bom-sym .wms-dd { min-width: 0; width: 100%; max-height: 250px; } .bom-sym .wms-dd .wms-dd-item { padding: 11px 12px; font-size: 13px; }
     #bomRows td:has(> .bom-del) { position: absolute; top: 3px; right: 4px; display: flex; }
     .bom-m-only.bom-m-copy { display: inline-block !important; } #bomRows .bom-del, .bom-m-copy { width: 40px; height: 34px; border: none; background: none; color: #718096; font-size: 16px; padding: 0; }
@@ -1222,13 +1223,7 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     .bom-m-net h2 { margin: 0 0 4px; font-size: 17px; } .bom-m-net p { margin: 0 0 10px; font-size: 13px; color: #718096; line-height: 1.45; } .bom-m-net .w { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; border-radius: 11px; padding: 11px 13px; }
     .bom-m-net span { display: grid; place-items: center; height: 46px; border-radius: 11px; background: #e2e8f0; color: #718096; font-weight: 600; font-size: 14px; }
 
-    /* calculator keypad */
-    .bom-m-keyson .bom-m-only.bom-m-keys { display: block !important; position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; background: #e3e7ee; padding: 9px 8px max(14px, env(safe-area-inset-bottom, 0px)); box-shadow: 0 -6px 18px rgba(20, 30, 45, .1); }
-    .bom-m-keyson #bomNew { padding-bottom: 300px; } .bom-m-keyson #bomNew > .bom-f > div { display: none !important; }
-    .bom-m-ex { display: flex; align-items: baseline; gap: 10px; padding: 0 6px 8px; font-size: 13px; color: #4a5568; white-space: nowrap; } .bom-m-ex b { margin-left: auto; font-size: 19px; color: #1a202c; font-variant-numeric: tabular-nums; }
-    .bom-m-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
-    .bom-m-grid button { height: 46px; border: none; border-radius: 8px; background: #fff; color: #1a202c; font-size: 19px; box-shadow: 0 1px 0 #b9c0cb; padding: 0; -webkit-user-select: none; user-select: none; }
-    .bom-m-grid button:active { background: #cfd6e2; } .bom-m-grid .op, .bom-m-grid .mk { background: #eef1f6; color: #4c51bf; } .bom-m-grid .mk { font-size: 12.5px; font-weight: 600; } .bom-m-grid .dn { background: #4c51bf; color: #fff; font-size: 14px; font-weight: 700; } .bom-m-grid button:disabled { opacity: .35; }
+    .wms-kp-on > #bomNew { padding-bottom: 300px; } .wms-kp-on > #bomNew > .bom-f > div { display: none !important; }
 
     /* today's orders */
     #bomToday { overflow-y: auto; padding: 0 12px max(12px, env(safe-area-inset-bottom, 0px)); border: none; min-height: 0; }
@@ -1263,4 +1258,24 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     .bom-box:has(> .bom-m-fold) > .bom-lbl-row { display: flex !important; }
     .bom-pw, .bom-m-net > div { left: 50%; right: auto; width: 500px; margin-left: -250px; border-radius: 18px; bottom: 24px; } .bom-m-net > div { position: absolute; }
     .bom-m-kb .bom-pw { bottom: 8px; }
+}
+
+/* THE CALCULATOR KEYPAD (m-keypad.js) and BUY / SELL / ROLL on opened rows (m-order.js) — 30-Dec-2026 */
+@media screen and (max-width: 600px), screen and (orientation: portrait) and (max-width: 699px), screen and (orientation: landscape) and (min-height: 450px) and (max-width: 760px) {
+    .wms-kp-on { position: relative; }
+    .wms-kp-on > .wms-kp { display: block; position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; background: #e3e7ee; padding: 9px 8px max(14px, env(safe-area-inset-bottom, 0px)); box-shadow: 0 -6px 18px rgba(20, 30, 45, .1); box-sizing: border-box; }
+    .wms-kp-ex { display: flex; align-items: baseline; gap: 10px; padding: 0 6px 8px; font-size: 13px; color: #4a5568; white-space: nowrap; } .wms-kp-ex b { margin-left: auto; font-size: 19px; color: #1a202c; font-variant-numeric: tabular-nums; }
+    .wms-kp-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+    .wms-kp-grid button { height: 46px; border: none; border-radius: 8px; background: #fff; color: #1a202c; font-family: inherit; font-size: 19px; box-shadow: 0 1px 0 #b9c0cb; padding: 0; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+    .wms-kp-grid button:active { background: #cfd6e2; } .wms-kp-grid .op, .wms-kp-grid .mk { background: #eef1f6; color: #4c51bf; } .wms-kp-grid .mk { font-size: 12.5px; font-weight: 600; } .wms-kp-grid .dn { background: #4c51bf; color: #fff; font-size: 14px; font-weight: 700; } .wms-kp-grid button:disabled { opacity: .35; }
+    input.wms-kp-fx { border-color: #667eea !important; box-shadow: 0 0 0 2px #667eea33 !important; outline: none !important; }
+    .addTxn-modal.wms-kp-on { overflow: hidden; } .addTxn-modal.wms-kp-on .addTxn-body { padding-bottom: 300px; } .addTxn-modal.wms-kp-on .addTxn-footer { visibility: hidden; }
+
+    .wms-ra { display: flex; gap: 8px; margin-top: 10px; }
+    .wms-ra button { flex: 1; height: 42px; border: none; border-radius: 9px; color: #fff; font-family: inherit; font-size: 13px; font-weight: 700; touch-action: manipulation; }
+    .wms-ra .b { background: #059669; } .wms-ra .s { background: #dc2626; } .wms-ra .r { background: #4c51bf; } .wms-ra .off { background: #e2e8f0; color: #a0aec0; }
+    #tr-fno-cards > .wms-ra-foot { display: block; background: #ffffff; padding: 8px 12px 12px 26px; margin: 0 0 6px; border-radius: 0 0 11px 11px; box-shadow: inset 0 1px 0 #edf0f5, 0 1px 2px rgba(20, 30, 45, .05); font-size: 11px; font-weight: 600; color: #8b95a3; }
+    #tr-fno-cards > .wms-ra-foot .wms-ra { margin-top: 6px; }
+    #tr-fno-cards > :is(.trm-sub, .trm-detail):has(+ .wms-ra-foot) { border-radius: 0 !important; margin-bottom: 0 !important; }
+    .wl-security-row .wms-ra { margin: 8px 0 6px; }
 }

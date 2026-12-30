@@ -8,7 +8,8 @@
 // lays them out. This file adds, on the phone layout only:
 //   • the red ₹ button — for the owner's login only (the server refuses everyone else as well);
 //   • one card per order: the one being filled is open, the others shrink to one line; ⧉ copy, + blank order;
-//   • the calculator keypad for lots, quantity and price (the app's own wmsEvalFormula; minus = sell);
+//   • the calculator keypad for lots, quantity and price (m-keypad.js; minus = sell);
+//   • BUY / SELL / ROLL on an opened Portfolio holding, F&O position or Watchlist row (release 2);
 //   • the confirm sheet: every order that goes to the broker, from the desktop's own plan (BOM_STATE.lastPlan);
 //   • the lost-signal check: the order's reference is saved on the phone BEFORE it is sent. If no clear answer
 //     comes back, the queue is searched for it; a re-send carries the SAME reference, which the server refuses
@@ -75,7 +76,8 @@
     // =====================================================================
     // Window set-up (once): back button, + button, keypad, confirm sheet, watchers
     // =====================================================================
-    var wired = false, active = null;
+    var wired = false, active = null, pad = null;
+    function closeKeys() { if (pad) pad.close(); }
     function wire() {
         var ov = byId('bomOverlay');
         if (wired || !ov) return;
@@ -94,7 +96,11 @@
         pw.insertBefore(el('div', 'bom-m-only bom-m-confirm'), pw.firstChild);
         pw.appendChild(el('div', 'bom-m-only bom-m-pwmsg'));
         q('.bom-m', ov).appendChild(el('div', 'bom-m-only bom-m-net'));
-        q('.bom-m', ov).appendChild(buildKeypad());
+        pad = wmsPhoneKeypad({ host: q('.bom-m', ov), boxes: [
+            { sel: '.bom-lots', label: 'Lots', sign: true, next: '.bom-px' },              // lots fill the quantity by themselves
+            { sel: '.bom-qty', label: 'Qty', sign: true, next: '.bom-px' },
+            { sel: '.bom-px', label: 'Price (0 = market)', sign: false }],
+            side: function (i) { return q('#bomRows .bom-side[data-rid="' + i.dataset.rid + '"]'); } });
         var note = el('div', 'bom-m-only bom-m-notice');
         byId('bomNew').insertBefore(note, byId('bomNew').firstChild);
 
@@ -111,10 +117,7 @@
         byId('bomRows').addEventListener('click', rowClick);
         ov.addEventListener('focusin', focusIn);
         ov.addEventListener('focusout', focusOut);
-        ov.addEventListener('pointerdown', function (e) {
-            lastTap = Date.now();
-            if (kp.el && !e.target.closest('.bom-m-keys, .bom-lots, .bom-qty, .bom-px')) closeKeys();
-        }, true);
+        ov.addEventListener('pointerdown', function () { lastTap = Date.now(); }, true);
         qa('.bom-box', ov).forEach(function (b, i) {
             if (!i) return;
             b.insertBefore(el('div', 'bom-m-only bom-m-fold'), b.firstChild).addEventListener('click', function () { b.classList.toggle('bom-m-openbox'); });
@@ -164,7 +167,7 @@
     window.wmsPhoneOrderBack = function () {
         if (!isOpen()) return false;
         if (busy) return true;                                   // sending or checking: stay
-        if (kp.el) { closeKeys(); return true; }
+        if (pad && pad.isOpen()) { closeKeys(); return true; }
         if (byId('bomPw').classList.contains('show')) { byId('bomPwCancel').click(); return true; }
         bomClose();
         return true;
@@ -198,7 +201,7 @@
     function cards() {
         if (!wired || !phone()) return;
         var rows = B().rows;
-        if (!rows.some(function (r) { return r.id === active; })) active = rows.length ? rows[rows.length - 1].id : null;
+        if (!rows.some(function (r) { return r.id === active; })) active = rows.length ? (rows.find(function (r) { return r.symbol && !r.qty; }) || rows[rows.length - 1]).id : null;
         qa('#bomRows tr').forEach(function (tr) {
             var r = rowOf(tr); if (!r) return;
             sideOf(tr);
@@ -217,7 +220,7 @@
             tr.classList.toggle('bom-m-lone', rows.length === 1);
             line(tr, r);
         });
-        if (kp.rid) reattach();
+        pad.reattach();
     }
     function line(tr, r) {
         var shut = r.id !== active, sum = q('.bom-m-sum', tr);
@@ -261,7 +264,7 @@
         if (!phone()) return;
         var t = e.target;
         if (t.matches('.bom-sym-in, .bom-tr') && Date.now() - lastTap > 700) { t.blur(); return; }   // screen-geometry
-        if (t.matches('.bom-lots, .bom-qty, .bom-px')) { if (!t.disabled) openKeys(t); return; }
+        if (t.matches('.bom-lots, .bom-qty, .bom-px')) { if (!t.disabled) pad.open(t); return; }
         closeKeys();
         if (t.matches('.bom-sym-in')) { var r = rowOf(t.closest('tr')); if (r && r.symbol && t.value === label(r)) setTimeout(function () { try { t.select(); } catch (_) {} }, 0); }
     }
@@ -276,101 +279,6 @@
     }
 
     // =====================================================================
-    // Calculator keypad — writes into the desktop's own box, which then does its usual work
-    // =====================================================================
-    var kp = { el: null, rid: null, cls: '', expr: '', fresh: true, bad: false };
-    var KEYS = [['7'], ['8'], ['9'], ['÷', 'op', '/'], ['⌫', 'op', 'del'], ['4'], ['5'], ['6'], ['×', 'op', '*'], ['+/−', 'op', 'sign'],
-        ['1'], ['2'], ['3'], ['−', 'op', '-'], ['Next ›', 'mk', 'next'], ['.'], ['0'], ['Clear', 'mk', 'clear'], ['+', 'op', '+'], ['Done', 'dn', 'done']];
-    function buildKeypad() {
-        var box = el('div', 'bom-m-only bom-m-keys');
-        box.innerHTML = '<div class="bom-m-ex"><span></span><span></span><b></b></div><div class="bom-m-grid">' +
-            KEYS.map(function (k) { return '<button type="button" class="' + (k[1] || '') + '" data-k="' + (k[2] || k[0]) + '">' + k[0] + '</button>'; }).join('') + '</div>';
-        box.addEventListener('mousedown', function (e) { e.preventDefault(); });      // the box keeps its focus
-        box.addEventListener('click', function (e) { var b = e.target.closest('button'); if (b) press(b.dataset.k); });
-        return box;
-    }
-    function openKeys(input) {
-        if (kp.el === input) return;
-        kp.el = input; kp.rid = Number(input.dataset.rid);
-        kp.cls = input.classList.contains('bom-lots') ? 'bom-lots' : input.classList.contains('bom-qty') ? 'bom-qty' : 'bom-px';
-        var r = rowOf(input.closest('tr')), v = kp.cls === 'bom-px' ? r.price : kp.cls === 'bom-qty' ? r.qty : r.lots;
-        kp.expr = v ? String(v) : ''; kp.fresh = true; kp.bad = false;
-        byId('bomOverlay').classList.add('bom-m-keyson');
-        q('.bom-m-keys [data-k="sign"]').disabled = kp.cls === 'bom-px';
-        qa('#bomRows .bom-m-fx').forEach(function (n) { n.classList.remove('bom-m-fx'); });
-        input.classList.add('bom-m-fx');
-        showKeys();
-        setTimeout(function () { if (kp.el) kp.el.closest('td').scrollIntoView({ block: 'center' }); }, 30);
-    }
-    function closeKeys() {
-        if (!kp.el && !kp.rid) return;
-        var i = kp.el; kp.el = null; kp.rid = null;
-        byId('bomOverlay').classList.remove('bom-m-keyson');
-        if (i) { i.classList.remove('bom-m-fx'); i.blur(); }
-    }
-    function reattach() {      // the desktop redrew the rows while the keypad was open
-        if (kp.el && kp.el.isConnected) return;
-        var i = q('#bomRows .' + kp.cls + '[data-rid="' + kp.rid + '"]');
-        if (!i || i.disabled) { closeKeys(); return; }
-        kp.el = i; i.classList.add('bom-m-fx');
-    }
-    function shown(s) { return s.replace(/\*/g, ' × ').replace(/\//g, ' ÷ ').replace(/(\d)([+\-])/g, '$1 $2 ').replace(/-/g, '−'); }
-    function showKeys() {
-        var ex = q('.bom-m-ex'), sum = /[\d.][+\-*/]/.test(kp.expr), r = value();
-        ex.children[0].textContent = { 'bom-lots': 'Lots', 'bom-qty': 'Qty', 'bom-px': 'Price (0 = market)' }[kp.cls];
-        ex.children[1].textContent = sum ? shown(kp.expr) : '';
-        ex.children[2].textContent = kp.bad ? 'not a number' : sum ? (r == null ? '…' : r.replace('-', '−')) : shown(kp.expr) || '0';
-    }
-    // The sum's result, written the way the app's "=" calculator writes it (whole, else 2 decimals).
-    function value() {
-        var x = kp.expr.replace(/[+\-*\/.]+$/, '');          // "870+" counts as 870 until the next digit
-        if (!x) return '';
-        if (/^-?[\d.]+$/.test(x)) return x;                  // a plain number stays exactly as typed
-        var r = wmsEvalFormula(x);
-        if (!r.ok) return null;
-        return String(Number(r.value.toFixed(2)));
-    }
-    function write(v) {
-        if (!kp.el) return;
-        kp.el.value = v;
-        kp.el.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    function press(k) {
-        if (!kp.el) return;
-        var isOp = '+-*/'.indexOf(k) >= 0;
-        if (k === 'done') { if (finish()) closeKeys(); return; }
-        if (k === 'next') { if (finish()) next(); return; }
-        if (k === 'clear') { kp.expr = ''; }
-        else if (k === 'del') { kp.expr = kp.expr.slice(0, -1); }
-        else if (k === 'sign') {
-            var now = value(); if (now === null) return;
-            kp.expr = kp.expr === '-' ? '' : now === '' ? '-' : now.charAt(0) === '-' ? now.slice(1) : '-' + now;
-        }
-        else if (isOp) {
-            if (!kp.expr || kp.expr === '-') { if (k !== '-' || kp.cls === 'bom-px') return; kp.expr = '-'; }
-            else kp.expr = kp.expr.replace(/[+\-*/]$/, '') + k;
-        }
-        else {
-            if (kp.fresh) kp.expr = '';
-            if (k === '.' && /\.\d*$/.test(kp.expr)) return;
-            kp.expr = kp.expr + k;
-        }
-        kp.fresh = false; kp.bad = false;
-        // A sum that cannot be worked out (÷ 0) leaves the box as it was — never 0, which would mean "market".
-        var v = value(), r = rowOf(kp.el.closest('tr'));
-        if (r && r.forceSide && v) v = v.replace('-', '');
-        if (v === null) kp.bad = true; else write(v);
-        showKeys();
-    }
-    function finish() { if (value() === null) { kp.bad = true; showKeys(); return false; } return true; }
-    function next() {
-        var order = ['bom-lots', 'bom-qty', 'bom-px'], tr = kp.el.closest('tr'), i = order.indexOf(kp.cls);
-        var to = kp.cls === 'bom-lots' ? 'bom-px' : order[i + 1];      // lots fill the quantity by themselves
-        var n = to && q('.' + to, tr);
-        if (n && !n.disabled) n.focus(); else closeKeys();
-    }
-
-    // =====================================================================
     // Goes to the broker · balance · charges
     // =====================================================================
     function orderNames() {       // "NSE:INDIANB27JANFUT" → the contract's name in the app's list
@@ -380,7 +288,7 @@
             var o = p.orders[i], t = d.childNodes[1];
             if (o && t && t.nodeType === 3) t.nodeValue = t.nodeValue.replace(o.display, label(o));
         });
-        if (kp.rid == null) qa('#bomRows tr').forEach(function (tr) { var r = rowOf(tr); if (r) line(tr, r); });
+        if (!pad.isOpen()) qa('#bomRows tr').forEach(function (tr) { var r = rowOf(tr); if (r) line(tr, r); });
     }
     function folds() {            // small phones: one line that opens; every figure is copied from the desktop's own box
         if (!wired || !phone()) return;
@@ -395,6 +303,10 @@
     }
     function footMsg() {
         var n = byId('bomFootNote'), m = q('.bom-m-pwmsg'); if (!n || !m) return;
+        if (fromRow && !/^(Market and limit|Rolls go)/.test(n.textContent)) {      // what the row click left out or cleared
+            fromRow = false;
+            if (!/^Filled in/.test(n.textContent)) notice(n.textContent, 'w');
+        }
         m.textContent = n.textContent; m.classList.toggle('bad', n.classList.contains('bom-err'));
         m.style.display = n.classList.contains('bom-err') || /^(Sending|Rolling)/.test(n.textContent) ? '' : 'none';
     }
@@ -572,12 +484,13 @@
         } catch (e) { return Promise.reject(e); }
         return realFetch(input, init);
     };
+    function notice(t, cls) { var n = q('.bom-m-notice'); if (!n) return; n.className = 'bom-m-only bom-m-notice show ' + cls; n.textContent = t; }
     // The app was closed in the middle of a send: say what became of it when the window opens again.
     async function checkSaved() {
         var p = saved(), n = q('.bom-m-notice'); if (!n) return;
         n.textContent = ''; n.className = 'bom-m-only bom-m-notice';
         if (!p || !p.unsure || busy) return;
-        var say = function (t, cls) { n.textContent = t; n.classList.add('show', cls); };
+        var say = notice;
         say('Checking your last order…', 'w');
         var rows = null; try { rows = await look(p.ref); } catch (e) { /* no signal */ }
         if (busy) return;
@@ -587,4 +500,81 @@
         else if (older(p, 120000)) { save(null); say('Your last order was not sent. Nothing was placed.', 'bad'); }
         else say('Your last order is not in the queue so far. If you send it again, it cannot be placed twice.', 'w');
     }
+
+    // =====================================================================
+    // BUY / SELL / ROLL on an opened row (release 2). WHICH buttons show, why one is off, and what a tap fills in are
+    // the desktop's own rules (trFnoDescribeRow, trPfDescribeRow, trWlDescribeRow); a tap only fills in the order.
+    // =====================================================================
+    var fromRow = false, wlOpen = null;
+    function describe(fn, key, real) {
+        if (typeof fn !== 'function') return null;
+        var row = real;
+        if (!row) { row = document.createElement('tr'); row.setAttribute('data-ra-key', key); row.appendChild(document.createElement('td')); }
+        try { return fn(row); } catch (e) { console.warn('row buttons:', e); return null; }
+    }
+    function buttons(fn, key, real) {
+        var d = describe(fn, key, real); if (!d) return null;
+        var box = el('div', 'wms-ra');
+        [['b', 'BUY'], ['s', 'SELL'], ['r', 'ROLL']].forEach(function (k) {
+            var a = d[k[0]]; if (!a) return;
+            var b = el('button', k[0] + (a.ok ? '' : ' off'), k[1]); b.type = 'button';
+            b.addEventListener('click', function (e) {
+                e.stopPropagation();
+                // worked out again at the tap: the position or the login may have changed since the row was drawn
+                var now = describe(fn, key, real), x = now && now[k[0]];
+                if (!x || !x.ok) { if (typeof showAlert === 'function') showAlert(k[1] + ': ' + ((x && x.why) || 'not available now'), 'info', 3500); return; }
+                lastTap = 0; fromRow = true; setTimeout(function () { fromRow = false; }, 10000);
+                x.run();
+                wire(); checkSaved();
+            });
+            box.appendChild(b);
+        });
+        box.addEventListener('click', function (e) { e.stopPropagation(); });
+        return box;
+    }
+    function rowButtons() {
+        if (!phone() || !allowed() || !window.bomRowActions || !(window.wmsRefData && wmsRefData.securitiesNfoReady)) return;
+        // F&O: under an opened contract; and for the whole symbol at the foot of its card when it holds several contracts
+        qa('#tr-fno-cards > .trm-row.trm-open[data-fno-ckey] + .trm-detail').forEach(function (d) {
+            if (d.dataset.ra) return; d.dataset.ra = '1';
+            var b = buttons(window.trFnoDescribeRow, 'grp|' + d.previousElementSibling.dataset.fnoCkey); if (b) d.appendChild(b);
+        });
+        qa('#tr-fno-cards > .trm-grp').forEach(function (g) {
+            if (g.dataset.ra) return; g.dataset.ra = '1';
+            var last = g, n = 0, x = g.nextElementSibling;
+            while (x && !x.classList.contains('trm-grp')) { if (x.classList.contains('trm-sub')) n++; last = x; x = x.nextElementSibling; }
+            if (n < 2) return;
+            var b = buttons(window.trFnoDescribeRow, 'sym|' + g.dataset.fnoSymbol); if (!b) return;
+            var foot = el('div', 'wms-ra-foot', '<span>All of ' + esc(g.dataset.fnoSymbol) + '</span>'); foot.appendChild(b);
+            last.parentNode.insertBefore(foot, last.nextSibling);
+        });
+        // Portfolio: an opened holding, or an opened investor under "By investor"
+        qa('#tr-portfolio-cards > .trm-row.trm-open[data-key] + .trm-detail').forEach(function (d) {
+            if (d.dataset.ra) return; d.dataset.ra = '1';
+            var k = d.previousElementSibling.dataset.key;
+            var b = buttons(window.trPfDescribeRow, k.indexOf('inv:') === 0 ? 'i|' + trMobileBreakupKey + '|' + k.slice(4) : 'h|' + k); if (b) d.appendChild(b);
+        });
+        // Watchlist: tap a row to open its buttons (one row at a time)
+        if (wlOpen) {
+            var w = q('#trWlGrid .wl-security-row[data-item-id="' + wlOpen + '"]');
+            if (w && !q('.wms-ra', w)) { var wb = buttons(window.trWlDescribeRow, wlOpen, w); if (wb) w.appendChild(wb); }
+        }
+    }
+    document.addEventListener('click', function (e) {
+        var w = e.target.closest && e.target.closest('#trWlGrid .wl-security-row');
+        if (!w || !phone() || !allowed() || e.target.closest('button, input, .wl-alert-dot, .wl-alert-popover, .wms-ra')) return;
+        var id = w.dataset.itemId, was = wlOpen;
+        qa('#trWlGrid .wms-ra').forEach(function (n) { n.remove(); });
+        wlOpen = was === id ? null : id;
+        rowButtons();
+        if (wlOpen && !q('.wms-ra', w)) wlOpen = null;
+    });
+    // The lists are redrawn on every price refresh: put the buttons back in the same moment, before the screen paints.
+    (function watch() {
+        var c = byId('content-container');
+        if (!c) { setTimeout(watch, 250); return; }
+        new MutationObserver(rowButtons).observe(c, { childList: true, subtree: true });
+        rowButtons();
+    })();
+    window.addEventListener('wms-mode-change', function () { if (!phone()) qa('#trWlGrid .wms-ra').forEach(function (n) { n.remove(); }); rowButtons(); });
 })();
