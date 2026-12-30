@@ -71,7 +71,7 @@ function trRenderPortfolioMobile(holdings, totalInvested, totalValue, totalPL, t
         var leftHtml = qtyStr + ' <span class="trm-at">@</span> ' + trFmtRupee(h.avgCost);
         var midHtml = trFmtRupee(vm.price) + dayPctHtml;
         var row = trBuildMobileRow(h.key, name, m.topHtml, leftHtml, midHtml, m.botHtml, isOpen,
-            trWideCols(vm.dayPL, vm.dayChp, vm.pl, vm.plPct, vm.currentValue, vm.valPct));
+            trWideCols(vm.price, vm.dayPL, vm.dayChp, vm.pl, vm.plPct, vm.currentValue, vm.valPct));
 
         var detail = '';
         if (isOpen) {
@@ -224,13 +224,14 @@ function trBuildMobileRow(key, name, rightTopHtml, leftHtml, midHtml, rightBotHt
         '</div>';
 }
 
-// The three amount columns of the Duo opened upright (owner, 30-Dec-2026): Day's P&L · Total P&L · Value, each with
+// The columns of the Duo opened upright (owner, 30-Dec-2026): Price · Day's P&L · Total P&L · Value, each with
 // its % under it. Same figures as the tap-open details; hidden on every other phone layout (m-styles.css .trm-u3).
-function trWideCols(dayPL, dayChp, pl, plPct, value, valuePct) {
+function trWideCols(price, dayPL, dayChp, pl, plPct, value, valuePct) {
     function pair(c, amt, amtCls, pct, pctCls) {
         return '<span class="trm-ua ' + c + ' ' + amtCls + '">' + amt + '</span><span class="trm-up ' + c + ' ' + pctCls + '">' + pct + '</span>';
     }
     return '<div class="trm-u3">' +
+        pair('c0', trFmtRupee(price), '', dayChp != null ? formatPercent(dayChp) : '-', dayChp != null ? getAmountClass(dayChp) : 'trm-muted-pct') +
         pair('c1', dayPL != null ? formatAmount(dayPL) : '-', dayPL != null ? getAmountClass(dayPL) : '', dayChp != null ? formatPercent(dayChp) : '-', dayChp != null ? getAmountClass(dayChp) : 'trm-muted-pct') +
         pair('c2', formatAmount(pl), getAmountClass(pl), formatPercent(plPct), getAmountClass(plPct)) +
         pair('c3', formatAmount(value), '', valuePct != null ? valuePct.toFixed(1) + '%' : '', 'trm-muted-pct') +
@@ -301,7 +302,7 @@ function trRenderPortfolioBreakup(box, h, totalInvested, totalValue) {
         var bMid = trFmtRupee(vm.price) + dayPctHtml;
         var bRightBot = '<span class="' + getAmountClass(g.plPct) + '">' + formatPercent(g.plPct) + '</span>';
         var row = trBuildMobileRow('inv:' + g.investorId, wmsEsc(g.name), bRightTop, bLeft, bMid, bRightBot, isOpen,
-            trWideCols(g.dayPL, g.dayChp, g.pl, g.plPct, g.value, null));   // no % under Value here: "% of stock" (by cost) is in the details
+            trWideCols(vm.price, g.dayPL, g.dayChp, g.pl, g.plPct, g.value, null));   // no % under Value here: "% of stock" (by cost) is in the details
 
         var detail = '';
         if (isOpen) {

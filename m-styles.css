@@ -745,18 +745,18 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
 
     /* C · Trading › Portfolio (redone, owner 30-Dec-2026): two lines per holding, as on the folded phone, with THREE
        amount columns: Day's P&L · Total P&L · Value, each with its % under it (Value's = share of the total value).
-       Sub-line: Qty @ Avg · price with its day % (owner, 30-Dec: always shown beside the price). m-upright.js adds the column header. */
+       Price has its own narrow column, its day % under it (owner, 30-Dec); sub-line: Qty @ Avg. m-upright.js adds the column header. */
     #tr-portfolio-cards .trm-row, .trm-uhead { display: grid; column-gap: 10px; align-items: baseline;
-        grid-template-columns: minmax(0, 1fr) 124px 96px 104px 108px; }
+        grid-template-columns: minmax(0, 1fr) 76px 90px 98px 102px; }
     #tr-portfolio-cards .trm-row { row-gap: 2px; }
     #tr-portfolio-cards .trm-row .trm-l1, #tr-portfolio-cards .trm-row .trm-l2, #tr-portfolio-cards .trm-row .trm-u3 { display: contents; }
-    #tr-portfolio-cards .trm-row .trm-r1, #tr-portfolio-cards .trm-row .trm-zr { display: none; }
-    #tr-portfolio-cards .trm-row .trm-sym { grid-area: 1 / 1 / 2 / 3; }
+    #tr-portfolio-cards .trm-row .trm-r1, #tr-portfolio-cards .trm-row .trm-zr, #tr-portfolio-cards .trm-row .trm-zm { display: none; }
+    #tr-portfolio-cards .trm-row .trm-sym { grid-area: 1 / 1; }
     #tr-portfolio-cards .trm-row .trm-zl  { grid-area: 2 / 1; font-size: 11.5px; color: #718096; }
-    #tr-portfolio-cards .trm-row .trm-zm  { grid-area: 2 / 2; font-size: 11.5px; color: #4a5568; text-align: right; }
     #tr-portfolio-cards .trm-u3 > span { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
     #tr-portfolio-cards .trm-u3 > .trm-ua { grid-row: 1; font-size: 13px; font-weight: 600; }
     #tr-portfolio-cards .trm-u3 > .trm-up { grid-row: 2; font-size: 11px; }
+    #tr-portfolio-cards .trm-u3 > .c0 { grid-column: 2; } #tr-portfolio-cards .trm-u3 > .trm-ua.c0 { font-weight: 500; color: #4a5568; }
     #tr-portfolio-cards .trm-u3 > .c1 { grid-column: 3; } #tr-portfolio-cards .trm-u3 > .c2 { grid-column: 4; } #tr-portfolio-cards .trm-u3 > .c3 { grid-column: 5; }
     .trm-uhead { padding: 6px 12px; background: #f7f8fb; border-bottom: 1px solid #e2e8f0;
         font-size: 9.5px; font-weight: 600; color: #94a0b3; text-transform: uppercase; letter-spacing: .3px; position: sticky; top: 0; z-index: 2; }   /* top = under the totals line, set by m-upright.js */

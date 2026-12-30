@@ -22,7 +22,7 @@
         if (!box) return;
         var old = box.querySelector(':scope > .trm-uhead');
         if (!upright() || !box.querySelector(':scope > .trm-row')) { if (old) old.remove(); return; }
-        var html = '<span>Holding</span><span>Price · day %</span><span>Day\'s P&amp;L</span><span>Total P&amp;L</span><span>Value</span>';
+        var html = '<span>Holding</span><span>Price</span><span>Day\'s P&amp;L</span><span>Total P&amp;L</span><span>Value</span>';
         if (old) { if (old.innerHTML !== html) old.innerHTML = html; place(box, old); return; }
         var h = document.createElement('div');
         h.className = 'trm-uhead';
