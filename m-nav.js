@@ -1,5 +1,5 @@
 // ============================================================================
-// m-nav.js — PHONE LAYER: Back button + Live order placeholder
+// m-nav.js — PHONE LAYER: Back button + the ₹ Live order button
 // (Duo Control Center Plan v1, owner decisions 22-Nov-2026)
 // ----------------------------------------------------------------------------
 // Back ← (at the top of the Control Center on the folded Duo; at the left of the header elsewhere):
@@ -10,9 +10,8 @@
 //        MS007 (Live / Paper / Controls)         →  Auto Trading
 //        Auto Trading · Trading (any tab) · Statements · any other module  →  Home
 //   3. on Home it is greyed out.
-// Live order: a placeholder in the layout (red ₹ icon, above New Entry). Greyed; a tap only says
-//   "Coming soon" — it does NOT open the order window (that window is not phone-ready yet; Phone
-//   Broker Order Plan). Nothing else here changes what any screen shows or does.
+// Live order: the red ₹ icon, above New Entry. Shown to the owner's login only (html.wms-live-orders, set by
+//   m-order.js, 30-Dec-2026); a tap opens the Live order screen (m-order.js).
 // ============================================================================
 (function () {
     function $(s, r) { return (r || document).querySelector(s); }
@@ -43,6 +42,7 @@
 
     // ---- open overlays, closed first ----
     function closeOverlay() {
+        if (window.wmsPhoneOrderBack && window.wmsPhoneOrderBack()) return true;      // Live order: keypad → confirm → window
         var sheets = Array.prototype.slice.call(document.querySelectorAll('.mau-sheet')).filter(visible);
         if (sheets.length) {
             var sh = sheets[sheets.length - 1];
@@ -58,6 +58,7 @@
         return false;
     }
     function anyOverlay() {
+        if (window.wmsPhoneOrderOpen && window.wmsPhoneOrderOpen()) return true;
         if (Array.prototype.slice.call(document.querySelectorAll('.mau-sheet')).filter(visible).length) return true;
         var add = document.getElementById('addTxnOverlay'); if (add && add.classList.contains('show')) return true;
         return Array.prototype.slice.call(document.querySelectorAll('.wms-ph-menu')).some(function (m) { return m.style.display === 'block'; });
@@ -105,10 +106,10 @@
         if (!trade || document.getElementById('wmsLiveOrderBtn')) return !!trade;
         var b = document.createElement('button');
         b.type = 'button'; b.id = 'wmsLiveOrderBtn';
-        b.setAttribute('aria-label', 'Live order (coming soon)'); b.title = 'Live order — coming soon';
+        b.setAttribute('aria-label', 'Live order'); b.title = 'Live order';
         b.addEventListener('click', function (e) {
             e.preventDefault(); e.stopPropagation();
-            if (typeof showAlert === 'function') showAlert('Live order on the phone — coming soon', 'info', 2000);
+            if (typeof window.wmsPhoneLiveOrder === 'function') window.wmsPhoneLiveOrder();
         });
         trade.parentNode.insertBefore(b, trade);          // beside New Entry (or above it, in the Control Center)
         return true;
