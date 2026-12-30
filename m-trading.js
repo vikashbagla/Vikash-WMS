@@ -415,8 +415,10 @@ function trFnoRenderMobile(positions) {
     var totRow =
         '<div class="trm-fno-tot fc3">' +
             '<div class="fc-a"><span class="trm-tot-k">Exposure</span> <span class="trm-tot-v">' + formatAmount(totExp) + '</span></div>' +
+            '<div class="fc-p"><div class="trm-tot-k">Price</div></div>' +
             '<div class="fc-b"><div class="trm-tot-k">Day\'s P&L</div><div class="trm-tot-v ' + getAmountClass(totDay) + '">' + formatAmount(totDay) + '</div></div>' +
             '<div class="fc-c"><div class="trm-tot-k">Total P&L</div><div class="trm-tot-v ' + getAmountClass(totNet) + '">' + formatAmount(totNet) + '</div></div>' +
+            '<div class="fc-x"><div class="trm-tot-k">Exposure</div><div class="trm-tot-v">' + formatAmount(totExp) + '</div></div>' +
         '</div>';
 
     var body = ordered.map(function(p) {
@@ -439,12 +441,12 @@ function trFnoRenderMobile(positions) {
         var aL2;
         if (p.futOpenQty > 0) {
             var sQ = p.futIsShort ? -p.futOpenQty : p.futOpenQty;
-            aL2 = trFnoQty(sQ) + ' <span class="trm-at">@</span> ' + trFmtRupee(p.futAvgCost) + ' &middot; ' + (repCg ? trFnoCgCmpDay(repCg) : '-');
+            aL2 = trFnoQty(sQ) + ' <span class="trm-at">@</span> ' + trFmtRupee(p.futAvgCost) + '<span class="fc-cmp"> &middot; ' + (repCg ? trFnoCgCmpDay(repCg) : '-') + '</span>';
         } else if (repCg) {
             var oQ = repCg.isShort ? -Math.abs(repCg.openQty) : Math.abs(repCg.openQty);
             var _rg = trFnoGroupNums(repCg);
             var oAvg = (_rg.avgPrice !== null) ? trFmtRupee(_rg.avgPrice) : '-';
-            aL2 = trFnoQty(oQ) + ' <span class="trm-at">@</span> ' + oAvg + ' &middot; ' + trFnoCgCmpDay(repCg);
+            aL2 = trFnoQty(oQ) + ' <span class="trm-at">@</span> ' + oAvg + '<span class="fc-cmp"> &middot; ' + trFnoCgCmpDay(repCg) + '</span>';
         } else {
             aL2 = '<span style="color:#a0aec0;">Closed</span>';
         }
@@ -460,8 +462,10 @@ function trFnoRenderMobile(positions) {
                         '<div class="fc-a-l1"><span class="fc-a-txt">' + wmsEsc(p.companyName || p.underlying) + '</span></div>' +
                         '<div class="fc-a-l2">' + aL2 + '</div>' +
                     '</div>' +
+                    '<div class="fc-p">' + (repCg ? trFnoCgCmpDay(repCg) : '-') + '</div>' +
                     '<div class="fc-b"><div class="fc-amt ' + getAmountClass(dPnl) + '">' + formatAmount(dPnl) + '</div><div class="fc-pct ' + getAmountClass(dPnl) + '">' + dPctS + '</div></div>' +
                     '<div class="fc-c"><div class="fc-amt ' + getAmountClass(net) + '">' + formatAmount(net) + '</div><div class="fc-pct ' + getAmountClass(net) + '">' + nPctS + '</div></div>' +
+                    '<div class="fc-x"><div class="fc-amt">' + formatAmount(exposure) + '</div></div>' +
                 '</div>' +
             '</div>';
 
@@ -475,7 +479,7 @@ function trFnoRenderMobile(positions) {
                 var shortTag = cg.isShort ? ' <span style="color:#dc2626;font-size:10px;">(S)</span>' : '';
                 var avg = (_gn.avgPrice !== null) ? trFmtRupee(_gn.avgPrice) : '-';
                 var cSignedQty = cg.isShort ? -Math.abs(cg.openQty) : Math.abs(cg.openQty);
-                var caL2 = trFnoQty(cSignedQty) + ' <span class="trm-at">@</span> ' + avg + ' &middot; ' + trFnoCgCmpDay(cg);
+                var caL2 = trFnoQty(cSignedQty) + ' <span class="trm-at">@</span> ' + avg + '<span class="fc-cmp"> &middot; ' + trFnoCgCmpDay(cg) + '</span>';
                 var _cdPct = trFnoPctOfExposure(cDay, cExp), _cnPct = trFnoPctOfExposure(cNet, cExp);
                 var cDPctS = (_cdPct !== null && cDay !== 0) ? formatPercent(_cdPct) : '';
                 var cNPctS = (_cnPct !== null && cNet !== 0) ? formatPercent(_cnPct) : '';
@@ -487,8 +491,10 @@ function trFnoRenderMobile(positions) {
                                 '<div class="fc-a-l1"><span class="fc-a-txt">' + wmsEsc(cg.contractLabel) + shortTag + '</span></div>' +
                                 '<div class="fc-a-l2">' + caL2 + '</div>' +
                             '</div>' +
+                            '<div class="fc-p">' + trFnoCgCmpDay(cg) + '</div>' +
                             '<div class="fc-b"><div class="fc-amt ' + getAmountClass(cDay) + '">' + formatAmount(cDay) + '</div><div class="fc-pct ' + getAmountClass(cDay) + '">' + cDPctS + '</div></div>' +
                             '<div class="fc-c"><div class="fc-amt ' + getAmountClass(cNet) + '">' + formatAmount(cNet) + '</div><div class="fc-pct ' + getAmountClass(cNet) + '">' + cNPctS + '</div></div>' +
+                            '<div class="fc-x"><div class="fc-amt">' + formatAmount(cExp) + '</div></div>' +
                         '</div>' +
                     '</div>';
 

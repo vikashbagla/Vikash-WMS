@@ -736,7 +736,7 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
    WMS iPhone App Plan, mock-ups B–D (21-Nov-2026). Layout only: same rows, same values, same taps.
    Regular phones (≤600) and the full web app are not affected by anything in this block.
    ============================================================================ */
-.trm-u3 { display: none; }      /* the three amount columns show only on the Duo opened upright */
+.trm-u3, .fc-p, .fc-x { display: none; }      /* the three amount columns show only on the Duo opened upright */
 .trm-uhead { display: none; }   /* the Portfolio column header shows only on the Duo opened upright */
 @media screen and (orientation: portrait) and (min-width: 601px) and (max-width: 699px) {
     /* B · Home (and the Auto Trading landing, which uses the same tiles): 3 across */
@@ -763,11 +763,27 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     #tr-portfolio-cards > .trm-summary, #tr-portfolio-cards > .trm-breakup-hd { background: var(--ph-bg, #f3f5f9) !important; z-index: 3; }   /* solid, so rows do not show through on scroll */
     .trm-uhead span + span { text-align: right; }
 
-    /* Trading › F&O: name and its Qty @ Avg · CMP on one line; wider amount columns */
-    #tr-fno-cards .fc-a { display: flex; align-items: baseline; gap: 10px; }
-    #tr-fno-cards .fc-a-l1 { flex: 1 1 38%; min-width: 0; }
-    #tr-fno-cards .fc-a-l2 { flex: 1 1 62%; min-width: 0; margin-top: 0; text-align: right; font-size: 11px; color: #718096; }
-    #tr-fno-cards .fc-b, #tr-fno-cards .fc-c { width: 104px; }
+    /* Trading › F&O: same columns as Portfolio — Price (day % under it) · Day's P&L · Total P&L · Exposure */
+    #tr-fno-cards .fc3, .trm-fhead { display: grid; column-gap: 10px; align-items: start; grid-template-columns: minmax(0, 1fr) 84px 86px 98px 92px; }
+    #tr-fno-cards .fc-cmp { display: none; }
+    #tr-fno-cards .fc3 > .fc-p, #tr-fno-cards .fc3 > .fc-x { display: block; text-align: right; white-space: nowrap; }
+    #tr-fno-cards .fc-b, #tr-fno-cards .fc-c { width: auto; }
+    #tr-fno-cards .fc-a-l1 { line-height: 18px; } #tr-fno-cards .fc-a-l2 { font-size: 11.5px; line-height: 17px; color: #718096; margin-top: 2px; }
+    #tr-fno-cards .trm-grp .fc-amt, #tr-fno-cards .trm-sub .fc-amt { font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
+    #tr-fno-cards .fc-pct { font-size: 11px; line-height: 17px; margin-top: 2px; }
+    #tr-fno-cards .fc-p { font-size: 13px; font-weight: 500; line-height: 18px; color: #4a5568; font-variant-numeric: tabular-nums; }
+    #tr-fno-cards .fc-p > span { display: block; font-size: 11px; font-weight: 400; line-height: 17px; margin-top: 2px; }
+    #tr-fno-cards .fc-x .fc-amt { color: #2d3748; }
+    /* An expanded symbol is ONE card: its contracts are rows inside it, split by thin lines (owner, 30-Dec-2026) */
+    #tr-fno-cards > .trm-grp:has(+ .trm-sub) { border-radius: 11px 11px 0 0; margin-bottom: 0; box-shadow: none; }
+    #tr-fno-cards > .trm-sub { padding: 7px 12px !important; margin: 0; background: #ffffff !important; border: none !important; box-shadow: inset 0 1px 0 #edf0f5; }
+    #tr-fno-cards > .trm-sub .fc-a { padding-left: 14px; }
+    #tr-fno-cards > .trm-sub .fc-a-l1 { font-weight: 500; }
+    #tr-fno-cards > .trm-sub + .trm-detail { margin: 0; padding-left: 26px; background: #fafbfd; border: none; }
+    #tr-fno-cards > .trm-sub:not(:has(+ .trm-sub, + .trm-detail)), #tr-fno-cards > .trm-sub + .trm-detail:not(:has(+ .trm-sub)) { border-radius: 0 0 11px 11px; margin-bottom: 6px; }
+    #tr-fno-cards > .trm-fno-tot { background: var(--ph-bg, #f3f5f9) !important; }   /* totals over their own columns */
+    #tr-fno-cards > .trm-fno-tot .fc-a > * { display: none; } #tr-fno-cards > .trm-fno-tot .fc-a::before { content: 'Contract'; font: 600 9px/1.4 inherit; font-size: 9px; color: #94a0b3; text-transform: uppercase; letter-spacing: .2px; }
+    #tr-fno-cards > .trm-fno-tot .fc-p { line-height: normal; font-weight: 400; }
 
     /* D · Statements: the four summary cards in one row; each transaction on ONE line
        (Date · Qty @ price | Symbol + BUY/SELL | Amount | Balance) */
