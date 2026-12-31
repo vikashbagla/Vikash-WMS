@@ -317,7 +317,8 @@
         var v = function (id) { var e = q('#' + id, s); return e ? (e.type === 'checkbox' ? e.checked : e.value.trim()) : undefined; };
         if (kind === 'new') {
             var acs = async function () { var r = await fetch(window.SUPABASE_URL + '/rest/v1/investor_broker_accounts?select=id,investor_id,broker_id&is_active=eq.true', { headers: wmsHeaders() }); D.ibas = await r.json();
-                q('#e_ac', s).innerHTML = D.ibas.filter(function (a) { return ((wmsRefData.brokerObjMap || {})[a.broker_id] || {}).broker_code === 'FYERS' && (window.__wmsLoginRows || []).some(function (l) { return l.investor_id === a.investor_id && l.broker_id === a.broker_id; }); }).map(function (a) { var i = wmsRefData.investorObjMap[a.investor_id] || {}; return '<option value="' + a.id + '">' + esc((i.short_name || i.name) + ' › Fyers') + '</option>'; }).join(''); };
+                var brk = function (a) { return String(((wmsRefData.brokerObjMap || {})[a.broker_id] || {}).broker_code || '').toUpperCase(); };
+                q('#e_ac', s).innerHTML = D.ibas.filter(function (a) { return ['FYERS', 'MOSL'].indexOf(brk(a)) >= 0 && (window.__wmsLoginRows || []).some(function (l) { return l.investor_id === a.investor_id && l.broker_id === a.broker_id; }); }).map(function (a) { var i = wmsRefData.investorObjMap[a.investor_id] || {}; return '<option value="' + a.id + '">' + esc((i.short_name || i.name) + ' › ' + (brk(a) === 'FYERS' ? 'Fyers' : 'MOSL')) + '</option>'; }).join(''); };
             acs().catch(function () { q('.tdk-msg', s).textContent = 'The accounts could not be read.'; });
         }
         var readLim = function (id, a) { var x = v(id), on = v(id + '_on'), val = x === '' ? null : Number(String(x).replace(/,/g, '')) * (a[2] === 1 ? unitDiv() : 1); if (on && !(val > 0)) throw new Error(a[1] + ': enter a figure, or switch it off.'); return { on: on, value: val > 0 ? val : null }; };
