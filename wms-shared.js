@@ -1396,7 +1396,9 @@ async function wmsForceRefreshAllStored() {
 }
 function _wmsTxnUserKey() {
     var u = window.currentUser;
-    return (u && (u.id || u.email)) ? String(u.id || u.email) : null;
+    if (!(u && (u.id || u.email))) return null;
+    // A trader's login reads the cleaned copy of the trades: kept apart from any full copy saved on this device before.
+    return String(u.id || u.email) + (typeof window.wmsIsTrader === 'function' && window.wmsIsTrader() ? ':trader' : '');
 }
 function _wmsTxnIdbOpen() {
     return new Promise(function (resolve, reject) {

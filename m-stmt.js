@@ -305,7 +305,7 @@
     function isOwner() { return !!(window.wmsAccess && window.wmsAccess.isOwner); }
     function canStatements() {
         var a = window.wmsAccess;
-        return !!(a && (a.isOwner || (a.caps && a.caps['statements:read'])));
+        return !!(a && (a.isOwner || (a.caps && (a.caps['statements:read'] || a.caps['trader_desk:read']))));   // + a trader's login (m-trader.js)
     }
     var _origHas = window.wmsHasModule;
     if (typeof _origHas === 'function') {

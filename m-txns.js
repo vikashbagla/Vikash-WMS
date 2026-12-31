@@ -103,6 +103,7 @@
     }
 
     // ── Filters: the desktop's five pick-lists, segment, sort and show hidden ──
+    function his() { return typeof window.wmsIsTrader === 'function' && window.wmsIsTrader(); }   // a trader's login: all trades are his own
     var LISTS = [['investor', 'Investor'], ['trader', 'Trader'], ['broker', 'Broker'], ['type', 'Type'], ['tag', 'Tag']];
     function pills(k) { return qa('#trTx-filter-' + k + ' .wms-pill[data-wms-id]'); }
     function picked(k) { return pills(k).filter(function (p) { return p.classList.contains('on'); }).map(txt); }
@@ -136,7 +137,7 @@
         var s = segment(), dir = typeof trTxSortDirection !== 'undefined' && trTxSortDirection === 'asc' ? ' ▲' : ' ▼', col = typeof trTxSortColumn !== 'undefined' ? trTxSortColumn : 'date';
         var sorts = [['date', 'Date'], ['symbol', 'Symbol'], ['investor', 'Investor']].map(function (x) { return [x[0], x[1] + (x[0] === col ? dir : '')]; });
         return '<div class="mtx-fc"><div class="mtx-fl">Segment' + seg('segment', [['all', 'All'], ['eq', 'EQ'], ['fno', 'F&amp;O']], s ? s.dataset.sec : 'all') + '</div></div>'
-            + '<div class="mtx-fc">' + LISTS.map(function (l) {
+            + '<div class="mtx-fc">' + LISTS.filter(function (l) { return !his() || l[0] === 'type' || l[0] === 'tag'; }).map(function (l) {
                 var p = picked(l[0]);
                 return '<button type="button" class="mtx-fl" data-mtx="list" data-v="' + l[0] + '">' + l[1] + '<i' + (p.length ? ' class="on"' : '') + '>' + (p.length ? esc(p.join(', ')) : 'All') + ' ›</i></button>';
             }).join('') + '</div>'
@@ -182,7 +183,7 @@
         var td = tr.children, id = tr.dataset.txnId, badge = q('.trTx-type-badge', td[4]);
         var t = (typeof trTransactions !== 'undefined' && trTransactions.find(function (x) { return String(x.id) === id; })) || {};
         var small = q('span', td[3]), name = small ? txt(small) : txt(td[3]), sym = small ? txt(td[3].firstChild) : txt(td[3]);
-        var type = txt(badge), party = txt(td[2]).replace(/ > /g, ' › '), tags = qa('.tag-pill', td[9]).map(txt);
+        var type = txt(badge), party = his() ? '' : txt(td[2]).replace(/ > /g, ' › '), tags = qa('.tag-pill', td[9]).map(txt);
         var qty = td[5].innerHTML, px = td[6].innerHTML, net = td[7].innerHTML, amt = td[8].innerHTML, on = M.open === id;
         var h = '<div class="mtx-c' + (on ? ' open' : '') + (tr.classList.contains('trTx-hidden-row') ? ' hid' : '') + '">'
             + '<button type="button" class="mtx-r" data-mtx="trade" data-v="' + esc(id) + '" aria-expanded="' + on + '">'
@@ -193,8 +194,8 @@
         if (on) {
             var inv = t.investor_id ? trInvName(t.investor_id) : '';
             h += '<div class="mtx-d"><div class="mtx-g">' + di('Date', esc(txt(td[1]))) + di('Time', esc(String(t.transaction_time || '-').slice(0, 5)))
-                + di('Investor', esc(inv || '-')) + di('Trader', esc((t.trader_id ? trInvName(t.trader_id) : inv) || '-'))
-                + di('Broker', esc((t.broker_id ? trBrkCode(t.broker_id) : '') || '-')) + di('Qty', qty)
+                + (his() ? '' : di('Investor', esc(inv || '-')) + di('Trader', esc((t.trader_id ? trInvName(t.trader_id) : inv) || '-'))
+                    + di('Broker', esc((t.broker_id ? trBrkCode(t.broker_id) : '') || '-'))) + di('Qty', qty)
                 + di('Traded price', px) + di('Net price', net) + di('Net amount', amt) + di('Symbol', esc(sym)) + '</div>'
                 + (tags.length ? '<div class="mtx-t">' + tags.map(function (x) { return '<em>' + esc(x) + '</em>'; }).join('') + '</div>' : '') + '</div>';
         }

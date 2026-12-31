@@ -218,6 +218,7 @@
                 if (typeof url === 'string' && url.indexOf('/rest/v1/') !== -1) {
                     url = url.replace(/\/rest\/v1\/transactions(?=\?|$)/, '/rest/v1/transactions_dev');
                     url = url.replace(/\/rest\/v1\/ledger_entries(?=\?|$)/, '/rest/v1/ledger_entries_dev');
+                    url = url.replace(/\/rest\/v1\/trader_transactions(?=\?|$)/, '/rest/v1/trader_transactions_dev');
                 }
                 return _origFetch.call(this, url, opts);
             };
@@ -728,7 +729,7 @@
                 } catch (stErr) {}
             }
             if (!session) {
-                window.location.href = 'index.html';
+                wmsLeaveTo('index.html');
                 return false;
             }
 
@@ -823,10 +824,50 @@
             (rows || []).forEach(function (r) { caps[r.capability] = true; scopes[r.capability] = r.scope || {}; });
         } catch (e) { console.warn('[access] grant load failed — fail-closed to no access:', e); }
         window.wmsAccess = { isOwner: false, caps: caps, scopes: scopes };
+        if (window.wmsIsTrader()) wmsTraderReads();
     }
+
+    // A TRADER'S LOGIN (Trader Desk Plan v1, row 2.2; grant 'trader_desk:read'). He sees the same Trading pages
+    // with his own trades only. The database decides that: his login has no right on `transactions`; it reads the
+    // cleaned view `trader_transactions` (migration 249: no actual charges, investor, broker, notes or order numbers).
+    window.wmsIsTrader = function () {
+        var a = window.wmsAccess;
+        return !!(a && !a.isOwner && a.caps && a.caps['trader_desk:read']);
+    };
+    // For his login only: every read of the trades goes to that view, and the "has anything changed?" check to its
+    // twin, so the loading code and all calculations stay the ones everybody uses. A change to trades, statement
+    // entries or saved views stops here with a message (the database refuses it as well). Nobody else gets this.
+    function wmsTraderReads() {
+        if (window.__wmsTraderReads) return;
+        window.__wmsTraderReads = true;
+        var next = window.fetch;
+        window.fetch = function (url, opts) {
+            if (typeof url === 'string' && url.indexOf('/rest/v1/') !== -1) {
+                var m = String((opts && opts.method) || 'GET').toUpperCase();
+                if (m !== 'GET' && m !== 'HEAD' && /\/rest\/v1\/(transactions|ledger_entries|portfolio_views)(?=\?|$)/.test(url)) {
+                    return Promise.resolve(new Response(JSON.stringify({ message: 'View only: this login cannot change this.' }),
+                        { status: 403, headers: { 'Content-Type': 'application/json' } }));
+                }
+                url = url.replace(/\/rest\/v1\/transactions(?=\?|$)/, '/rest/v1/trader_transactions')
+                         .replace(/\/rest\/v1\/investor_broker_accounts(?=\?|$)/, '/rest/v1/trader_account_terms')   // his margin %, interest, tax only (migration 250)
+                         .replace(/\/rest\/v1\/rpc\/txn_sync_state(?=\?|$)/, '/rest/v1/rpc/trader_txn_sync_state');
+            }
+            return next.call(this, url, opts);
+        };
+    }
+    // His screens are the phone screens. On a computer (or iPad) the same app opens at phone width in the middle
+    // of the window, in a frame; inside it the page is told to load the phone layer (WMS_PHONE below).
+    function wmsTraderOnComputer() {
+        document.body.innerHTML = '<iframe name="wms-trader-frame" title="WMS" src="app.html" allow="clipboard-write" ' +
+            'style="display:block;width:430px;max-width:100%;height:100vh;margin:0 auto;border:0;background:#f3f5f9;box-shadow:0 0 0 1px #dde3ea"></iframe>';
+        document.body.style.cssText = 'margin:0;padding:0;background:#e4e8ef;overflow:hidden';
+    }
+    // Leaving the app from inside that frame (sign out, signed-out) must move the whole window, not the frame.
+    function wmsLeaveTo(page) { (window.WMS_TRADER_FRAME ? window.top : window).location.href = page; }
 
     function wmsHasModule(moduleName) {
         if (window.wmsAccess && window.wmsAccess.isOwner) return true;
+        if (moduleName === 'trading' && window.wmsIsTrader()) return true;
         var cap = WMS_MODULE_CAP[moduleName];
         return !!(cap && window.wmsAccess && window.wmsAccess.caps && window.wmsAccess.caps[cap]);
     }
@@ -873,7 +914,7 @@
             await window.supabaseClient.auth.signOut();
             _wmsAuthToken = null;
             localStorage.removeItem('wms_user');
-            window.location.href = 'index.html';
+            wmsLeaveTo('index.html');
         }
     }
 
@@ -1121,6 +1162,7 @@
 
         // Access control (Phase 1): load the user's grants and gate the nav. No grants → stop.
         await wmsLoadAccess();
+        if (window.wmsIsTrader() && !window.WMS_PHONE) { wmsTraderOnComputer(); return; }
         var wmsAllowed = wmsApplyAccessGating();
         if (wmsAllowed.length === 0) {
             var _sl = document.getElementById('startupLoader'); if (_sl) _sl.remove();
@@ -1373,7 +1415,9 @@
     // the app adds to <head> and phone rules keep winning ties exactly as before. Rules: UI-STANDARDS §D.13.2.
     // Test switch: sessionStorage 'wms_force_phone'='1' forces the phone layer in THIS tab only (lets a Mac
     // test phone screens in a 390px frame, D.13.4). Never set by the app itself.
-    window.WMS_PHONE = (function () { try { if (sessionStorage.getItem('wms_force_phone') === '1') return true; return Math.min(screen.width, screen.height) <= 480; } catch (e) { return false; } })();
+    // A trader's login on a computer: the app runs inside a phone-width frame (wmsTraderOnComputer above).
+    window.WMS_TRADER_FRAME = window.name === 'wms-trader-frame' && window.parent !== window;
+    window.WMS_PHONE = (function () { try { if (window.WMS_TRADER_FRAME || sessionStorage.getItem('wms_force_phone') === '1') return true; return Math.min(screen.width, screen.height) <= 480; } catch (e) { return false; } })();
     if (window.WMS_PHONE) {
         document.write(`<link rel="stylesheet" href="m-styles.css?v=${_v}">`);
         document.write(`<script src="m-mode.js?v=${_v}"><\/script>`);   // Phase 4 (21-Nov-2026): phone layout vs full web app, live
@@ -1389,6 +1433,7 @@
         document.write(`<script src="m-order.js?v=${_v}"><\/script>`);   // 30-Dec-2026: Live order — the Broker order window laid out for the phone (owner only)
         document.write(`<script src="m-upright.js?v=${_v}"><\/script>`);   // Phase 5 (21-Nov-2026): Duo opened upright — Portfolio column header
         document.write(`<script src="m-nav.js?v=${_v}"><\/script>`);   // Duo Control Center Plan v1 (22-Nov-2026): Back + Live order placeholder
+        document.write(`<script src="m-trader.js?v=${_v}"><\/script>`);   // Trader Desk Plan v1 row 2.2: what a trader's login sees
         document.write(`<script src="m-ticker.js?v=${_v}"><\/script>`);   // 22-Nov-2026: moving index ticker (4 indices + watchlist "Current")
     }
     </script>
