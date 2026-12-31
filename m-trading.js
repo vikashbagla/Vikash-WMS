@@ -22,6 +22,9 @@ var trFnoMobileContractKey = null; // phone: 'symbol|idx' of the contract row wh
 // Phone landing → m-home.js (Home screen, 2026-11-03).
 
 
+// A trader's login (m-trader.js): every trade is his own, so Investor and Broker are not shown.
+function trIsTrader() { return typeof window.wmsIsTrader === 'function' && window.wmsIsTrader(); }
+
 // Phone helper: format a per-share PRICE. No rupee sign (owner, 30-Dec-2026): the column heading says Price (₹).
 function trFmtRupee(v) {
     return formatPrice(v, false);
@@ -98,9 +101,9 @@ function trRenderPortfolioMobile(holdings, totalInvested, totalValue, totalPL, t
                         trDi('CMP &amp; day%', cmpDay) +
                         trDi('Invested', formatAmount(vm.invested) + ' &middot; <span class="trm-muted-pct">' + vm.invPct.toFixed(1) + '%</span>') +
                         trDi('Cur. value', formatAmount(vm.currentValue) + ' &middot; <span class="trm-muted-pct">' + vm.valPct.toFixed(1) + '%</span>') +
-                        trDi('Investor', wmsEsc(hInvStr)) +
+                        (trIsTrader() ? '' : trDi('Investor', wmsEsc(hInvStr))) +
                         trDi('Total P&L', totPlV) +
-                        trDi('Broker', wmsEsc(hBrkStr)) +
+                        (trIsTrader() ? '' : trDi('Broker', wmsEsc(hBrkStr))) +
                         trDi("Day's P&L", dayPlV) +
                     '</div>' + tagsHtml + breakupLink +
                 '</div>';
@@ -503,7 +506,7 @@ function trFnoRenderMobile(positions) {
                     detail =
                         '<div class="trm-detail"><div class="trm-detail-grid">' +
                             '<div class="trm-d-item"><span class="trm-d-k">Symbol</span><span class="trm-d-v">' + wmsEsc(p.underlying) + '</span></div>' +
-                            '<div class="trm-d-item"><span class="trm-d-k">Expiry</span><span class="trm-d-v">' + wmsEsc(cg.groupLabel || '-') + '</span></div>' +
+                            (trIsTrader() ? '' : '<div class="trm-d-item"><span class="trm-d-k">Expiry</span><span class="trm-d-v">' + wmsEsc(cg.groupLabel || '-') + '</span></div>') +
                             '<div class="trm-d-item"><span class="trm-d-k">Open qty</span><span class="trm-d-v">' + formatQuantity(cg.openQty) + '</span></div>' +
                             '<div class="trm-d-item"><span class="trm-d-k">Avg</span><span class="trm-d-v">' + avg + '</span></div>' +
                             '<div class="trm-d-item"><span class="trm-d-k">CMP</span><span class="trm-d-v">' + cmpStr + '</span></div>' +
@@ -512,8 +515,8 @@ function trFnoRenderMobile(positions) {
                             '<div class="trm-d-item"><span class="trm-d-k">Realised</span><span class="trm-d-v ' + getAmountClass(cReal) + '">' + formatAmount(cReal) + '</span></div>' +
                             '<div class="trm-d-item"><span class="trm-d-k">Unrealised</span><span class="trm-d-v ' + getAmountClass(cUnreal) + '">' + formatAmount(cUnreal) + '</span></div>' +
                             '<div class="trm-d-item"><span class="trm-d-k">Net</span><span class="trm-d-v ' + getAmountClass(cNet) + '">' + formatAmount(cNet) + '</span></div>' +
-                            '<div class="trm-d-item trm-d-wide"><span class="trm-d-k">Investor</span><span class="trm-d-v">' + wmsEsc(parties.inv) + '</span></div>' +
-                            '<div class="trm-d-item trm-d-wide"><span class="trm-d-k">Broker</span><span class="trm-d-v">' + wmsEsc(parties.brk) + '</span></div>' +
+                            (trIsTrader() ? '' : '<div class="trm-d-item trm-d-wide"><span class="trm-d-k">Investor</span><span class="trm-d-v">' + wmsEsc(parties.inv) + '</span></div>' +
+                            '<div class="trm-d-item trm-d-wide"><span class="trm-d-k">Broker</span><span class="trm-d-v">' + wmsEsc(parties.brk) + '</span></div>') +
                         '</div></div>';
                 }
                 return row + detail;

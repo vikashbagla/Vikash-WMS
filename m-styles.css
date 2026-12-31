@@ -1295,3 +1295,16 @@ html.wms-wide-mode .addTxn-m-symdet, html.wms-wide-mode .addTxn-m-addrow { displ
     #tr-fno-cards > :is(.trm-sub, .trm-detail):has(+ .wms-ra-foot) { border-radius: 0 !important; margin-bottom: 0 !important; }
     .wl-security-row .wms-ra { margin: 8px 0 6px; }
 }
+
+/* ============================================================================
+   A trader's login (m-trader.js; Trader Desk Plan v1, row 2.2). Only html.wms-trader; nobody else gets these.
+   ============================================================================ */
+html.wms-trader #trAddTxnBtn, html.wms-trader #wmsLiveOrderBtn,
+html.wms-trader #wmsBottomNav .bnav-item[data-subtab="tr-international"],
+html.wms-trader #tr-new-view-btn, html.wms-trader #tr-more-btn, html.wms-trader #tr-update-view-btn, html.wms-trader #tr-save-new-btn,
+html.wms-trader #tr-fno-new-view-btn, html.wms-trader #tr-fno-more-btn, html.wms-trader #tr-fno-update-view-btn, html.wms-trader #tr-fno-save-new-btn,
+html.wms-trader #trFnoSettleExpiredBtn, html.wms-trader .wl-alert-popover { display: none !important; }
+html.wms-trader #tr-fno-positions .tr-view-tabs-bar { display: none !important; }   /* no saved views: the bar would be empty */
+html.wms-trader #trDayPLBanner { margin: 0 6px !important; }        /* no buttons beside it */
+html.wms-trader #trWlNewBtn:not([style*="none"]), html.wms-trader .btn-new-watchlist:not(#trWlNewBtn), html.wms-trader #trWlReorderBtn { display: inline-flex !important; }
+html.wms-trader #trWlNewWrap.show { display: flex !important; }
