@@ -124,16 +124,10 @@ function trWlSetupEventHandlers() {
         }
     });
 
-    // Mouse click support on search results
+    // Pressing a result keeps the cursor in the search box. Adding it is done once, by the row's own click
+    // (it was done on the press as well, so every tap was sent twice and the second said "already in this watchlist").
     addResultsEl.addEventListener('mousedown', function(e) {
-        var item = e.target.closest('.wl-add-result-item:not(.added)');
-        if (!item) return;
-        e.preventDefault();
-        var idx = parseInt(item.dataset.idx);
-        var cached = trWlSearchCache[idx];
-        if (!cached) return;
-        trWlAddItem(cached);
-        if (trWlSearchDdCtrl) trWlSearchDdCtrl.resetIdx();
+        if (e.target.closest('.wl-add-result-item')) e.preventDefault();
     });
 
     // Add dialog — search input with debounced search
