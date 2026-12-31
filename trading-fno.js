@@ -632,8 +632,10 @@ function trFnoCalcPositions(filtersOverride) {
         // has an open position keeps its closed lines from the selected expiries too (listed
         // after the open ones), so the lines add up to the symbol row's realised P&L, which
         // already includes them (owner 30-Dec-2026). View only — no figure changes.
+        // Also keep an underlying with a position CLOSED TODAY (non-zero Day P&L) even if nothing
+        // is open now, so it stays on screen and its Day P&L reaches the total (owner 31-Dec-2026).
         if (effMode === 'open') {
-            if (!contractGroups.some(function(cg) { return cg.openQty > 0; })) return;
+            if (!contractGroups.some(function(cg) { return cg.openQty > 0 || (cg.dayPnl || 0) !== 0; })) return;
         }
 
         // Resolve company name from CM securities master — but NOT for MCX
