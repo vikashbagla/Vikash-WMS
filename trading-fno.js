@@ -996,6 +996,19 @@ function trFnoRenderGrouped(positions) {
             // Pick first futures contract with open positions (they're sorted by expiry)
             if (!nearestFut) nearestFut = cg;
         });
+        // Nothing open (a row kept because it closed today): price the nearest UNEXPIRED
+        // futures contract in the row instead, so the row still shows a live price.
+        // All expired → stays blank (owner 31-Dec-2026). View only.
+        if (!nearestFut) {
+            var _RA = window.bomRowActions, _todayIst = trFnoTodayIST(), _bestExp = null;
+            p.contractGroups.forEach(function(cg) {
+                if (!cg.isFuture || !cg.fullSymbol) return;
+                var _m = (_RA && typeof _RA.nfoByBare === 'function') ? _RA.nfoByBare(cg.fullSymbol) : null;
+                var _exp = _m && _m.expiry_date;
+                if (!_exp || _exp < _todayIst) return;
+                if (_bestExp === null || _exp < _bestExp) { _bestExp = _exp; nearestFut = cg; }
+            });
+        }
         if (nearestFut && nearestFut.fullSymbol) {
             var futSym = nearestFut.fullSymbol.replace(/^[A-Z]+:/, '');
             var futCache = wmsLivePrices[futSym];
