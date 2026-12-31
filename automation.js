@@ -68,6 +68,11 @@ function autoSwitchFamily(fam) {
         if (typeof scalpDashOpen === 'function') scalpDashOpen();
     }
 
+    if (fam === 'traderdesk') {
+        // Trader Desk (trader-desk.js): one read on entry.
+        if (typeof traderDeskOpen === 'function') traderDeskOpen();
+    }
+
     if (fam === 'gs') {
         // Phase E.1a: no mirror setup — the GS renderers write straight into this
         // page's targets (autoTarget / autoBadgeTarget).

@@ -43,6 +43,7 @@
     // ---- open overlays, closed first ----
     function closeOverlay() {
         if (window.wmsPhoneKeypadBack && window.wmsPhoneKeypadBack()) return true;
+        if (window.wmsTdkBack && window.wmsTdkBack()) return true;                     // Trader Desk: keypad → sheet → the page before
         if (window.wmsPhoneOrderBack && window.wmsPhoneOrderBack()) return true;      // Live order: keypad → confirm → window
         var sheets = Array.prototype.slice.call(document.querySelectorAll('.mau-sheet')).filter(visible);
         if (sheets.length) {
@@ -60,6 +61,7 @@
     }
     function anyOverlay() {
         if (window.wmsPhoneOrderOpen && window.wmsPhoneOrderOpen()) return true;
+        if (window.wmsTdkOpen && window.wmsTdkOpen()) return true;
         if (Array.prototype.slice.call(document.querySelectorAll('.mau-sheet')).filter(visible).length) return true;
         var add = document.getElementById('addTxnOverlay'); if (add && add.classList.contains('show')) return true;
         return Array.prototype.slice.call(document.querySelectorAll('.wms-ph-menu')).some(function (m) { return m.style.display === 'block'; });
