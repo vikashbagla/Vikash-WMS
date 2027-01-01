@@ -446,10 +446,10 @@
         var out = [], P = trader() ? D.desk.allow : D.desk.params.allow, my = O.sq = (O.sq || 0) + 1;
         try {
             var o = typeof wmsParseOptionsQuery === 'function' ? wmsParseOptionsQuery(t) : null;
-            if (o) { dd.innerHTML = '<i>Searching options…</i>'; var c = wmsBuildOptionsCandidates(o.underlying, o.strike, o.optionType, o.expiryHint), j = c.length ? await window.fyersCall({ action: 'quotes', symbols: c }) : null; put(j);
+            if (o) { dd.innerHTML = '<i>Searching options…</i>'; var c = wmsBuildOptionsCandidates(o.underlying, o.strike, o.optionType, o.expiryHint), j = await wmsOptionQuotes(c); put(j);
                 ((j && j.d) || []).forEach(function (x) { if (x.v && x.v.lp > 0) { var sym = x.v.symbol || x.n, m = nfo(sym); out.push({ symbol: sym, name: wmsFormatOptionsDisplay(sym, o.underlying, o.strike, o.optionType), security_id: m ? m.id : null, lot_size: m ? n(m.lot_size) : lotOfUnder(o.underlying), option_type: o.optionType, strike: o.strike, sub: px(x.v.lp) }); } }); }
             else { if (!wmsRefData.securitiesNfoReady) await wmsLoadSecuritiesNfo(); wmsSearchSecurities(t).forEach(function (x) { if (!x._isNfo) return; if (x.expiry_date && x.expiry_date < today()) return; if (/^MCX:/.test(x.symbol) || x.exchange === 'MCX' ? !P.mcx : !P.nfo) return; out.push({ symbol: x.symbol, name: x.instrument_name || bare(x.symbol), security_id: x.id, lot_size: n(x.lot_size) || 1, option_type: x.option_type, strike: n(x.strike_price), sub: 'exp ' + dd2(x.expiry_date) }); }); }
-        } catch (e) { dd.innerHTML = '<i>Search failed. Try again.</i>'; return; }
+        } catch (e) { dd.innerHTML = '<i>Search failed: ' + esc(e.message) + '</i>'; return; }
         if (my !== O.sq) return;
         dd.innerHTML = out.length ? out.slice(0, 30).map(function (x, i) { return '<button type="button" data-i="' + i + '">' + esc(x.name) + ' <small>' + esc(x.sub) + '</small></button>'; }).join('') : '<i>No match</i>';
         qa('button', dd).forEach(function (b) { b.onclick = function () { O.c = out[+b.dataset.i]; O.lots = ''; O.price = ''; note(''); paintOrder(); price(O.c.symbol); if (phone()) q('.tdk-lots', O.s).focus(); }; });

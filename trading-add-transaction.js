@@ -991,7 +991,7 @@ async function atSearchOptions(rowId, parsed, dd) {
     }
     console.log('AddTxn: Options search candidates:', candidates);
     try {
-        var data = await window.fyersCall({ action: 'quotes', symbols: candidates });
+        var data = await wmsOptionQuotes(candidates);
         var validResults = [];
         if (data && data.d && data.d.length > 0) {
             data.d.forEach(function(item) {

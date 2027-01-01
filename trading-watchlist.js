@@ -1552,7 +1552,7 @@ async function trWlSearchOptions(parsed, resultsEl) {
     console.log('Watchlist: Options search — candidates:', candidates);
 
     try {
-        var data = await window.fyersCall({ action: 'quotes', symbols: candidates });
+        var data = await wmsOptionQuotes(candidates);
         var validResults = [];
 
         console.log('Watchlist: Options search — raw Fyers response:', JSON.stringify(data));

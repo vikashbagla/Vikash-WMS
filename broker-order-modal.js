@@ -609,7 +609,7 @@
       if (parsed) {
         dd.innerHTML = '<div style="padding:8px;color:#a0aec0;font-size:11px">Searching options…</div>'; ctrl.show();
         var cands = wmsBuildOptionsCandidates(parsed.underlying, parsed.strike, parsed.optionType, parsed.expiryHint);
-        var data = cands.length ? await window.fyersCall({ action: 'quotes', symbols: cands }) : null;
+        var data = await wmsOptionQuotes(cands);
         ((data && data.d) || []).forEach(function (it) {
           if (it.v && it.v.lp > 0) items.push({ kind: 'opt', fy: it.v.symbol, lp: it.v.lp,
             label: wmsFormatOptionsDisplay(it.v.symbol, parsed.underlying, parsed.strike, parsed.optionType) });
