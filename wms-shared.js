@@ -633,6 +633,30 @@ function wmsSeedNfoContract(row) {
     delete _wmsNfoConfirmedAbsent[row.id];
 }
 
+// Add F&O / MCX contracts the master does not hold yet — the ONE way a screen does it (owner, 31-Dec-2026).
+// The server function securities-contract takes name, expiry, lot size and both brokers' codes from the exchange's
+// own list (the same code order booking uses); nothing is worked out here and no screen writes securities_nfo itself.
+// symbols: with the exchange, e.g. 'NSE:NIFTY2720230750CE'. opts.save === false → look only (rows come without an id).
+// Returns { contracts: {symbol: row}, missing: [symbols not in the exchange's current list] }. Throws a plain message.
+async function wmsAddContracts(symbols, opts) {
+    var save = !(opts && opts.save === false), out = { contracts: {}, missing: [] }, ask = [];
+    var bySym = {};
+    (wmsRefData.securitiesNfo || []).forEach(function(n) { bySym[n.symbol] = n; });
+    symbols.forEach(function(s) { if (bySym[s]) out.contracts[s] = bySym[s]; else if (ask.indexOf(s) < 0) ask.push(s); });
+    for (var i = 0; i < ask.length; i += 50) {
+        var j = null;
+        try {
+            var r = await fetch(SUPABASE_URL + '/functions/v1/securities-contract', { method: 'POST',
+                headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ symbols: ask.slice(i, i + 50), save: save }) });
+            j = await r.json();
+        } catch (e) { /* no answer: below */ }
+        if (!j || !j.ok) throw new Error((j && j.error) || 'The contract list could not be reached. Nothing was saved. Try again.');
+        Object.keys(j.contracts).forEach(function(s) { out.contracts[s] = j.contracts[s]; if (save) wmsSeedNfoContract(j.contracts[s]); });
+        out.missing = out.missing.concat(j.missing || []);
+    }
+    return out;
+}
+
 // Ensure the in-memory NFO master (securitiesNfoMap) covers every F&O contract
 // referenced by `transactions`. The master is loaded ONCE at app startup, but a
 // contract can be written to securities_nfo mid-session — a trade cannot be
@@ -3815,49 +3839,6 @@ function wmsUpdateBrokerToken(securityId, fyersSymbol) {
             body: JSON.stringify({ broker_tokens: bt })
         });
     }).catch(function(err) { console.warn('wmsUpdateBrokerToken:', err.message); });
-}
-
-// Resolve and persist Fyers broker_tokens for an NFO security.
-// Calls the Fyers quotes API to validate the symbol and get the canonical response,
-// then PATCHes broker_tokens into securities_nfo — same pattern as wmsUpdateBrokerToken
-// for securities_db. Runs in the background (fire-and-forget).
-// fyersSymbol: the Fyers-format symbol (e.g. NSE:MANAPPURAM26MAR255CE or bare MANAPPURAM26MAR255CE)
-function wmsUpdateNfoBrokerToken(securityId, fyersSymbol) {
-    if (!securityId || !fyersSymbol) return;
-    if (!window.fyersToken || !window.fyersCall) return;
-
-    // Ensure exchange prefix for Fyers API call
-    var apiSymbol = fyersSymbol.indexOf(':') >= 0 ? fyersSymbol : 'NSE:' + fyersSymbol;
-
-    // 1. Call Fyers quotes API to validate and get canonical symbol
-    window.fyersCall({ action: 'quotes', symbols: [apiSymbol] }).then(function(data) {
-        if (!data || !data.d || data.d.length === 0) return;
-        var v = data.d[0].v;
-        if (!v || !v.symbol) return;
-
-        var resolvedSymbol = v.symbol;  // Canonical Fyers symbol from API response
-        console.log('wmsUpdateNfoBrokerToken: resolved', apiSymbol, '→', resolvedSymbol);
-
-        // 2. Read current broker_tokens from DB
-        return fetch(SUPABASE_URL + '/rest/v1/securities_nfo?id=eq.' + securityId + '&select=broker_tokens', {
-            headers: wmsHeaders()
-        }).then(function(resp) { return resp.json(); }).then(function(rows) {
-            if (!rows || rows.length === 0) return;
-            var bt = rows[0].broker_tokens || {};
-            // Only update if fyers tokens are not already set
-            if (bt.fyers && bt.fyers.symbol) return;
-            bt.fyers = { symbol: resolvedSymbol };
-            if (resolvedSymbol.indexOf('NSE:') === 0) bt.fyers.nse_symbol = resolvedSymbol;
-            else if (resolvedSymbol.indexOf('BSE:') === 0) bt.fyers.bse_symbol = resolvedSymbol;
-
-            // 3. PATCH back to DB
-            return fetch(SUPABASE_URL + '/rest/v1/securities_nfo?id=eq.' + securityId, {
-                method: 'PATCH',
-                headers: wmsHeaders({'Content-Type': 'application/json', 'Prefer': 'return=minimal'}),
-                body: JSON.stringify({ broker_tokens: bt })
-            });
-        });
-    }).catch(function(err) { console.warn('wmsUpdateNfoBrokerToken:', err.message); });
 }
 
 // ============================================================================
