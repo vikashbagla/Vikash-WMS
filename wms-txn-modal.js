@@ -1026,7 +1026,11 @@ function wmsTxnRenderMatchingView() {
             if (da !== db) return da < db ? -1 : 1;
             var ta = a.transaction_time || '', tb = b.transaction_time || '';
             if (ta !== tb) return ta < tb ? -1 : 1;
-            return (a.id || 0) - (b.id || 0);
+            // Same date + time: booking order, then id (ids are text — subtracting gave NaN, 01-Jan-2027).
+            var _ca = a.created_at || '', _cb = b.created_at || '';
+            if (_ca !== _cb) return _ca < _cb ? -1 : 1;
+            var _ia = String(a.id || ''), _ib = String(b.id || '');
+            return _ia < _ib ? -1 : (_ia > _ib ? 1 : 0);
         });
 
         var result = matchMethod === 'lifo' ? wmsCalcLifoCost(sorted) : wmsCalcFifoCost(sorted);

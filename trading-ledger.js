@@ -3600,7 +3600,11 @@ async function lgShowInterestDetail(entryId) {
             if (dc !== 0) return dc;
             var tc = (a.transaction_time || '').localeCompare(b.transaction_time || '');
             if (tc !== 0) return tc;
-            return (a.id || 0) - (b.id || 0);
+            // Same date + time: booking order, then id (ids are text — subtracting gave NaN, 01-Jan-2027).
+            var _ca = a.created_at || '', _cb = b.created_at || '';
+            if (_ca !== _cb) return _ca < _cb ? -1 : 1;
+            var _ia = String(a.id || ''), _ib = String(b.id || '');
+            return _ia < _ib ? -1 : (_ia > _ib ? 1 : 0);
         });
         // Broker view: apply filter-investor's IBA margin rate uniformly.
         // For trader/investor views: per-trade legacy lookup. See E.15.6 / E.15.12.
