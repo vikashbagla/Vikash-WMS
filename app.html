@@ -302,7 +302,7 @@
             if (payload.sharedOnly) return { s: 'ok', code: 200, message: '', d: [] };
             // Fyers Standard-plan budget (Phase 4, 16-Dec-2026): after "too many requests" every price request
             // waits out a cool-down (no network call), and each request is counted against this device's day.
-            if (typeof wmsPxCoolingDown === 'function' && wmsPxCoolingDown()) {
+            if (typeof wmsPxCoolingDown === 'function' && (payload.search ? wmsPxFyersBusy() : wmsPxCoolingDown())) {
                 return { s: 'error', code: 429, message: 'price requests paused (Fyers limit) — retrying shortly', d: [] };
             }
             if (typeof wmsPxCountRequests === 'function') wmsPxCountRequests((payload.symbols || []).length);

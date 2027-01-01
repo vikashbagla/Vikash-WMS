@@ -636,9 +636,9 @@ function wmsSeedNfoContract(row) {
 // The prices behind an options search (Add Transaction, Watchlist, order window, Trader Desk). When price requests are
 // paused or the price service does not answer, it says so: an empty answer would read as "no such option".
 async function wmsOptionQuotes(symbols) {
-    var d = symbols.length ? await window.fyersCall({ action: 'quotes', symbols: symbols }) : null;
+    var d = symbols.length ? await window.fyersCall({ action: 'quotes', symbols: symbols, search: true }) : null;
     if (d && d.s === 'error') {
-        var left = Math.ceil((_wmsPxCoolUntil - Date.now()) / 1000);
+        var left = Math.ceil((_wmsPxBusyUntil - Date.now()) / 1000);
         throw new Error(left > 0 ? 'price requests are paused for ' + left + ' s. Search again after that.' : 'the price service did not answer. Search again.');
     }
     return d;
@@ -4043,11 +4043,16 @@ function wmsPxCountRequests(nSymbols) {
     } catch (e) { window.__wmsPxReqToday = (window.__wmsPxReqToday || 0) + n; }
 }
 var _wmsPxCoolUntil = 0;
+var _wmsPxBusyUntil = 0;   // the part of a pause that Fyers itself asked for ("too many requests")
 function wmsPxCoolDown(ms, why) {
     var until = Date.now() + (ms || 60000);
+    if (/429/.test(why || '')) _wmsPxBusyUntil = Math.max(_wmsPxBusyUntil, until);
     if (until > _wmsPxCoolUntil) { _wmsPxCoolUntil = until; console.warn('[price] price requests paused ' + Math.round((ms || 60000) / 1000) + ' s —', why || ''); }
 }
 function wmsPxCoolingDown() { return Date.now() < _wmsPxCoolUntil; }
+// A search the user typed (wmsOptionQuotes, 3-6 symbols) waits only for a real Fyers limit — not for the 30 s the
+// background refresh rests after the opening, when a few symbols without a price make its reply look thin.
+function wmsPxFyersBusy() { return Date.now() < _wmsPxBusyUntil; }
 function wmsPxRememberLogin(ok) { try { localStorage.setItem(WMS_PX_LOGIN_KEY, JSON.stringify({ day: _wmsIstDay(), ok: !!ok })); } catch (e) {} }
 function wmsPxRememberedLogin() {
     try { var o = JSON.parse(localStorage.getItem(WMS_PX_LOGIN_KEY) || 'null'); return !!(o && o.ok && o.day === _wmsIstDay()); }
