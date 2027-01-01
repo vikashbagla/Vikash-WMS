@@ -633,6 +633,17 @@ function wmsSeedNfoContract(row) {
     delete _wmsNfoConfirmedAbsent[row.id];
 }
 
+// The prices behind an options search (Add Transaction, Watchlist, order window, Trader Desk). When price requests are
+// paused or the price service does not answer, it says so: an empty answer would read as "no such option".
+async function wmsOptionQuotes(symbols) {
+    var d = symbols.length ? await window.fyersCall({ action: 'quotes', symbols: symbols }) : null;
+    if (d && d.s === 'error') {
+        var left = Math.ceil((_wmsPxCoolUntil - Date.now()) / 1000);
+        throw new Error(left > 0 ? 'price requests are paused for ' + left + ' s. Search again after that.' : 'the price service did not answer. Search again.');
+    }
+    return d;
+}
+
 // Add F&O / MCX contracts the master does not hold yet — the ONE way a screen does it (owner, 31-Dec-2026).
 // The server function securities-contract takes name, expiry, lot size and both brokers' codes from the exchange's
 // own list (order booking and the imports use the same function); no screen writes securities_nfo itself. One WMS
@@ -5475,8 +5486,8 @@ function wmsParseOptionsQuery(query) {
     if (!query) return null;
     var upper = query.toUpperCase().trim();
 
-    // Must contain CE or PE
-    if (upper.indexOf('CE') < 0 && upper.indexOf('PE') < 0) return null;
+    // Must contain CE or PE, or the short form: a strike with C or P ("1650c", "1650 p" — owner 01-Jan-2027)
+    if (upper.indexOf('CE') < 0 && upper.indexOf('PE') < 0 && !/\d\s*[CP]\b/.test(upper)) return null;
 
     // ── Whole-word Fyers monthly format ──
     // Handles the case where a user pastes the full Fyers symbol, e.g.
@@ -5485,13 +5496,13 @@ function wmsParseOptionsQuery(query) {
     // Weekly format (YY + MM + DD) still falls through to the tokenized path.
     var _monthsAlt = WMS_MONTHS_SHORT.join('|');
     var _singleToken = upper.replace(/\s+/g, '');
-    var _monthlyRe = new RegExp('^([A-Z0-9&]+?)(\\d{2})(' + _monthsAlt + ')(\\d+(?:\\.\\d+)?)(CE|PE)$');
+    var _monthlyRe = new RegExp('^([A-Z0-9&]+?)(\\d{2})(' + _monthsAlt + ')(\\d+(?:\\.\\d+)?)(CE?|PE?)$');
     var _monthlyMatch = _singleToken.match(_monthlyRe);
     if (_monthlyMatch) {
         return {
             underlying: _monthlyMatch[1],
             strike: parseFloat(_monthlyMatch[4]),
-            optionType: _monthlyMatch[5],
+            optionType: _monthlyMatch[5].charAt(0) + 'E',
             expiryHint: _monthlyMatch[3]
         };
     }
@@ -5506,8 +5517,9 @@ function wmsParseOptionsQuery(query) {
     for (var i = 0; i < parts.length; i++) {
         var p = parts[i];
         if (p === 'CE' || p === 'PE') { optionType = p; continue; }
-        var suffixMatch = p.match(/^(\d+(?:\.\d+)?)(CE|PE)$/);
-        if (suffixMatch) { strike = parseFloat(suffixMatch[1]); optionType = suffixMatch[2]; continue; }
+        if ((p === 'C' || p === 'P') && strike !== null) { optionType = p + 'E'; continue; }
+        var suffixMatch = p.match(/^(\d+(?:\.\d+)?)(CE?|PE?)$/);
+        if (suffixMatch) { strike = parseFloat(suffixMatch[1]); optionType = suffixMatch[2].charAt(0) + 'E'; continue; }
         if (/^\d+(?:\.\d+)?$/.test(p)) { strike = parseFloat(p); continue; }
         if (WMS_MONTHS_SHORT.indexOf(p) >= 0) { expiryHint = p; continue; }
         // Underlying may start with / contain digits (e.g. 360ONE, 5PAISA, 63MOONS, 3MINDIA).
