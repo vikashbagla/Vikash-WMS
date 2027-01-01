@@ -635,14 +635,19 @@ function wmsSeedNfoContract(row) {
 
 // Add F&O / MCX contracts the master does not hold yet — the ONE way a screen does it (owner, 31-Dec-2026).
 // The server function securities-contract takes name, expiry, lot size and both brokers' codes from the exchange's
-// own list (the same code order booking uses); nothing is worked out here and no screen writes securities_nfo itself.
+// own list (order booking and the imports use the same function); no screen writes securities_nfo itself. One WMS
+// holds without a MOSL code gets its code at the same time.
 // symbols: with the exchange, e.g. 'NSE:NIFTY2720230750CE'. opts.save === false → look only (rows come without an id).
 // Returns { contracts: {symbol: row}, missing: [symbols not in the exchange's current list] }. Throws a plain message.
 async function wmsAddContracts(symbols, opts) {
     var save = !(opts && opts.save === false), out = { contracts: {}, missing: [] }, ask = [];
     var bySym = {};
     (wmsRefData.securitiesNfo || []).forEach(function(n) { bySym[n.symbol] = n; });
-    symbols.forEach(function(s) { if (bySym[s]) out.contracts[s] = bySym[s]; else if (ask.indexOf(s) < 0) ask.push(s); });
+    symbols.forEach(function(s) {
+        var n = bySym[s];
+        if (n) out.contracts[s] = n;
+        if ((!n || (save && !(n.broker_tokens && n.broker_tokens.mosl))) && ask.indexOf(s) < 0) ask.push(s);
+    });
     for (var i = 0; i < ask.length; i += 50) {
         var j = null;
         try {
@@ -650,8 +655,12 @@ async function wmsAddContracts(symbols, opts) {
                 headers: wmsEdgeHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ symbols: ask.slice(i, i + 50), save: save }) });
             j = await r.json();
         } catch (e) { /* no answer: below */ }
+        if ((!j || !j.ok) && ask.slice(i, i + 50).every(function(s) { return out.contracts[s]; })) continue;   // all held: only the MOSL code waits
         if (!j || !j.ok) throw new Error((j && j.error) || 'The contract list could not be reached. Nothing was saved. Try again.');
-        Object.keys(j.contracts).forEach(function(s) { out.contracts[s] = j.contracts[s]; if (save) wmsSeedNfoContract(j.contracts[s]); });
+        Object.keys(j.contracts).forEach(function(s) { 
+            if (out.contracts[s]) Object.assign(out.contracts[s], j.contracts[s]);
+            else { out.contracts[s] = j.contracts[s]; if (save) wmsSeedNfoContract(j.contracts[s]); }
+        });
         out.missing = out.missing.concat(j.missing || []);
     }
     return out;

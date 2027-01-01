@@ -1591,6 +1591,7 @@ async function trWlSearchOptions(parsed, resultsEl) {
         trWlSearchCache = [];
         validResults.forEach(function(r) {
             var displayLabel = trWlFormatOptionsDisplay(r.symbol, parsed.underlying, parsed.strike, parsed.optionType);
+            var held = (wmsRefData.securitiesNfo || []).find(function(n) { return n.symbol === r.symbol; });
             trWlSearchCache.push({
                 security_id: r.symbol,  // Fyers symbol IS the ID for options_dynamic
                 security_source: 'options_dynamic',
@@ -1601,7 +1602,7 @@ async function trWlSearchOptions(parsed, resultsEl) {
                 broker_tokens: {},
                 nse_symbol: '',
                 bse_symbol: '',
-                isAdded: !!existingKeys['options_dynamic:' + r.symbol],
+                isAdded: !!existingKeys['options_dynamic:' + r.symbol] || !!(held && existingKeys['securities_nfo:' + held.id]),
                 _lp: r.lp,
                 _ch: r.ch,
                 _chp: r.chp
@@ -1778,6 +1779,24 @@ async function trWlAddItem(security) {
 
     var wl = trWlWatchlists.find(function(w) { return w.id === trWlAddTargetId; });
     if (!wl) return;
+
+    // An option goes on the list as its contract in the master; one WMS does not hold yet is saved first, with both
+    // brokers' codes (owner 01-Jan-2027; wmsAddContracts). A trader's login may not add to the master, so his list
+    // keeps the option by its name, as before.
+    if (security.security_source === 'options_dynamic' && !(typeof window.wmsIsTrader === 'function' && window.wmsIsTrader())) {
+        var fySym = security.security_id;
+        try {
+            var con = (await wmsAddContracts([fySym])).contracts[fySym];
+            if (!con) throw new Error(fySym + ' is not in the exchange\'s contract list. It was not added.');
+        } catch (e) {
+            showAlert(e.message, 'error', 6000);
+            return;
+        }
+        Object.assign(security, { security_id: con.id, security_source: 'securities_nfo', short_symbol: con.symbol,
+            company_name: con.instrument_name || con.symbol, exchange: con.exchange || '', broker_tokens: con.broker_tokens || {},
+            _expiryDate: con.expiry_date || null, _instrumentName: con.instrument_name || '' });
+        if (security._lp) trWlPrices[fySym] = { lp: security._lp, ch: security._ch || 0, chp: security._chp || 0, high: null, low: null };
+    }
 
     // Check duplicate
     var exists = wl.items.some(function(item) {
