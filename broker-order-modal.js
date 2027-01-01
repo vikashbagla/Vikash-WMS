@@ -633,16 +633,18 @@
     ctrl.show(); ctrl.resetIdx && ctrl.resetIdx();
   }
 
-  function pickResult(r, idx) {
+  async function pickResult(r, idx) {
     var it = (BOM.ddItems[r.id] || [])[idx];
     if (!it) return;
     var sec = null;
     if (it.kind === 'opt') {
-      sec = (wmsRefData.securitiesNfo || []).find(function (x) { return x.symbol === it.fy; });
-      if (!sec) {
-        showMsg('“' + it.label + '” is not in the contract list yet — open it once in Add Trade or the Watchlist, then pick it here.', true);
-        return;
-      }
+      // One WMS does not hold yet is added here, from the exchange's list (wmsAddContracts, 01-Jan-2027).
+      var pick = r._pick = {};
+      try {
+        sec = (await wmsAddContracts([it.fy])).contracts[it.fy];
+        if (!sec) throw new Error('“' + it.label + '” is not in the exchange\'s contract list, so it cannot be ordered.');
+      } catch (e) { showMsg(e.message, true); return; }
+      if (r._pick !== pick || BOM.rows.indexOf(r) < 0) return;          // another pick, or the row was removed meanwhile
       BOM.ltp[sec.symbol] = it.lp;
     } else sec = it.s;
     if (it.kind === 'cm') {

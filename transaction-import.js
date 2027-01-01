@@ -334,63 +334,34 @@ function excelDateToISO(dateValue) {
     return { error: 'Invalid date type: ' + typeof dateValue };
 }
 
-// Parse NFO symbol format: UNDERLYING{YY}{MON}{STRIKE}{CE|PE} or UNDERLYING{YY}{MON}FUT
-// e.g. MANAPPURAM26MAR305PE → { underlying: 'MANAPPURAM', expiryStr: '26MAR', strikePrice: 305, optionType: 'PE' }
-// e.g. NIFTY26FEBFUT → { underlying: 'NIFTY', expiryStr: '26FEB', strikePrice: null, optionType: null }
-var NFO_MONTHS = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
-
-// Compute the last Tuesday of a month (NSE's monthly F&O expiry convention for
-// this book — verified against Fyers data 2026-04-23).
-// Returns YYYY-MM-DD. This is an APPROXIMATION used ONLY when a contract isn't
-// already in securities_nfo; NFO Sync overwrites with the authoritative Fyers
-// date (which handles holiday-driven shifts the approximation can't).
-function _parseNfoLastTuesday(year, monthIdx) {
-    var d = new Date(year, monthIdx + 1, 0);            // last day of month
-    while (d.getDay() !== 2) d.setDate(d.getDate() - 1); // 2 = Tuesday
-    return d.getFullYear() + '-' +
-           String(d.getMonth() + 1).padStart(2, '0') + '-' +
-           String(d.getDate()).padStart(2, '0');
-}
-
-function parseNfoSymbol(sym) {
-    if (!sym) return null;
-    sym = sym.toUpperCase();
-    // Strip any existing exchange prefix for consistent regex matching.
-    // We'll add NSE: back when constructing the canonical output symbol so
-    // new records match Fyers' naming convention (rule A.2.13).
-    var bareSym = sym.replace(/^[A-Z]+:/, '');
-
-    // Try options pattern: {UNDERLYING}{YY}{MON}{STRIKE}{CE|PE}
-    var optMatch = bareSym.match(/^(.+?)(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d+(?:\.\d+)?)(CE|PE)$/);
-    if (optMatch) {
-        var monIdx = NFO_MONTHS.indexOf(optMatch[3]);
-        var yr = 2000 + parseInt(optMatch[2]);
-        return {
-            underlying: optMatch[1],
-            expiryStr: optMatch[2] + optMatch[3],
-            expiryDate: _parseNfoLastTuesday(yr, monIdx),
-            strikePrice: parseFloat(optMatch[4]),
-            optionType: optMatch[5],
-            fullSymbol: 'NSE:' + bareSym
-        };
+// F&O contracts named in a file that the master does not hold (owner, 31-Dec-2026: one saving path, nothing worked
+// out here). Before matching, _importLookupContracts asks the server for them — look only, nothing saved — so the
+// preview has the real lot size and expiry; they are saved at import, by the same server function (wmsAddContracts).
+// codes: file symbol → its code with the exchange, when the file gives it (the Fyers trade book does).
+// _importContracts: symbol as in the file (upper case) → the contract row, or { _why: 'reason' } when it cannot be added.
+var _importContracts = {};
+async function _importLookupContracts(symbols, codes) {
+    _importContracts = {};
+    var ask = symbols.map(function(x) { return String(x || '').toUpperCase(); }).filter(function(sym, i, all) {
+        return sym && all.indexOf(sym) === i && /(FUT|\d(CE|PE))$/.test(sym) &&
+            !wmsRefData.securitiesNfo.some(function(n) { return n.symbol && n.symbol.toUpperCase().indexOf(sym) >= 0; });
+    });
+    if (ask.length === 0) return;
+    // A code without its exchange is looked for on NSE, then on BSE.
+    var known = function(sym) { return codes && codes[sym] && codes[sym].indexOf(':') > 0 ? codes[sym].toUpperCase() : (sym.indexOf(':') > 0 ? sym : null); };
+    var code = function(sym, ex) { return known(sym) || ex + ':' + sym; };
+    try {
+        for (var k = 0; k < 2; k++) {
+            var ex = ['NSE', 'BSE'][k];
+            var left = ask.filter(function(sym) { return !_importContracts[sym] && (k === 0 || !known(sym)); });
+            if (left.length === 0) break;
+            var got = await wmsAddContracts(left.map(function(sym) { return code(sym, ex); }), { save: false });
+            left.forEach(function(sym) { var c = got.contracts[code(sym, ex)]; if (c) _importContracts[sym] = c; });
+        }
+        ask.forEach(function(sym) { if (!_importContracts[sym]) _importContracts[sym] = { _why: 'Not in WMS, nor in the exchange\'s current contract list (expired contracts are not in it): ' + sym }; });
+    } catch (e) {
+        ask.forEach(function(sym) { if (!_importContracts[sym]) _importContracts[sym] = { _why: sym + ': ' + e.message }; });
     }
-
-    // Try futures pattern: {UNDERLYING}{YY}{MON}FUT
-    var futMatch = bareSym.match(/^(.+?)(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)FUT$/);
-    if (futMatch) {
-        var monIdx2 = NFO_MONTHS.indexOf(futMatch[3]);
-        var yr2 = 2000 + parseInt(futMatch[2]);
-        return {
-            underlying: futMatch[1],
-            expiryStr: futMatch[2] + futMatch[3],
-            expiryDate: _parseNfoLastTuesday(yr2, monIdx2),
-            strikePrice: null,
-            optionType: null,
-            fullSymbol: 'NSE:' + bareSym
-        };
-    }
-
-    return null;  // Not an NFO symbol
 }
 
 // Income type check (rule F.4.1)
@@ -973,50 +944,20 @@ function matchSymbolMultiStage(symbol, securityType, batchMap) {
             }) };
         }
 
-        // No NFO match — try parsing the NFO symbol format and build a pending record
-        if (nfoMatches.length === 0) {
-            var parsed = parseNfoSymbol(symUpper);
-            if (parsed) {
-                // Look up lot_size from in-memory NFO data (find a futures contract for the same underlying)
-                var lotSize = 1;
-                for (var fi = 0; fi < nfoArr.length; fi++) {
-                    if (nfoArr[fi].underlying_symbol === parsed.underlying &&
-                        nfoArr[fi].instrument_type === 'FUTURES' &&
-                        nfoArr[fi].lot_size && nfoArr[fi].lot_size > 0) {
-                        lotSize = nfoArr[fi].lot_size;
-                        break;
-                    }
-                }
-
-                var instrType = parsed.optionType ? 'OPTIONS' : 'FUTURES';
-                var instrName = parsed.underlying + ' ' + parsed.expiryStr + (parsed.strikePrice ? ' ' + parsed.strikePrice + ' ' + parsed.optionType : ' FUT');
-
-                // Defer insert to import time — mark with _pendingNfoInsert.
-                // Use parsed.fullSymbol (always NSE:-prefixed) so new records match
-                // Fyers' naming convention and can be updated by NFO Sync.
-                return { status: 'confirmed', match: {
-                    id: null, symbol: parsed.fullSymbol, short_symbol: parsed.underlying,
-                    company_name: instrName, security_type: 'NFO',
-                    asset_class: instrType, exchange: 'NSE', lot_size: lotSize,
-                    strike_price: parsed.strikePrice, option_type: parsed.optionType,
-                    expiry_date: parsed.expiryDate,
-                    _pendingNfoInsert: true,
-                    _nfoRecord: {
-                        symbol: parsed.fullSymbol,
-                        instrument_name: instrName,
-                        exchange: 'NSE',
-                        instrument_type: instrType,
-                        underlying_symbol: parsed.underlying,
-                        expiry_date: parsed.expiryDate,
-                        strike_price: parsed.strikePrice || null,
-                        option_type: parsed.optionType || null,
-                        lot_size: lotSize,
-                        is_active: true
-                    }
-                }, matches: [] };
-            }
+        // Not in the master: the contract the server found for it (_importLookupContracts), saved at import time.
+        var found = nfoMatches.length === 0 ? _importContracts[symUpper] : null;
+        if (found && found._why) return { status: 'error', match: null, matches: [], error: found._why };
+        if (found) {
+            return { status: 'confirmed', match: {
+                id: found.id || null, symbol: found.symbol, short_symbol: found.underlying_symbol,
+                company_name: found.instrument_name, security_type: 'NFO',
+                asset_class: found.instrument_type, exchange: found.exchange, lot_size: found.lot_size,
+                strike_price: found.strike_price, option_type: found.option_type, expiry_date: found.expiry_date,
+                _pendingNfoInsert: true,
+                _nfoRecord: { symbol: found.symbol }
+            }, matches: [] };
         }
-        // Fall through to securities_db if no NFO match and can't parse
+        // Fall through to securities_db if it is not an F&O contract code
     }
 
     // Stage 2: Exact match from batch map (local — already built from wmsRefData.securitiesCm)
@@ -2572,6 +2513,9 @@ async function processTransactions(rawData, worksheet) {
         }
     });
 
+    // F&O contracts WMS does not hold yet: their details from the exchange's list, for the preview
+    await _importLookupContracts(validRows.filter(function(r) { return !r._stageAError && r.security_type === 'NFO'; }).map(function(r) { return r.symbol; }));
+
     // Local batch lookup from in-memory securitiesCm (zero API calls)
     var batchMap = batchMatchSecurities(uniqueSymbols);
 
@@ -3505,13 +3449,15 @@ async function importExcelToDatabase() {
     if (sel) allRows = allRows.filter(function(r) { return sel.included.has(r); });
     if (allRows.length === 0) { tiAlert('error', 'No rows selected for import'); return; }
 
-    // Safety: skip rows with null security_id or zero quantity (DB constraints)
-    var skippedRows = allRows.filter(function(r) { return !r.security_id || r.quantity === 0; });
+    // Safety: skip rows with no security or zero quantity (DB constraints). A new F&O contract has no id yet:
+    // performImport saves it first and drops the row only if that fails.
+    var noSecurity = function(r) { return !r.security_id && !r._pendingNfoInsert; };
+    var skippedRows = allRows.filter(function(r) { return noSecurity(r) || r.quantity === 0; });
     if (skippedRows.length > 0) {
-        var skipSymbols = skippedRows.map(function(r) { return r.symbol + ((!r.security_id) ? ' [no security match]' : ' [qty=0]'); });
+        var skipSymbols = skippedRows.map(function(r) { return r.symbol + (noSecurity(r) ? ' [no security match]' : ' [qty=0]'); });
         console.warn('Skipping ' + skippedRows.length + ' rows with invalid data: ' + skipSymbols.join(', '));
     }
-    allRows = allRows.filter(function(r) { return r.security_id && r.quantity !== 0; });
+    allRows = allRows.filter(function(r) { return !noSecurity(r) && r.quantity !== 0; });
     if (allRows.length === 0) { tiAlert('error', 'No valid rows to import (all skipped due to missing security_id or zero quantity)'); return; }
 
     // Recalc net unless user-entered (dblclick inline edit)
@@ -3673,36 +3619,15 @@ async function performImport(cfg) {
                     nfoBySymbol[r._nfoRecord.symbol].rows.push(r);
                 }
             });
-            var nfoBatch = Object.keys(nfoBySymbol).map(function(sym) { return nfoBySymbol[sym].record; });
             try {
-                var nfoResp = await fetch(SUPABASE_URL + '/rest/v1/securities_nfo', {
-                    method: 'POST',
-                    headers: wmsHeaders({'Content-Type': 'application/json', 'Prefer': 'return=representation'}),
-                    body: JSON.stringify(nfoBatch)
+                var added = await wmsAddContracts(Object.keys(nfoBySymbol));
+                Object.keys(added.contracts).forEach(function(sym) {
+                    nfoBySymbol[sym].rows.forEach(function(r) { r.security_id = added.contracts[sym].id; });
                 });
-                if (nfoResp.ok) {
-                    var insertedNfos = await nfoResp.json();
-                    insertedNfos.forEach(function(ins) {
-                        var entry = nfoBySymbol[ins.symbol];
-                        if (entry) {
-                            entry.rows.forEach(function(r) { r.security_id = ins.id; });
-                            console.log('NFO inserted: ' + ins.symbol + ' → ' + ins.id);
-                            var exchPrefix = (ins.exchange || 'NSE').toUpperCase();
-                            var fSym = ins.symbol.indexOf(':') >= 0 ? ins.symbol : exchPrefix + ':' + ins.symbol;
-                            if (typeof wmsUpdateNfoBrokerToken === 'function') {
-                                wmsUpdateNfoBrokerToken(ins.id, fSym);
-                            }
-                        }
-                    });
-                    if (typeof wmsLoadSecuritiesNfo === 'function') await wmsLoadSecuritiesNfo();
-                } else {
-                    var nfoErr = await nfoResp.json();
-                    importErrors.push('NFO batch insert: ' + (nfoErr.message || nfoErr.details || 'HTTP ' + nfoResp.status));
-                    console.error('NFO batch insert failed:', nfoErr);
-                }
+                if (added.missing.length) importErrors.push('Not in the exchange\'s contract list: ' + added.missing.join(', '));
             } catch (nfoE) {
-                importErrors.push('NFO batch insert: ' + nfoE.message);
-                console.error('NFO batch insert error:', nfoE);
+                importErrors.push('New contracts: ' + nfoE.message);
+                console.error('New contracts:', nfoE);
             }
 
             // Remove rows where NFO insert failed (security_id still null)
@@ -4183,7 +4108,10 @@ async function fyProcessTrades(tradeBook) {
     var secMap = batchMatchSecurities(equitySymbols);
 
     // NFO: use matchSymbolMultiStage for each unique symbol (searches securitiesNfo with auto-insert)
-    var nfoSecMap = {};
+    var nfoSecMap = {}, nfoWhy = {};
+    var nfoCodes = {};
+    nfoGroups.forEach(function(g) { nfoCodes[g.symbol.toUpperCase()] = g.rawSymbol; });
+    await _importLookupContracts(nfoGroups.map(function(g) { return g.symbol; }), nfoCodes);
     nfoGroups.forEach(function(g) {
         if (nfoSecMap[g.symbol]) return; // already matched
         var result = matchSymbolMultiStage(g.symbol, 'NFO', secMap);
@@ -4194,7 +4122,7 @@ async function fyProcessTrades(tradeBook) {
             nfoSecMap[g.symbol] = result.matches[0];
             console.warn('Fyers NFO: ambiguous match for ' + g.symbol + ', using first: ' + result.matches[0].symbol);
         }
-        // else: not found — will become error row
+        else if (result.error) nfoWhy[g.symbol] = result.error;   // not found — becomes an error row
     });
 
     for (var k = 0; k < keys.length; k++) {
@@ -4207,7 +4135,7 @@ async function fyProcessTrades(tradeBook) {
         if (!secMatch) {
             fyErrorRows.push({
                 description: g.rawSymbol + ' (' + g.side + ', qty: ' + g.totalQty + ')',
-                error: 'Security not found in database: ' + g.symbol
+                error: nfoWhy[g.symbol] || ('Security not found in database: ' + g.symbol)
             });
             continue;
         }
