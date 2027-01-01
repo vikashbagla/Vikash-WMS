@@ -468,7 +468,13 @@ function trFnoCalcPositions(filtersOverride) {
                 if (da !== db) return da < db ? -1 : 1;
                 var ta = a.transaction_time || '', tb = b.transaction_time || '';
                 if (ta !== tb) return ta < tb ? -1 : 1;
-                return (a.id || 0) - (b.id || 0);
+                // Same date + time (e.g. a split roll lot): booking order decides, then id.
+                // Ids are text — subtracting them gave NaN, so the order was random and LIFO
+                // could close the wrong lot (01-Jan-2027, UJJIVANSFB split 24-Dec).
+                var ca = a.created_at || '', cb = b.created_at || '';
+                if (ca !== cb) return ca < cb ? -1 : 1;
+                var ia = String(a.id || ''), ib = String(b.id || '');
+                return ia < ib ? -1 : (ia > ib ? 1 : 0);
             });
 
             // Delegate to shared engine — it walks txns, matches lots per
