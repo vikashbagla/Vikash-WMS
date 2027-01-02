@@ -5,6 +5,8 @@
 //   live           — works the LIVE queue (`wms_live_commands`, MOSL rows only) through the live gate `wms-fyers-gate`
 //                    (B5), with REAL MOSL calls (MOSL Plan 3.3.6). Writes heartbeat row 4 (B6, migration 224).
 //
+// 1.0.5 (02-Jan-2027, owner): the weekly MOSL code refresh moves from Saturday 10:30 to Monday 08:35 IST, before the
+//   market opens — MOSL does not log in on a Saturday, so the Saturday run failed every week.
 // 1.0.0 (27-Dec-2026, owner — Pings and Checks Review v4, step 2): MOSL connections follow market hours.
 //   C1  the order connection opens at the day's first market open and closes at the last close — never at night, at
 //       weekends or on holidays (on 24–25 Dec it retried every 18 s all night: ~1,600 failed tries; MOSL then blocked us).
@@ -13,7 +15,7 @@
 //       tries once at the next order, the next login, or 30 min later (in market hours only); one "recovered" alert.
 //   C9 / C34 market hours read once in the morning (and when the calendar is edited — migration 237), not every minute;
 //       the NSE and BSE share lists load with the others at the login, so no share order waits for a download.
-//   C19 the Saturday MOSL code refresh: at most 3 tries, one alert, the next try at the next morning login.
+//   C19 the weekly MOSL code refresh: at most 3 tries, one alert, the next try at the next morning login.
 //   C27 today's calls and failures to MOSL ride in every heartbeat.
 // 0.9.4 (25-Dec-2026, owner): a restart between 08:00 and 23:55 IST logs in once at start and loads the contract lists
 //   then, so the first order after a daytime restart no longer waits for them (Live Services Tracker 6.2).
@@ -298,7 +300,7 @@ async function runOrders() {
           onLogin: (iba) => {                                                     // DP2.4: the morning login is a natural point
             const f = feeds.get(iba); if (f && f.retry.stopped) ensureFeed(iba, 'login');
             if (priceRetry.stopped) ensurePrices('login');
-            if (codes) codes.onLogin();                                           // C19: a stopped Saturday refresh tries once now
+            if (codes) codes.onLogin();                                           // C19: a stopped weekly refresh tries once now
             setTimeout(() => selfHeal('login'), 60000);                           // C10: after each login
           },
           // 4.5: the daily login keeps today's session in the account's record, as the relay did (mosl-probe relay_session)
@@ -428,7 +430,7 @@ server.listen(PORT, '127.0.0.1', () => log('started', { version: VERSION, port: 
 if (MODE === 'live') runOrders().catch((e) => { log('fatal', { err: e.message }); process.exit(1); });
 
 // ───────────────────────── weekly MOSL code refresh (MOSL Plan §5.1, Rulebook R3.2.3) ─────────────────────────
-// Runs in both modes (idle and live): Saturday 10:30 IST and on the Master Data button. Read-only towards MOSL; the
+// Runs in both modes (idle and live): Monday 08:35 IST and on the Master Data button. Read-only towards MOSL; the
 // changes go to the master only through the signed function securities-mosl-sync. Skipped without settings (e.g. the
 // unit test), so the starter build still makes no call.
 let codes = null;

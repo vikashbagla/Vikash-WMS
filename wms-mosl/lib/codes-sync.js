@@ -2,7 +2,9 @@
 // MOSL Order Build Plan v3 §5.1, tracker 3.2.3; Order Service Rulebook v4 R3.2.3 (your rule 17-Dec: the weekly sync
 // keeps MOSL codes current too — never left stale; design OK'd 17-Dec).
 //
-//   1. When: Saturday 10:30 IST, after the 10:00 Fyers sync — on its own, outside the Saturday sync function.
+//   1. When: Monday 08:35 IST, before the market opens (owner 02-Jan-2027 — MOSL does not log in on a Saturday; the
+//      Saturday 10:30 run failed every week). Still after the Saturday 10:00 Fyers sync, so new contracts are in the master.
+//      On its own, outside the Saturday sync function. The run's database label stays 'saturday' (the weekly run).
 //      Also when you press "MOSL Sync" in Master Data (a database notice on channel wms_mosl_codes).
 //   2. Downloads MOSL's lists (MOSL answers only the Droplet, M1): NSE and BSE shares, NSE and BSE F&O, MCX.
 //   3. Compares them with the master (read through the signed function securities-mosl-sync) and sends back ONLY
@@ -23,7 +25,8 @@ const FO_EXCHANGE = { NSEFO: 'NSE', BSEFO: 'BSE', MCX: 'MCX' };
 const BSE_INDEX = { BSX: 'SENSEX', BKX: 'BANKEX', BIT: 'FOCIT', SX50: 'SENSEX50' };   // BIT = BSE Focused IT (Fyers FOCIT)
 const RETRY_MS = 30 * 60000;
 const MAX_TRIES = 3;                     // C19 (27-Dec-2026): then stop, one alert, next try at the next morning login
-const START_MIN = 10 * 60 + 30;          // 10:30 IST, Saturday
+const RUN_DAY = 1;                      // Monday (owner 02-Jan-2027; was Saturday)
+const START_MIN = 8 * 60 + 35;           // 08:35 IST, before the market opens
 const LAST_MIN = 23 * 60;                // no new try after 23:00 IST; a failure then is final for the day
 
 const MON = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
@@ -139,12 +142,12 @@ class CodesSync {
     this.last = null;
   }
 
-  /** Once a minute: Saturday from 10:30 until it has worked that day, a try every 30 min (5.1); a pressed button at once. */
+  /** Once a minute: Monday from 08:35 until it has worked that day, a try every 30 min (5.1); a pressed button at once. */
   async tick() {
     if (this.running) return;
     const p = istParts(this.now());
     if (this.pendingButton) { this.pendingButton = false; return this.run('button'); }
-    if (p.day !== 6 || p.min < START_MIN || p.min > LAST_MIN || this.doneDay === p.date) return;
+    if (p.day !== RUN_DAY || p.min < START_MIN || p.min > LAST_MIN || this.doneDay === p.date) return;
     if (this.attemptsDay !== p.date) { this.attemptsDay = p.date; this.attempts = 0; this.lastTry = 0; }
     if (this.attempts >= MAX_TRIES) return;                          // stopped for today; the next morning login tries once
     if (this.lastTry && this.now() - this.lastTry < RETRY_MS) return;
@@ -203,4 +206,4 @@ class CodesSync {
   }
 }
 
-module.exports = { CodesSync, compare, expiryOf, isInav, MAX_TRIES };
+module.exports = { CodesSync, compare, expiryOf, isInav, MAX_TRIES, RUN_DAY, START_MIN };

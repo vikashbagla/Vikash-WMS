@@ -1,6 +1,6 @@
 {
   "name": "wms-mosl",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "WMS MOSL order service (Order Service Rulebook). 1.0.0 (27-Dec-2026): MOSL connections follow market hours; retries stop after 3 with one alert; market hours read once in the morning (Pings and Checks Review v4, step 2).",
   "main": "service.js",

@@ -82,18 +82,21 @@ function fakeSync({ failLogin = 0, at }) {
 }
 const ist = (iso) => Date.parse(iso + '+05:30');
 
-test('Saturday 10:30: one run, then nothing more that day', async () => {
-  const f = fakeSync({ at: ist('2026-12-19T10:29:00') });
-  await f.s.tick(); assert.equal(f.calls.length, 0, 'not before 10:30');
-  f.set(ist('2026-12-19T10:30:00')); await f.s.tick();
+test('Monday 08:35 (owner 02-Jan-2027): one run, then nothing more that day', async () => {
+  const f = fakeSync({ at: ist('2026-12-21T08:34:00') });
+  await f.s.tick(); assert.equal(f.calls.length, 0, 'not before 08:35');
+  f.set(ist('2026-12-21T08:35:00')); await f.s.tick();
   assert.deepEqual(f.calls.map((c) => c.op), ['start', 'rows', 'apply']);
   assert.equal(f.calls[0].args.trigger, 'saturday');
   assert.equal(f.calls[2].args.changes.length, 6);
-  f.set(ist('2026-12-19T12:00:00')); await f.s.tick();
+  f.set(ist('2026-12-21T12:00:00')); await f.s.tick();
   assert.equal(f.calls.length, 3, 'done for the day');
 });
 
-test('weekday: no run unless the button is pressed', async () => {
+test('Saturday (old day) and other weekdays: no run unless the button is pressed', async () => {
+  const sat = fakeSync({ at: ist('2027-01-02T10:30:00') });
+  await sat.s.tick(); assert.equal(sat.calls.length, 0, 'no Saturday run any more');
+  sat.set(ist('2027-01-02T08:35:00')); await sat.s.tick(); assert.equal(sat.calls.length, 0);
   const f = fakeSync({ at: ist('2026-12-17T10:30:00') });
   await f.s.tick(); assert.equal(f.calls.length, 0);
   f.s.request(); await f.s.tick();
@@ -101,21 +104,21 @@ test('weekday: no run unless the button is pressed', async () => {
 });
 
 test('MOSL down: retried every 30 min with a fresh login; failure reported each time', async () => {
-  const f = fakeSync({ failLogin: 2, at: ist('2026-12-19T10:30:00') });
+  const f = fakeSync({ failLogin: 2, at: ist('2026-12-21T08:35:00') });
   await f.s.tick();
   assert.deepEqual(f.calls.map((c) => c.op), ['start', 'failed']);
   assert.equal(f.calls[1].args.final, false);
-  f.set(ist('2026-12-19T10:45:00')); await f.s.tick(); assert.equal(f.calls.length, 2, 'waits 30 min');
-  f.set(ist('2026-12-19T11:00:00')); await f.s.tick();
+  f.set(ist('2026-12-21T08:50:00')); await f.s.tick(); assert.equal(f.calls.length, 2, 'waits 30 min');
+  f.set(ist('2026-12-21T09:05:00')); await f.s.tick();
   assert.equal(f.calls[2].args.trigger, 'retry');
-  f.set(ist('2026-12-19T11:30:00')); await f.s.tick();
+  f.set(ist('2026-12-21T09:35:00')); await f.s.tick();
   assert.deepEqual(f.calls.slice(-3).map((c) => c.op), ['start', 'rows', 'apply']);
   assert.equal(f.logins(), 3, 'a fresh login for every try');
 });
 
-test('C19 (27-Dec): MOSL down all Saturday — 3 tries, the 3rd is final (one alert), then nothing more that day', async () => {
-  const f = fakeSync({ failLogin: 99, at: ist('2026-12-26T10:30:00') });
-  for (const t of ['10:30', '11:00', '11:30', '12:00', '15:00', '22:30']) { f.set(ist(`2026-12-26T${t}:00`)); await f.s.tick(); }
+test('C19 (27-Dec): MOSL down all Monday — 3 tries, the 3rd is final (one alert), then nothing more that day', async () => {
+  const f = fakeSync({ failLogin: 99, at: ist('2026-12-28T08:35:00') });
+  for (const t of ['08:35', '09:05', '09:35', '10:05', '15:00', '22:30']) { f.set(ist(`2026-12-28T${t}:00`)); await f.s.tick(); }
   const failed = f.calls.filter((c) => c.op === 'failed');
   assert.equal(failed.length, 3, 'at most 3 tries (26-Dec made 26)');
   assert.deepEqual(failed.map((c) => c.args.final), [false, false, true], 'only the 3rd ends the retries');
@@ -123,11 +126,11 @@ test('C19 (27-Dec): MOSL down all Saturday — 3 tries, the 3rd is final (one al
 });
 
 test('C19: after a stop, the next morning login tries once; works → recovered (after_stop); fails → quiet, waits for the next login', async () => {
-  const f = fakeSync({ failLogin: 4, at: ist('2026-12-26T10:30:00') });
-  for (const t of ['10:30', '11:00', '11:30']) { f.set(ist(`2026-12-26T${t}:00`)); await f.s.tick(); }
-  f.set(ist('2026-12-27T12:00:00')); await f.s.tick();
-  assert.equal(f.logins(), 3, 'Sunday: no try (not Saturday, no login)');
-  f.set(ist('2026-12-28T08:00:00')); await f.s.onLogin();
+  const f = fakeSync({ failLogin: 4, at: ist('2026-12-28T08:35:00') });
+  for (const t of ['08:35', '09:05', '09:35']) { f.set(ist(`2026-12-28T${t}:00`)); await f.s.tick(); }
+  f.set(ist('2026-12-29T07:00:00')); await f.s.tick();
+  assert.equal(f.logins(), 3, 'Tuesday before the login: no try (not Monday, no login)');
+  f.set(ist('2026-12-29T08:00:00')); await f.s.onLogin();
   let last = f.calls.at(-1);
   assert.equal(last.op, 'failed'); assert.equal(last.args.final, false, 'a failed recovery try raises no new alert');
   assert.equal(await f.s.onLogin() === null, false, 'still pending: the next login tries again');
